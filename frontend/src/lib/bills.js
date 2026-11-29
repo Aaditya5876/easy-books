@@ -1,4 +1,4 @@
-import { billTds as billTdsShared, tdsForPayment } from '@easy-books/shared';
+import { billTds as billTdsShared, tdsForPayment, paymentTermsDays } from '@easy-books/shared';
 
 // Purchase / sales bill money helpers — shared by the Purchase and Sales
 // pages, the Record Payment dialog and the vendor/client statements.
@@ -104,4 +104,33 @@ export function apiErrorMessage(err, fallback) {
 export function isBillOverdue(row, today = new Date().toLocaleDateString('en-CA')) {
   if (!row?.due_date || row?.status === 'CANCELLED') return false;
   return String(row.due_date).slice(0, 10) < today && billDue(row) > 0.005;
+}
+
+// Due date from a vendor's / client's payment terms: bill date + NET days
+// (YYYY-MM-DD), or '' for Immediate / no terms. The server applies the same
+// rule when a udharo bill is saved without a due date.
+export function dueFromTerms(billDate, terms) {
+  const days = paymentTermsDays(terms);
+  if (!days || !billDate) return '';
+  const d = new Date(`${billDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+// What this bill leaves owing, from the pay-now choice: udharo = all of it,
+// part paid = the rest, paid in full = nothing.
+export function owedOnBill(payNow, netTotal) {
+  if (!payNow || payNow.mode === 'CREDIT') return round2(netTotal);
+  if (payNow.mode === 'PARTIAL') return Math.max(0, round2(netTotal - Number(payNow.amount || 0)));
+  return 0;
+}
+
+// A party's credit limit against what they would owe after this bill
+// (null when no limit is set).
+export function creditCheck(party, owedOnThisBill) {
+  if (party?.credit_limit === null || party?.credit_limit === undefined || party?.credit_limit === '') return null;
+  const limit = Number(party.credit_limit);
+  const owed = round2(Number(party.balance?.due || 0));
+  const after = round2(owed + Number(owedOnThisBill || 0));
+  return { limit, owed, after, left: round2(limit - after), over: after > limit + 0.005 };
 }

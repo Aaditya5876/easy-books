@@ -25,3 +25,4 @@ export * from './schemas/space.schema';
 export * from './subscription';
 export * from './income-tax';
 export * from './tds';
+export * from './payment-terms';

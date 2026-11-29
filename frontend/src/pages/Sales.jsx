@@ -30,7 +30,7 @@ import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection
 import { TdsField, EMPTY_TDS, tdsRateOf, tdsError } from '../components/shared/TaxFields';
 import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
-import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import { prefillParty } from '@/lib/tasks';
@@ -136,6 +136,8 @@ export default function Sales() {
         client_contact: cl.contact_person || cl.phone || '',
         client_address: cl.address || '',
         client_pan: cl.pan_vat || '',
+        // Their payment terms set the collect-by date (if none typed yet).
+        due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, cl.payment_terms) : ''),
       }));
     }
   }
@@ -332,6 +334,9 @@ export default function Sales() {
   // A customer who keeps back TDS pays the total less the TDS.
   const tdsAmount = billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
   const netTotal = round2(subtotal + vatAmount - tdsAmount);
+  // The picked client's terms and credit limit against what they'd owe after this bill.
+  const pickedClient = form.client_id ? clients.find(c => c.id === form.client_id) : null;
+  const clientCredit = pickedClient ? creditCheck(pickedClient, owedOnBill(form.pay_now, netTotal)) : null;
 
   const columns = [
     { key: 'task_id', label: t('workflow.jobColumn', { defaultValue: 'Job' }), render: (row) => <TaskBadge tasks={workflowTasks} taskId={row.task_id} /> },
@@ -615,6 +620,17 @@ export default function Sales() {
 
               {/* Payment — right next to the Total */}
               <PayNowSection kind="sales" value={form.pay_now} total={netTotal} onChange={pay_now => setForm(f => ({ ...f, pay_now }))} />
+              {clientCredit?.over && (
+                <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                  {t('bills.clientCreditOver', {
+                    name: pickedClient.name, limit: clientCredit.limit.toLocaleString('en-IN'), owed: clientCredit.owed.toLocaleString('en-IN'), after: clientCredit.after.toLocaleString('en-IN'),
+                    defaultValue: '{{name}} already owes NPR {{owed}}. After this bill they would owe NPR {{after}} — over their credit limit of NPR {{limit}}. You can still save.',
+                  })}
+                </p>
+              )}
+              {pickedClient?.payment_terms && pickedClient.payment_terms !== 'Immediate' && (
+                <p className="text-[11px] text-muted-foreground">{t('bills.termsLine', { terms: pickedClient.payment_terms, defaultValue: 'Terms: {{terms}}' })}</p>
+              )}
 
               {/* Notes */}
               <div>

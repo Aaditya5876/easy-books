@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue } from './bills';
+import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck } from './bills';
 
 // Rs 10,000 + 13% VAT = 11,300; TDS 1.5% (on 10,000) = 150 kept back when paid.
 const tdsBill = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 150, tds_withheld: 0, paid_amount: 0 };
@@ -114,5 +114,25 @@ describe('isBillOverdue', () => {
     expect(isBillOverdue({ total_amount: 1000, paid_amount: 1000, due_date: '2026-11-01' }, today)).toBe(false);
     expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: null }, today)).toBe(false);
     expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: '2026-11-01', status: 'CANCELLED' }, today)).toBe(false);
+  });
+});
+
+describe('payment terms and credit limit', () => {
+  it('dueFromTerms: bill date + the NET days; none for Immediate / no terms', () => {
+    expect(dueFromTerms('2026-11-29', 'NET-30')).toBe('2026-12-29');
+    expect(dueFromTerms('2026-11-29', 'NET-15')).toBe('2026-12-14');
+    expect(dueFromTerms('2026-11-29', 'Immediate')).toBe('');
+    expect(dueFromTerms('2026-11-29', null)).toBe('');
+  });
+  it('owedOnBill: what this bill leaves owing', () => {
+    expect(owedOnBill({ mode: 'CREDIT' }, 11300)).toBe(11300);
+    expect(owedOnBill({ mode: 'PARTIAL', amount: '5000' }, 11300)).toBe(6300);
+    expect(owedOnBill({ mode: 'FULL' }, 11300)).toBe(0);
+  });
+  it('creditCheck: owed now, after this bill, and whether the limit is crossed', () => {
+    const party = { credit_limit: '30000', balance: { due: 25000 } };
+    expect(creditCheck(party, 4000)).toEqual({ limit: 30000, owed: 25000, after: 29000, left: 1000, over: false });
+    expect(creditCheck(party, 8000)).toEqual({ limit: 30000, owed: 25000, after: 33000, left: -3000, over: true });
+    expect(creditCheck({ credit_limit: null, balance: { due: 5 } }, 100)).toBeNull();
   });
 });

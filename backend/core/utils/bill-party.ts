@@ -14,6 +14,8 @@ interface PartyInput {
 export interface ResolvedParty {
   id: string | null;
   name: string;
+  // The saved party's payment terms (null for a new / unlinked one).
+  paymentTerms?: string | null;
 }
 
 // Every bill should belong to its vendor/client record, so their balance and
@@ -32,23 +34,23 @@ async function resolveParty(
   const label = model === 'vendor' ? 'Vendor' : 'Client';
   const typedName = (input.name ?? '').trim().replace(/\s+/g, ' ');
   const delegate = (model === 'vendor' ? tx.vendor : tx.client) as unknown as {
-    findFirst(args: unknown): Promise<{ id: string; name: string } | null>;
+    findFirst(args: unknown): Promise<{ id: string; name: string; paymentTerms: string | null } | null>;
     create(args: unknown): Promise<{ id: string; name: string }>;
   };
 
   if (input.id) {
-    const found = await delegate.findFirst({ where: { id: input.id, companyId, deletedAt: null }, select: { id: true, name: true } });
+    const found = await delegate.findFirst({ where: { id: input.id, companyId, deletedAt: null }, select: { id: true, name: true, paymentTerms: true } });
     if (!found) throw new BadRequestException(`${label} not found in this company`);
-    return { id: found.id, name: typedName || found.name };
+    return { id: found.id, name: typedName || found.name, paymentTerms: found.paymentTerms };
   }
   if (!typedName) throw new BadRequestException(`${label} name is required`);
 
   const match = await delegate.findFirst({
     where: { companyId, deletedAt: null, name: { equals: typedName, mode: 'insensitive' } },
-    select: { id: true, name: true },
+    select: { id: true, name: true, paymentTerms: true },
     orderBy: { createdAt: 'asc' },
   });
-  if (match) return { id: match.id, name: match.name };
+  if (match) return { id: match.id, name: match.name, paymentTerms: match.paymentTerms };
   if (!createIfMissing) return { id: null, name: typedName };
 
   const created = await delegate.create({

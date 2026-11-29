@@ -3704,7 +3704,11 @@
     "tdsKeptBackByCustomer": "ग्राहकले कट्टा गरेको TDS ({{rate}}%)",
     "customerPays": "ग्राहकले तिर्ने",
     "overdueSince": "म्याद नाघेको · {{date}} सम्म तिर्नुपर्ने",
-    "dueOn": "{{date}} सम्म"
+    "dueOn": "{{date}} सम्म",
+    "termsLine": "भुक्तानी सर्त: {{terms}}",
+    "vendorCreditOver": "क्रेडिट सीमा नाघ्यो: तपाईंले रु. {{after}} तिर्नुपर्ने हुन्छ (सीमा रु. {{limit}})",
+    "vendorCreditLeft": "यो बिलपछि बाँकी क्रेडिट: रु. {{left}} (सीमा रु. {{limit}})",
+    "clientCreditOver": "{{name}} ले अहिले नै रु. {{owed}} तिर्न बाँकी छ। यो बिलपछि रु. {{after}} हुन्छ — क्रेडिट सीमा रु. {{limit}} भन्दा बढी। तैपनि सुरक्षित गर्न सकिन्छ।"
   },
   "statement": {
     "button": "विवरण",

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { paymentTermsDays } from '@easy-books/shared';
 
 // Optional bill details from the Purchase / Sales forms (they used to be
 // dropped silently): when the money still owed is due, the vendor's own bill
@@ -25,3 +26,15 @@ export function parseDueDate(raw: unknown, billDate: Date): Date | null {
 
 export const parseVendorBillNumber = (raw: unknown) => text(raw, "Vendor's bill number", 60);
 export const parseOrderedBy = (raw: unknown) => text(raw, 'Ordered by', 100);
+
+// An udharo / part-paid bill with no due date takes one from the party's
+// payment terms (NET-30 = bill date + 30 days). A typed due date, a bill paid
+// in full, or a party without terms keeps what it has.
+export function dueDateFromTerms(dueDate: Date | null, payNowType: string, billDate: Date, terms: string | null | undefined): Date | null {
+  if (dueDate || payNowType === 'FULL') return dueDate;
+  const days = paymentTermsDays(terms);
+  if (!days) return null;
+  const d = new Date(`${billDate.toISOString().slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d;
+}

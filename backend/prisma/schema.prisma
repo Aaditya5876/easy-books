@@ -882,6 +882,10 @@ model Client {
   // Amount this client already owed us before they were added (posted as
   // Dr Accounts Receivable / Cr Opening Balance Equity, referenceType OPENING_BALANCE).
   openingBalance Decimal      @default(0) @db.Decimal(14, 2)
+  // Immediate | NET-15 | NET-30 | NET-45 | NET-60 — days to pay a bill.
+  paymentTerms   String?
+  // Most that may be owed at once.
+  creditLimit    Decimal?     @db.Decimal(14, 2)
   notes          String?
   deletedAt      DateTime?
   createdAt      DateTime     @default(now())
@@ -912,6 +916,10 @@ model Vendor {
   // Amount we already owed this vendor before they were added (posted as
   // Dr Opening Balance Equity / Cr Accounts Payable, referenceType OPENING_BALANCE).
   openingBalance Decimal   @default(0) @db.Decimal(14, 2)
+  // Immediate | NET-15 | NET-30 | NET-45 | NET-60 — days to pay a bill.
+  paymentTerms   String?
+  // Most that may be owed at once.
+  creditLimit    Decimal?  @db.Decimal(14, 2)
   notes          String?
   deletedAt      DateTime?
   createdAt      DateTime  @default(now())

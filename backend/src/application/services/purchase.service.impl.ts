@@ -8,7 +8,7 @@ import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { Prisma } from '@prisma/client';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
-import { parseDueDate, parseOrderedBy, parseVendorBillNumber } from '../../../core/utils/bill-details';
+import { dueDateFromTerms, parseDueDate, parseOrderedBy, parseVendorBillNumber } from '../../../core/utils/bill-details';
 import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
@@ -163,7 +163,7 @@ export class PurchaseServiceImpl {
           paidAmount: 0,
           tdsRate,
           tdsAmount,
-          dueDate,
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, vendor.paymentTerms),
           vendorBillNumber,
           orderedBy,
           customsDuty: customs?.duty ?? 0,

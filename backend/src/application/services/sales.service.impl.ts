@@ -8,7 +8,7 @@ import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
-import { parseDueDate } from '../../../core/utils/bill-details';
+import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
 import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveClientTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
@@ -142,7 +142,7 @@ export class SalesServiceImpl {
           paidAmount: 0,
           tdsRate,
           tdsAmount,
-          dueDate,
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, client.paymentTerms),
           status: 'PENDING',
           taskId,
           clientId: client.id,

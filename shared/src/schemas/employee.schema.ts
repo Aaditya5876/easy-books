@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { withoutDefaults } from './update-schema';
+import { withoutDefaults, optionalEmail } from './update-schema';
 
 export const EmployeeStatusEnum = z.enum(['ACTIVE', 'INACTIVE', 'ON_LEAVE']);
 export const EmploymentTypeEnum = z.enum(['FULL_TIME', 'PART_TIME']);
@@ -16,7 +16,7 @@ const employeeBaseFields = {
   department: z.string().optional(),
   designation: z.string().optional(),
   phone: z.string().optional(),
-  email: z.string().email().optional(),
+  email: optionalEmail(), // blank = no email
   address: z.string().optional(),
   panNumber: z.string().optional(),
   gender: EmployeeGenderEnum.optional().nullable(),

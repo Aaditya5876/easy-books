@@ -30,7 +30,7 @@ import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection
 import { TdsField, CustomsSection, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload } from '../components/shared/TaxFields';
 import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
-import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
@@ -261,6 +261,9 @@ export default function Purchase() {
   const tdsAmount = billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
   const netTotal = round2(subtotal + vatAmount - tdsAmount);
   const customsTotal = form.customs.enabled ? round2(Number(form.customs.duty || 0) + Number(form.customs.vat || 0)) : 0;
+  // The picked vendor's terms and how much credit JBL has left with them.
+  const pickedVendor = form.vendor_id ? vendors.find(v => v.id === form.vendor_id) : null;
+  const vendorCredit = pickedVendor ? creditCheck(pickedVendor, owedOnBill(form.pay_now, netTotal)) : null;
 
   const columns = [
     { key: 'task_id', label: t('workflow.jobColumn', { defaultValue: 'Job' }), render: (row) => <TaskBadge tasks={workflowTasks} taskId={row.task_id} /> },
@@ -372,7 +375,9 @@ export default function Purchase() {
                       vendor_name: vend.name || '',
                       vendor_contact: vend.contact_person || vend.phone || '',
                       vendor_address: vend.address || '',
-                      vendor_pan: vend.pan_vat || ''
+                      vendor_pan: vend.pan_vat || '',
+                      // Their payment terms set the due date (if none typed yet).
+                      due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, vend.payment_terms) : ''),
                     }));
                   }}>
                     <SelectTrigger className="h-8 text-sm">
@@ -384,6 +389,15 @@ export default function Purchase() {
                       ))}
                     </SelectContent>
                   </Select>
+                  {pickedVendor && (pickedVendor.payment_terms || vendorCredit) && (
+                    <p className={`mt-1 text-[11px] ${vendorCredit?.over ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                      {pickedVendor.payment_terms && t('bills.termsLine', { terms: pickedVendor.payment_terms, defaultValue: 'Terms: {{terms}}' })}
+                      {pickedVendor.payment_terms && vendorCredit && ' · '}
+                      {vendorCredit && (vendorCredit.over
+                        ? t('bills.vendorCreditOver', { limit: vendorCredit.limit.toLocaleString('en-IN'), after: vendorCredit.after.toLocaleString('en-IN'), defaultValue: 'Over their credit limit: you would owe NPR {{after}} (limit NPR {{limit}})' })
+                        : t('bills.vendorCreditLeft', { left: vendorCredit.left.toLocaleString('en-IN'), limit: vendorCredit.limit.toLocaleString('en-IN'), defaultValue: 'Credit left after this bill: NPR {{left}} of NPR {{limit}}' }))}
+                    </p>
+                  )}
                 </div>
               )}
 
