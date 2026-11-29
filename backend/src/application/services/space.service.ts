@@ -195,7 +195,7 @@ export class SpaceService {
       unitPrice ??= n(item.unitSellingPrice);
     }
     return this.prisma.spaceCharge.create({
-      data: { companyId, sessionId, description: description!, quantity: dto.quantity, unitPrice: unitPrice ?? 0, inventoryItemId: dto.inventoryItemId ?? null },
+      data: { companyId, sessionId, description: description!, quantity: dto.quantity, unitPrice: unitPrice ?? 0, inventoryItemId: dto.inventoryItemId || null },
     });
   }
 

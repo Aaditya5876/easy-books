@@ -10,12 +10,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatDate } from '@/lib/utils';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
-import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, validatePayment } from '@/lib/bills';
+import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validatePayment } from '@/lib/bills';
 import BillStatusBadge from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText } from './PayNowSection';
 
 const localToday = () => new Date().toLocaleDateString('en-CA');
-const asRow = (b) => ({ total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status });
+const asRow = (b) => ({
+  total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status,
+  vat_amount: b?.vatAmount, tds_rate: b?.tdsRate, tds_amount: b?.tdsAmount, tds_withheld: b?.tdsWithheld,
+});
+const npr = (n) => `NPR ${round2(n).toLocaleString()}`;
 
 // Opened from a Purchase / Sales row: the bill's Total / Paid / Due, every
 // payment made so far, and (while something is due) a form to record the next
@@ -47,6 +51,10 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
 
   const due = bill ? billDue(asRow(bill)) : 0;
   const error = validatePayment(form, due);
+  // TDS on this bill (kept back when paid, on the amount before VAT).
+  const tdsRate = Number(bill?.tdsRate || 0);
+  const tdsTotal = Number(bill?.tdsAmount || 0);
+  const preview = bill && tdsTotal > 0 && !error ? tdsPreview(asRow(bill), form.amount) : null;
   const payments = [...(bill?.payments || [])].sort((a, b) => String(a.dateAd).localeCompare(String(b.dateAd)) || String(a.createdAt).localeCompare(String(b.createdAt)));
 
   async function save() {
@@ -102,6 +110,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                 </div>
               ))}
             </div>
+            {tdsTotal > 0 && (
+              <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
+                {isSale
+                  ? t('bills.tdsSaleNote', { rate: tdsRate, tds: npr(tdsTotal), net: npr(Number(bill.totalAmount) - tdsTotal), defaultValue: 'The customer keeps back TDS {{rate}}% ({{tds}}) and pays {{net}}. The TDS is tax paid for you — claim it in your income tax return.' })
+                  : t('bills.tdsPurchaseNote', { rate: tdsRate, tds: npr(tdsTotal), net: npr(Number(bill.totalAmount) - tdsTotal), defaultValue: 'TDS {{rate}}% ({{tds}}) is kept back from the vendor: pay them {{net}} and deposit the TDS with IRD by the 25th of next month.' })}
+              </p>
+            )}
             <div className="flex justify-end"><BillStatusBadge bill={asRow(bill)} /></div>
 
             <div>
@@ -118,7 +133,10 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                       <span className="text-xs text-muted-foreground flex-1 truncate">
                         {paymentMethodLabel(t, p.paymentMethod)}{p.referenceNumber ? ` · ${p.referenceNumber}` : ''}
                       </span>
-                      <span className="font-mono">NPR {Number(p.amount).toLocaleString()}</span>
+                      <span className="font-mono text-right">
+                        NPR {Number(p.amount).toLocaleString()}
+                        {Number(p.tdsAmount) > 0 && <span className="block text-[11px] text-muted-foreground">+ {t('bills.tdsShort', { defaultValue: 'TDS' })} {Number(p.tdsAmount).toLocaleString()}</span>}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -150,6 +168,11 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                     <Input className="h-8 text-sm" value={form.reference} onChange={(e) => setForm({ ...form, reference: e.target.value })} placeholder={t('bills.referencePlaceholder', { defaultValue: 'Cheque / transaction no.' })} />
                   </div>
                 </div>
+                {preview && preview.tds > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('bills.tdsOnPayment', { tds: npr(preview.tds), settles: npr(preview.settles), defaultValue: 'TDS kept back on this payment: {{tds}} — clears {{settles}} of the bill.' })}
+                  </p>
+                )}
                 {touched && error && <p className="text-xs text-destructive">{payErrorText(t, error, { forDue: true })}</p>}
               </div>
             ) : due <= 0 ? (

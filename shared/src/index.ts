@@ -23,3 +23,5 @@ export * from './schemas/update-schema';
 export * from './business-setup';
 export * from './schemas/space.schema';
 export * from './subscription';
+export * from './income-tax';
+export * from './tds';

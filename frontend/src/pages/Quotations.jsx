@@ -28,6 +28,8 @@ import { TaskLinkSelect, TaskBadge, useWorkflowTasks } from '../components/share
 import { QUOTATION_REMARKS, toQuotationPayload, quotationToForm } from '@/lib/quotations';
 
 import { useCompanyUnits, unitOptions } from '@/lib/useCompanyUnits';
+import { useFromJob } from '@/lib/useFromJob';
+import { prefillParty } from '@/lib/tasks';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
 // (pending/sent/accepted…), which the API rejected.
@@ -128,6 +130,17 @@ export default function Quotations() {
   useEffect(() => {
     if (companyId) loadData();
   }, [companyId]);
+
+  // Opened from a Workflow job ("Create from this job"): the form starts
+  // linked to the job, with the job's client and the work filled in.
+  useFromJob(async (job) => {
+    await openNew();
+    const c = prefillParty(job, 'CLIENT');
+    setForm((f) => ({
+      ...f, task_id: job.taskId, client_name: c.name, client_contact: c.contact,
+      items: [{ ...f.items[0], description: job.title }],
+    }));
+  });
 
   async function loadData() {
     setLoading(true);

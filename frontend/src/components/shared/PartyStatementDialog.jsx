@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { formatDate } from '@/lib/utils';
 import { apiErrorMessage } from '@/lib/bills';
 
-const TYPE_LABELS = { OPENING: 'Opening', BILL: 'Bill', PAYMENT: 'Payment', RETURN: 'Return' };
+const TYPE_LABELS = { OPENING: 'Opening', BILL: 'Bill', PAYMENT: 'Payment', TDS: 'TDS', RETURN: 'Return' };
 const money = (v) => (v ? Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '');
 
 // A vendor's or client's running statement — Date, Description, Ref, Dr, Cr,

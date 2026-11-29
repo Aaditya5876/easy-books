@@ -3,7 +3,9 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { adToBs } from '@easy-books/shared';
 
 type PartyKind = 'VENDOR' | 'CLIENT';
-type LineType = 'OPENING' | 'BILL' | 'PAYMENT' | 'RETURN';
+// TDS = tax kept back from a payment (by us from a vendor, or by a customer
+// from us): it clears the bill like a payment, so it gets its own line.
+type LineType = 'OPENING' | 'BILL' | 'PAYMENT' | 'TDS' | 'RETURN';
 
 export interface PartyBalance {
   openingBalance: number;
@@ -71,7 +73,7 @@ export class PartyStatementService {
       }),
       this.prisma.payment.findMany({
         where: { companyId, purchaseOrder: { vendorId, deletedAt: null } },
-        select: { amount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, purchaseOrder: { select: { orderNumber: true } } },
+        select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, purchaseOrder: { select: { orderNumber: true, tdsRate: true } } },
       }),
       this.prisma.debitNote.findMany({
         where: { companyId, vendorId },
@@ -80,7 +82,10 @@ export class PartyStatementService {
     ]);
     const rows = [
       ...bills.map((b) => ({ type: 'BILL' as const, date: b.dateAd, dateBs: b.dateBs, createdAt: b.createdAt, reference: b.orderNumber, description: `Purchase bill (${b._count.items} items)`, amount: n(b.totalAmount) })),
-      ...payments.map((p) => ({ type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `Payment made — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) })),
+      ...payments.flatMap((p) => [
+        { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `Payment made — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) },
+        ...(n(p.tdsAmount) > 0 ? [{ type: 'TDS' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `TDS kept back (${n(p.purchaseOrder?.tdsRate)}%) — owed to IRD`, amount: n(p.tdsAmount) }] : []),
+      ]),
       ...notes.map((x) => ({ type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.debitNoteNumber, description: `Debit note — ${x.reason}`, amount: n(x.amount) })),
     ];
     return this.build('VENDOR', vendor, rows);
@@ -96,7 +101,7 @@ export class PartyStatementService {
       }),
       this.prisma.payment.findMany({
         where: { companyId, salesOrder: { clientId, deletedAt: null } },
-        select: { amount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, salesOrder: { select: { invoiceNumber: true } } },
+        select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, salesOrder: { select: { invoiceNumber: true, tdsRate: true } } },
       }),
       this.prisma.creditNote.findMany({
         where: { companyId, clientId },
@@ -105,7 +110,10 @@ export class PartyStatementService {
     ]);
     const rows = [
       ...bills.map((b) => ({ type: 'BILL' as const, date: b.dateAd, dateBs: b.dateBs, createdAt: b.createdAt, reference: b.invoiceNumber, description: `Sales bill (${b._count.items} items)`, amount: n(b.totalAmount) })),
-      ...payments.map((p) => ({ type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `Payment received — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) })),
+      ...payments.flatMap((p) => [
+        { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `Payment received — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) },
+        ...(n(p.tdsAmount) > 0 ? [{ type: 'TDS' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `TDS kept back by the customer (${n(p.salesOrder?.tdsRate)}%)`, amount: n(p.tdsAmount) }] : []),
+      ]),
       ...notes.map((x) => ({ type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.creditNoteNumber, description: `Credit note — ${x.reason}`, amount: n(x.amount) })),
     ];
     return this.build('CLIENT', client, rows);

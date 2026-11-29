@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   normalizeStatus, normalizePriority, toTaskPayload, defaultMemoFolder, isTaskOverdue, TASK_STATUSES,
-  toOrderItems, linesTotal, matchByName,
+  toOrderItems, linesTotal, matchByName, jobPrefill, prefillParty,
 } from './tasks';
 
 describe('job links helpers', () => {
@@ -78,5 +78,19 @@ describe('task format helpers', () => {
     expect(isTaskOverdue({ dueDate: past, status: 'PENDING' })).toBe(true);
     expect(isTaskOverdue({ dueDate: past, status: 'COMPLETED' })).toBe(false);
     expect(isTaskOverdue({ dueDate: null, status: 'PENDING' })).toBe(false);
+  });
+});
+
+describe('jobPrefill / prefillParty — a bill opened from a Workflow job', () => {
+  const job = { id: 't1', taskNumber: 7, title: 'Fix gearbox', partyType: 'CLIENT', partyId: 'c1', partyName: 'Hotel Everest', partyContact: '9800000000', status: 'PENDING' };
+  it('carries only what the bill needs', () => {
+    expect(jobPrefill(job)).toEqual({ taskId: 't1', taskNumber: 7, title: 'Fix gearbox', partyType: 'CLIENT', partyId: 'c1', partyName: 'Hotel Everest', partyContact: '9800000000' });
+  });
+  it('a client job fills a sale or quotation, not a purchase', () => {
+    expect(prefillParty(jobPrefill(job), 'CLIENT')).toEqual({ id: 'c1', name: 'Hotel Everest', contact: '9800000000' });
+    expect(prefillParty(jobPrefill(job), 'VENDOR')).toEqual({ id: '', name: '', contact: '' });
+  });
+  it('nothing to fill without a job', () => {
+    expect(prefillParty(null, 'CLIENT')).toEqual({ id: '', name: '', contact: '' });
   });
 });

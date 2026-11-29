@@ -8,7 +8,7 @@ import {
   Kanban, BedDouble, UserCircle, Settings, Shield,
   GraduationCap, School, BookMarked, DollarSign, Trophy,
   Megaphone, CalendarDays, CalendarCheck2,
-  FolderOpen, Library, Home, Bus, Fingerprint, LifeBuoy
+  FolderOpen, Library, Home, Bus, Fingerprint, LifeBuoy, Percent
 } from 'lucide-react';
 import { cn } from "@/lib/utils";
 import { useTranslation } from 'react-i18next';
@@ -39,6 +39,7 @@ const navSections = [
     items: [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', module: 'FINANCE_TRANSACTIONS' },
+      { icon: Percent, label: 'TDS & Tax', path: '/tds', module: 'FINANCE_LEDGER' },
     ]
   },
   {
@@ -169,6 +170,7 @@ const schoolNavSections = [
       // keep STAFF from seeing a dead link (Fees stays open to STAFF for front-desk use).
       { icon: BookOpen, label: 'Ledger', path: '/ledger', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
+      { icon: Percent, label: 'TDS & Tax', path: '/tds', minRole: 'accountant', module: 'FINANCE_LEDGER' },
     ]
   },
   {

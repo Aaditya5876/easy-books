@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
-import { billStatusKey } from '@/lib/bills';
+import { billDue, billStatusKey, isBillOverdue } from '@/lib/bills';
 
 const STYLES = {
   PENDING: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
@@ -25,4 +25,15 @@ export default function BillStatusBadge({ bill }) {
 export function billStatusLabel(t, bill) {
   const key = billStatusKey(bill);
   return t(`bills.status${key}`, { defaultValue: LABELS[key] });
+}
+
+// Under the status: when what is still owed is due — red "Overdue" once the
+// date has passed. Nothing when nothing is owed or there is no due date.
+export function BillDueDate({ bill }) {
+  const { t } = useTranslation();
+  if (!bill?.due_date || billDue(bill) <= 0.005 || billStatusKey(bill) === 'CANCELLED') return null;
+  const date = new Date(bill.due_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return isBillOverdue(bill)
+    ? <div className="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{t('bills.overdueSince', { date, defaultValue: 'Overdue · due {{date}}' })}</div>
+    : <div className="mt-1 text-[11px] text-muted-foreground">{t('bills.dueOn', { date, defaultValue: 'Due {{date}}' })}</div>;
 }

@@ -1,3 +1,5 @@
+import { billTds as billTdsShared, tdsForPayment } from '@easy-books/shared';
+
 // Purchase / sales bill money helpers — shared by the Purchase and Sales
 // pages, the Record Payment dialog and the vendor/client statements.
 
@@ -6,8 +8,32 @@ export const PAYMENT_METHODS = ['CASH', 'BANK_TRANSFER', 'CHEQUE', 'QR'];
 
 export const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
 
+// TDS on a bill being written: rate % of the amount before VAT (same rule as the server).
+export function billTds({ total, vat, rate }) {
+  return billTdsShared({ totalAmount: Number(total) || 0, vatAmount: Number(vat) || 0, tdsRate: Number(rate) || 0 });
+}
+
+// TDS still to be kept back from future payments.
+const tdsLeft = (row) => Math.max(0, round2(Number(row?.tds_amount || 0) - Number(row?.tds_withheld || 0)));
+
+// What is still to be paid in cash: total − what payments cleared (cash + TDS)
+// − the TDS that will be kept back from the rest. No TDS → total − paid.
 export function billDue(row) {
-  return Math.max(0, round2(Number(row?.total_amount || 0) - Number(row?.paid_amount || 0)));
+  return Math.max(0, round2(Number(row?.total_amount || 0) - Number(row?.paid_amount || 0) - tdsLeft(row)));
+}
+
+// What a payment of `cash` would keep back as TDS and clear on the bill
+// (null when it is more than is due) — the server's own rule.
+export function tdsPreview(row, cash) {
+  try {
+    const { tds, settles } = tdsForPayment({
+      totalAmount: Number(row?.total_amount || 0), vatAmount: Number(row?.vat_amount || 0), tdsRate: Number(row?.tds_rate || 0),
+      settled: Number(row?.paid_amount || 0), tdsWithheld: Number(row?.tds_withheld || 0),
+    }, Number(cash) || 0);
+    return { tds, settles };
+  } catch {
+    return null;
+  }
 }
 
 // PENDING (nothing paid) | PARTIAL | PAID | CANCELLED — read from the money.
@@ -71,4 +97,11 @@ export function apiErrorMessage(err, fallback) {
     if (parts.length) return parts.join('; ');
   }
   return fallback;
+}
+
+// Money still owed and the due date has passed (not on the day itself).
+// `today` is YYYY-MM-DD in the shop's own date (defaults to this browser's).
+export function isBillOverdue(row, today = new Date().toLocaleDateString('en-CA')) {
+  if (!row?.due_date || row?.status === 'CANCELLED') return false;
+  return String(row.due_date).slice(0, 10) < today && billDue(row) > 0.005;
 }

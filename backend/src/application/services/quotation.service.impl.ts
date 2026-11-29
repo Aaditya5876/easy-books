@@ -139,7 +139,7 @@ export class QuotationServiceImpl {
       const discountAmount = Number(((gross * discountPercent) / 100).toFixed(2));
       const lineTotal = Number((gross - discountAmount).toFixed(2));
       return {
-        inventoryItemId: item.inventoryItemId ?? null,
+        inventoryItemId: item.inventoryItemId || null, // '' = not a stock item
         description: item.description ?? '',
         quantity,
         unit: item.unit ?? null,

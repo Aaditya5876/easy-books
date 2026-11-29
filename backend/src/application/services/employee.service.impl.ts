@@ -50,7 +50,8 @@ export class EmployeeServiceImpl {
   async findAllDirectory(companyId: string) {
     return this.prisma.employee.findMany({
       where: { companyId, deletedAt: null },
-      select: { id: true, name: true, designation: true, department: true },
+      // Contact details only — never salary, PAN or bank data.
+      select: { id: true, name: true, designation: true, department: true, phone: true, email: true },
       orderBy: { name: 'asc' },
     });
   }

@@ -3,6 +3,8 @@ import { withoutDefaults } from './update-schema';
 
 export const EmployeeStatusEnum = z.enum(['ACTIVE', 'INACTIVE', 'ON_LEAVE']);
 export const EmploymentTypeEnum = z.enum(['FULL_TIME', 'PART_TIME']);
+// Women get the 10% income-tax rebate on salary (see income-tax.ts).
+export const EmployeeGenderEnum = z.enum(['MALE', 'FEMALE', 'OTHER']);
 
 const employeeBaseFields = {
   companyId: z.string().uuid(),
@@ -17,6 +19,7 @@ const employeeBaseFields = {
   email: z.string().email().optional(),
   address: z.string().optional(),
   panNumber: z.string().optional(),
+  gender: EmployeeGenderEnum.optional().nullable(),
   dateOfJoining: z.string().optional(),
   basicSalary: z.number().nonnegative().default(0),
   allowances: z.record(z.string(), z.number()).optional(),

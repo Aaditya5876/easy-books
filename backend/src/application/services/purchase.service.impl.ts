@@ -2,11 +2,13 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
-import { adToBs } from '@easy-books/shared';
+import { adToBs, billTds } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { Prisma } from '@prisma/client';
-import { BillPayment, assertWithinDue, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount } from '../../../core/utils/bill-payment';
+import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
+import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
+import { parseDueDate, parseOrderedBy, parseVendorBillNumber } from '../../../core/utils/bill-details';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 
@@ -37,6 +39,14 @@ interface CreatePurchaseOrderInput {
   payment?: unknown;
   // "Also create a workflow job" — a job filled from this bill, saved with it.
   createJob?: boolean;
+  // TDS % kept back when this bill is paid (see core/utils/tax-input.ts).
+  tdsRate?: unknown;
+  // Import: { duty, vat, declarationNumber, paymentMethod } paid at customs.
+  customs?: unknown;
+  // When what is still owed is due; the vendor's own bill number; who ordered.
+  dueDate?: unknown;
+  vendorBillNumber?: unknown;
+  orderedBy?: unknown;
 }
 
 interface RecordPaymentInput extends Record<string, unknown> {
@@ -80,6 +90,12 @@ export class PurchaseServiceImpl {
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
     const payNow = parsePayNow(dto.payment);
     const dateAd = parseDate(dto.dateAd, 'Bill date');
+    const tdsRate = parseTdsRate(dto.tdsRate);
+    const customs = parseCustoms(dto.customs);
+    // Paid in full: nothing is owed, so there is no due date.
+    const dueDate = payNow.type === 'FULL' ? null : parseDueDate(dto.dueDate, dateAd);
+    const vendorBillNumber = parseVendorBillNumber(dto.vendorBillNumber);
+    const orderedBy = parseOrderedBy(dto.orderedBy);
     await assertTaskLink(this.prisma, companyId, rest.taskId);
     const attachmentUrls = billAttachmentUrls(companyId, dto.attachments);
 
@@ -96,7 +112,9 @@ export class PurchaseServiceImpl {
 
     const vatAmount = isVat ? Number(((subtotal - discountTotal + laborCharges) * VAT_RATE).toFixed(2)) : 0;
     const totalAmount = Number((subtotal - discountTotal + laborCharges + vatAmount).toFixed(2));
-    const paidNow = payNowAmount(payNow, totalAmount); // refuses paying more than the bill
+    // TDS is kept back when paying: the vendor is owed the total less the TDS.
+    const tdsAmount = billTds({ totalAmount, vatAmount, tdsRate });
+    const paidNow = payNowAmount(payNow, round2(totalAmount - tdsAmount)); // refuses paying more than the vendor is owed
     const dateBs = adToBs(dateAd);
 
     const orderNumber = await this.generateOrderNumber(companyId);
@@ -125,6 +143,15 @@ export class PurchaseServiceImpl {
           vatAmount,
           totalAmount,
           paidAmount: 0,
+          tdsRate,
+          tdsAmount,
+          dueDate,
+          vendorBillNumber,
+          orderedBy,
+          customsDuty: customs?.duty ?? 0,
+          customsVat: customs?.vat ?? 0,
+          customsDeclarationNumber: customs?.declarationNumber,
+          customsPaymentMethod: customs?.paymentMethod,
           status: 'PENDING',
           taskId,
           vendorId: vendor.id,
@@ -183,31 +210,36 @@ export class PurchaseServiceImpl {
     });
     if (!order) throw new NotFoundException('Purchase order not found');
     // Early, friendly check; the authoritative one is inside the transaction.
-    assertWithinDue(Number(order.paidAmount), payment.amount, Number(order.totalAmount));
+    tdsForBillPayment(order, payment.amount);
 
     return this.prisma.$transaction((tx) => this.applyPaymentTx(tx, dto.companyId, order.id, payment));
   }
 
-  // Adds a payment to a bill: Paid goes up, the status follows the money, and
-  // the ledger gets DR Accounts Payable / CR Cash (or Bank).
+  // Adds a payment to a bill: `amount` is the cash paid; TDS on the bill is
+  // kept back on top of it (shared tdsForPayment). Paid goes up by both, the
+  // status follows, and the ledger gets DR Accounts Payable / CR Cash (or
+  // Bank) / CR TDS Payable.
   private async applyPaymentTx(tx: Prisma.TransactionClient, companyId: string, purchaseOrderId: string, payment: BillPayment) {
-    // Increment under the row lock, then check — racing payments can't
-    // both slip under the total (see SalesServiceImpl.applyPaymentTx).
-    const after = await tx.purchaseOrder.update({
+    // Take the row lock first (held until this transaction ends), then work
+    // out the TDS from what is really there — a racing payment waits.
+    const bill = await tx.purchaseOrder.update({
       where: { id: purchaseOrderId },
-      data: { paidAmount: { increment: payment.amount } },
-      select: { paidAmount: true, totalAmount: true },
+      data: { updatedAt: new Date() },
+      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true },
     });
-    const paid = Number(after.paidAmount);
-    const total = Number(after.totalAmount);
-    assertWithinDue(paid - payment.amount, payment.amount, total);
-    await tx.purchaseOrder.update({ where: { id: purchaseOrderId }, data: { status: billStatus(paid, total) } });
+    const { tds, settles } = tdsForBillPayment(bill, payment.amount);
+    const paid = round2(Number(bill.paidAmount) + settles);
+    await tx.purchaseOrder.update({
+      where: { id: purchaseOrderId },
+      data: { paidAmount: paid, tdsWithheld: { increment: tds }, status: billStatus(paid, Number(bill.totalAmount)) },
+    });
 
     const p = await tx.payment.create({
       data: {
         companyId,
         purchaseOrderId,
         amount: payment.amount,
+        tdsAmount: tds,
         paymentMethod: payment.paymentMethod,
         referenceNumber: payment.referenceNumber,
         dateAd: payment.dateAd,
@@ -242,6 +274,9 @@ export class PurchaseServiceImpl {
       edit.dateAd = new Date(data.dateAd);
       edit.dateBs = adToBs(edit.dateAd);
     }
+    if (data?.dueDate !== undefined) edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+    if (data?.vendorBillNumber !== undefined) edit.vendorBillNumber = parseVendorBillNumber(data.vendorBillNumber);
+    if (data?.orderedBy !== undefined) edit.orderedBy = parseOrderedBy(data.orderedBy);
     // The bill's ledger entries follow its date and party name (money can't
     // change here, so nothing else in the ledger needs to). Payments keep
     // their own dates.
@@ -332,7 +367,8 @@ export class PurchaseServiceImpl {
       discountTotal += discountAmount;
 
       return {
-        inventoryItemId: item.inventoryItemId ?? null,
+        // '' from a form line that isn't a stock item means "no stock item".
+        inventoryItemId: item.inventoryItemId || null,
         description: item.description,
         quantity: item.quantity,
         unit: item.unit,

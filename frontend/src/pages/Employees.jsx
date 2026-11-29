@@ -48,6 +48,7 @@ const EMPTY_FORM = {
   status: 'ACTIVE',
   employment_type: 'FULL_TIME',
   contracted_hours_per_day: '',
+  gender: '',
 };
 
 const ROLE_LABELS = { ADMIN: 'Admin', ACCOUNTANT: 'Accountant', STAFF: 'Staff', TEACHER: 'Teacher' };
@@ -321,6 +322,20 @@ function EmployeeFormBody({ data, onChange, errors = {}, designations = [], emai
           </Select>
         </div>
 
+        {/* Gender — women get the 10% income-tax rebate on salary */}
+        <div className="space-y-1">
+          <Label className="text-xs">{t('employees.gender', { defaultValue: 'Gender' })}</Label>
+          <Select value={data.gender || undefined} onValueChange={v => onChange('gender', v)}>
+            <SelectTrigger className="h-9 text-sm"><SelectValue placeholder={t('employees.genderNotSet', { defaultValue: 'Not set' })} /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="MALE">{t('employees.genderMale', { defaultValue: 'Male' })}</SelectItem>
+              <SelectItem value="FEMALE">{t('employees.genderFemale', { defaultValue: 'Female' })}</SelectItem>
+              <SelectItem value="OTHER">{t('employees.genderOther', { defaultValue: 'Other' })}</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] text-muted-foreground">{t('employees.genderTaxHint', { defaultValue: 'Women get a 10% rebate on salary income tax.' })}</p>
+        </div>
+
         {/* Contracted Hours/Day — part-time only */}
         {data.employment_type === 'PART_TIME' && (
           <div className="space-y-1">
@@ -397,6 +412,7 @@ export default function Employees() {
     try {
       await api.Employee.create({
         ...rest,
+        gender: rest.gender || null,
         company_id: companyId,
         basic_salary: parseFloat(salary) || 0,
         ...(rest.employment_type === 'PART_TIME' ? { contracted_hours_per_day: parseFloat(contracted_hours_per_day) } : {}),
@@ -423,6 +439,7 @@ export default function Employees() {
     try {
       await api.Employee.update(editEmployee.id, {
         ...rest,
+        gender: rest.gender || null,
         basic_salary: parseFloat(salary) || 0,
         ...(rest.employment_type === 'PART_TIME' ? { contracted_hours_per_day: parseFloat(contracted_hours_per_day) } : {}),
       }, { company_id: companyId });

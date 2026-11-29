@@ -27,22 +27,27 @@ import { WorkflowJobPicker, TaskBadge, useWorkflowTasks } from '../components/sh
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { toast } from 'sonner';
 import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
-import BillStatusBadge, { billStatusLabel } from '../components/shared/BillStatusBadge';
+import { TdsField, CustomsSection, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload } from '../components/shared/TaxFields';
+import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
-import { apiErrorMessage, billDue, billStatusKey, buildPayNow, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, partyPayload, round2, validatePayNow } from '@/lib/bills';
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
+import { useFromJob } from '@/lib/useFromJob';
+import { prefillParty } from '@/lib/tasks';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
   create_job: false, // "Also create a workflow job" — made by the server with the bill
   vendor_id: '', // saved vendor picked from the dropdown
   vendor_name: '', vendor_contact: '', vendor_address: '', vendor_pan: '',
-  order_number: '', ordered_by: '',
+  vendor_bill_number: '', ordered_by: '', // the vendor's own bill no.; JBL staff who ordered
   date_ad: new Date().toISOString().split('T')[0],
   due_date: '',
   pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Paid in full / Part paid
   is_vat: false,
+  tds: { ...EMPTY_TDS }, // TDS kept back when this bill is paid
+  customs: { ...EMPTY_CUSTOMS }, // import: duty + VAT paid at customs
   notes: '',
   items: [{ description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
   labor_items: [{ description: '', amount: 0 }],
@@ -80,6 +85,17 @@ export default function Purchase() {
   useEffect(() => {
     if (companyId) loadData();
   }, [companyId]);
+
+  // Opened from a Workflow job ("Create from this job"): the form starts
+  // linked to the job, with the job's vendor filled in.
+  useFromJob((job) => {
+    const v = prefillParty(job, 'VENDOR');
+    setForm({
+      ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0],
+      task_id: job.taskId, vendor_id: v.id, vendor_name: v.name, vendor_contact: v.contact,
+    });
+    setShowNew(true);
+  });
 
   // Load vendors when dialog opens
   useEffect(() => {
@@ -166,7 +182,13 @@ export default function Purchase() {
     const laborTotal = form.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0);
     const subtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0) + laborTotal;
     const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
-    if (validatePayNow(form.pay_now, round2(subtotal + vatAmount))) {
+    const tdsRate = tdsRateOf(form.tds);
+    const netTotal = round2(subtotal + vatAmount - billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRate }));
+    if (tdsError(form.tds) || customsError(form.customs)) {
+      toast.error(t('bills.fixTax', { defaultValue: 'Check the TDS / customs details' }));
+      return;
+    }
+    if (validatePayNow(form.pay_now, netTotal)) {
       toast.error(t('bills.fixPayment', { defaultValue: 'Check the payment details' }));
       return;
     }
@@ -190,12 +212,15 @@ export default function Purchase() {
         vendor_pan_vat: form.vendor_pan || undefined,
         // Udharo / paid in full / part paid — saved with the bill (status follows from it).
         payment: buildPayNow(form.pay_now),
+        tds_rate: tdsRate,
+        customs: customsPayload(form.customs),
         labor_charges: laborTotal,
         date_ad: entryDate,
         date_bs: bsDate.formatted,
-        due_date: form.due_date || null,
-        order_number: form.order_number,
-        ordered_by: form.ordered_by,
+        // Paid in full: nothing is owed, so no due date.
+        due_date: form.pay_now.mode !== 'FULL' && form.due_date ? form.due_date : null,
+        vendor_bill_number: form.vendor_bill_number || null,
+        ordered_by: form.ordered_by || null,
         items,
         work_description: form.labor_items.map(li => li.description).filter(Boolean).join(', '),
         is_vat: form.is_vat,
@@ -221,7 +246,8 @@ export default function Purchase() {
 
   const filtered = orders.filter(o =>
     (o.vendor_name?.toLowerCase().includes(search.toLowerCase()) ||
-     o.order_number?.toLowerCase().includes(search.toLowerCase())) &&
+     o.order_number?.toLowerCase().includes(search.toLowerCase()) ||
+     o.vendor_bill_number?.toLowerCase().includes(search.toLowerCase())) &&
     (!colFilters.vendor_name || o.vendor_name?.toLowerCase().includes(colFilters.vendor_name.toLowerCase())) &&
     (!colFilters.order_number || (o.order_number || '').toLowerCase().includes(colFilters.order_number.toLowerCase())) &&
     (!colFilters.status || billStatusLabel(t, o).toLowerCase().includes(colFilters.status.toLowerCase()))
@@ -231,6 +257,10 @@ export default function Purchase() {
   const itemsSubtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0);
   const subtotal = itemsSubtotal + totalLabor;
   const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
+  // TDS is kept back when paying: the vendor is owed the total less the TDS.
+  const tdsAmount = billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
+  const netTotal = round2(subtotal + vatAmount - tdsAmount);
+  const customsTotal = form.customs.enabled ? round2(Number(form.customs.duty || 0) + Number(form.customs.vat || 0)) : 0;
 
   const columns = [
     { key: 'task_id', label: t('workflow.jobColumn', { defaultValue: 'Job' }), render: (row) => <TaskBadge tasks={workflowTasks} taskId={row.task_id} /> },
@@ -240,7 +270,12 @@ export default function Purchase() {
         <div className="text-muted-foreground">{row.date_bs}</div>
       </div>
     )},
-    { key: 'order_number', label: t('purchase.orderNumber', { defaultValue: 'Order #' }), filterValue: colFilters.order_number, onFilterChange: v => setCol('order_number', v) },
+    { key: 'order_number', label: t('purchase.orderNumber', { defaultValue: 'Order #' }), filterValue: colFilters.order_number, onFilterChange: v => setCol('order_number', v), render: (row) => (
+      <div>
+        <div>{row.order_number}</div>
+        {row.vendor_bill_number && <div className="text-[11px] text-muted-foreground">{t('purchase.vendorBillShort', { no: row.vendor_bill_number, defaultValue: 'Vendor bill {{no}}' })}</div>}
+      </div>
+    )},
     { key: 'vendor_name', label: t('purchase.vendor', { defaultValue: 'Vendor' }), filterValue: colFilters.vendor_name, onFilterChange: v => setCol('vendor_name', v), render: (row) => (
       <span className="font-medium">{row.vendor_name}</span>
     )},
@@ -261,7 +296,7 @@ export default function Purchase() {
       return <span className={`font-mono font-semibold ${due > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>NPR {due.toLocaleString()}</span>;
     }},
     { key: 'status', label: t('purchase.status', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('bills.statusFilterPlaceholder', { defaultValue: 'e.g. unpaid' }), render: (row) => (
-      <BillStatusBadge bill={row} />
+      <div><BillStatusBadge bill={row} /><BillDueDate bill={row} /></div>
     )},
     { key: 'actions', label: '', render: (row) => (
       canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' ? (
@@ -416,24 +451,28 @@ export default function Purchase() {
                     onChange={e => setForm({ ...form, date_ad: e.target.value })}
                   />
                 </div>
-                <div>
-                  <Label className="text-xs">{t('purchase.dueDate', { defaultValue: 'Due Date' })} <span className="text-muted-foreground">({t('purchase.creditHint', { defaultValue: 'credit' })})</span></Label>
-                  <Input
-                    type="date"
-                    className="h-8 text-sm"
-                    value={form.due_date}
-                    onChange={e => setForm({ ...form, due_date: e.target.value })}
-                  />
-                </div>
+                {/* Only when money is still owed (udharo / part paid). */}
+                {form.pay_now.mode !== 'FULL' && (
+                  <div>
+                    <Label className="text-xs">{t('purchase.payBy', { defaultValue: 'Pay by (due date)' })} <span className="text-muted-foreground">({t('purchase.optional', { defaultValue: 'optional' })})</span></Label>
+                    <Input
+                      type="date"
+                      className="h-8 text-sm"
+                      min={form.date_ad}
+                      value={form.due_date}
+                      onChange={e => setForm({ ...form, due_date: e.target.value })}
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <Label className="text-xs">{t('purchase.orderBillNo', { defaultValue: 'Order / Bill No.' })} <span className="text-muted-foreground">({t('purchase.optional', { defaultValue: 'optional' })})</span></Label>
+                  <Label className="text-xs">{t('purchase.vendorBillNo', { defaultValue: "Vendor's bill no." })} <span className="text-muted-foreground">({t('purchase.optional', { defaultValue: 'optional' })})</span></Label>
                   <Input
                     className="h-8 text-sm"
-                    value={form.order_number}
-                    onChange={e => setForm({ ...form, order_number: e.target.value })}
+                    value={form.vendor_bill_number}
+                    onChange={e => setForm({ ...form, vendor_bill_number: e.target.value })}
                     placeholder={t('purchase.vendorBillNoPlaceholder', { defaultValue: "Vendor's bill #" })}
                   />
                 </div>
@@ -450,9 +489,19 @@ export default function Purchase() {
 
               {/* VAT Toggle */}
               <div className="flex items-center gap-3 p-2.5 bg-secondary rounded-lg">
-                <Switch checked={form.is_vat} onCheckedChange={v => setForm({ ...form, is_vat: v })} />
+                <Switch
+                  checked={form.is_vat}
+                  // A VAT bill suggests TDS 1.5% until TDS is chosen by hand.
+                  onCheckedChange={v => setForm(f => ({ ...f, is_vat: v, tds: f.tds.touched ? f.tds : { ...f.tds, choice: v ? '1.5' : 'NONE' } }))}
+                />
                 <Label className="text-sm">{t('purchase.vatBill', { defaultValue: 'VAT Bill (13%)' })}</Label>
               </div>
+
+              {/* TDS kept back when this bill is paid */}
+              <TdsField kind="purchase" value={form.tds} onChange={tds => setForm(f => ({ ...f, tds }))} tds={tdsAmount} total={round2(subtotal + vatAmount)} />
+
+              {/* Import: customs duty + VAT paid at customs */}
+              <CustomsSection value={form.customs} onChange={customs => setForm(f => ({ ...f, customs }))} />
 
               {/* Notes */}
               <div>
@@ -634,18 +683,36 @@ export default function Purchase() {
                   <span>{t('purchase.total', { defaultValue: 'Total' })}</span>
                   <span className="font-mono">NPR {(subtotal + vatAmount).toLocaleString()}</span>
                 </div>
+                {tdsAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-blue-700 dark:text-blue-300">
+                      <span>{t('bills.tdsKeptBack', { rate: tdsRateOf(form.tds), defaultValue: 'TDS kept back ({{rate}}%)' })}</span>
+                      <span className="font-mono">− NPR {tdsAmount.toLocaleString()}</span>
+                    </div>
+                    <div className="flex justify-between font-semibold">
+                      <span>{t('bills.payVendor', { defaultValue: 'Pay the vendor' })}</span>
+                      <span className="font-mono">NPR {netTotal.toLocaleString()}</span>
+                    </div>
+                  </>
+                )}
+                {customsTotal > 0 && (
+                  <div className="flex justify-between text-muted-foreground border-t pt-1.5">
+                    <span>{t('bills.paidToCustoms', { defaultValue: 'Paid to customs (separately)' })}</span>
+                    <span className="font-mono">NPR {customsTotal.toLocaleString()}</span>
+                  </div>
+                )}
               </div>
 
               {/* Payment — right next to the Total */}
               <div className="mt-3">
-                <PayNowSection kind="purchase" value={form.pay_now} total={round2(subtotal + vatAmount)} onChange={pay_now => setForm(f => ({ ...f, pay_now }))} />
+                <PayNowSection kind="purchase" value={form.pay_now} total={netTotal} onChange={pay_now => setForm(f => ({ ...f, pay_now }))} />
               </div>
             </div>
           </div>
 
           <DialogFooter className="mt-2">
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('purchase.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={createOrder} disabled={!form.vendor_name.trim() || saving || !!validatePayNow(form.pay_now, round2(subtotal + vatAmount))}>
+            <Button onClick={createOrder} disabled={!form.vendor_name.trim() || saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds) || !!customsError(form.customs)}>
               {saving ? t('bills.saving', { defaultValue: 'Saving…' }) : t('purchase.savePurchase', { defaultValue: 'Save Purchase' })}
             </Button>
           </DialogFooter>

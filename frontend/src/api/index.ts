@@ -144,10 +144,20 @@ export const payrollApi = {
 };
 
 // Ledger
+// TDS kept back (e-TDS report) and tax deposited with IRD.
+export const tdsApi = {
+  report: (month: string) => apiClient.get('/api/v1/tds/report', { params: { companyId: companyId(), month } }),
+  deposit: (data: object, config?: object) => apiClient.post('/api/v1/tds/deposit', data, { ...(config || {}), params: { companyId: companyId() } }),
+};
+
 export const ledgerApi = {
   accounts: {
     list: () => apiClient.get('/api/v1/ledger/accounts', { params: { companyId: companyId() } }),
     get: (id: string) => apiClient.get(`/api/v1/ledger/accounts/${id}`, { params: { companyId: companyId() } }),
+    // Accounts Payable / Receivable by vendor / client (adds up to the account).
+    parties: (id: string, q?: string) => apiClient.get(`/api/v1/ledger/accounts/${id}/parties`, { params: { companyId: companyId(), ...(q ? { q } : {}) } }),
+    // The account's own entries with the party of each line (paged, searchable).
+    entries: (id: string, params: { q?: string; page?: number; pageSize?: number } = {}) => apiClient.get(`/api/v1/ledger/accounts/${id}/entries`, { params: { companyId: companyId(), ...params } }),
     create: (data: object, config?: object) => apiClient.post('/api/v1/ledger/accounts', data, config),
     update: (id: string, data: object) => apiClient.put(`/api/v1/ledger/accounts/${id}`, data, { params: { companyId: companyId() } }),
     remove: (id: string) => apiClient.delete(`/api/v1/ledger/accounts/${id}`, { params: { companyId: companyId() } }),

@@ -1,5 +1,35 @@
 import { describe, it, expect } from 'vitest';
-import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload } from './bills';
+import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue } from './bills';
+
+// Rs 10,000 + 13% VAT = 11,300; TDS 1.5% (on 10,000) = 150 kept back when paid.
+const tdsBill = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 150, tds_withheld: 0, paid_amount: 0 };
+
+describe('TDS on a bill', () => {
+  it('billTds: the TDS on the amount before VAT', () => {
+    expect(billTds({ total: 11300, vat: 1300, rate: 1.5 })).toBe(150);
+    expect(billTds({ total: 11300, vat: 1300, rate: 0 })).toBe(0);
+  });
+  it('the cash due is the total less the TDS still to keep back', () => {
+    expect(billDue(tdsBill)).toBe(11150);
+    expect(billStatusKey(tdsBill)).toBe('PENDING');
+  });
+  it('after a part payment of 5,000 (cleared 5,067.26, TDS 67.26)', () => {
+    const part = { ...tdsBill, paid_amount: 5067.26, tds_withheld: 67.26 };
+    expect(billDue(part)).toBe(6150);
+    expect(billStatusKey(part)).toBe('PARTIAL');
+  });
+  it('fully settled: nothing due, paid', () => {
+    const done = { ...tdsBill, paid_amount: 11300, tds_withheld: 150 };
+    expect(billDue(done)).toBe(0);
+    expect(billStatusKey(done)).toBe('PAID');
+  });
+  it('tdsPreview: what a payment keeps back and clears', () => {
+    expect(tdsPreview(tdsBill, 11150)).toEqual({ tds: 150, settles: 11300 });
+    expect(tdsPreview(tdsBill, 5000)).toEqual({ tds: 67.26, settles: 5067.26 });
+    expect(tdsPreview(tdsBill, 99999)).toBeNull();
+    expect(tdsPreview({ total_amount: 500, paid_amount: 0 }, 200)).toEqual({ tds: 0, settles: 200 });
+  });
+});
 
 describe('billDue', () => {
   it('is total minus paid, never below 0, rounded to paisa', () => {
@@ -69,5 +99,20 @@ describe('apiErrorMessage', () => {
     expect(apiErrorMessage({ response: { data: { message: ['a', 'b'] } } }, 'x')).toBe('a, b');
     expect(apiErrorMessage({ response: { data: { message: { fieldErrors: { openingBalance: ['Too small'] } } } } }, 'x')).toBe('openingBalance: Too small');
     expect(apiErrorMessage(new Error('Network Error'), 'Could not save')).toBe('Could not save');
+  });
+});
+
+describe('isBillOverdue', () => {
+  const today = '2026-11-29';
+  it('unpaid and past its due date', () => {
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: '2026-11-28T00:00:00.000Z' }, today)).toBe(true);
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 400, due_date: '2026-11-01' }, today)).toBe(true);
+  });
+  it('not overdue on the due date itself, before it, when paid, without a due date, or cancelled', () => {
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: '2026-11-29T00:00:00.000Z' }, today)).toBe(false);
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: '2026-12-10' }, today)).toBe(false);
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 1000, due_date: '2026-11-01' }, today)).toBe(false);
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: null }, today)).toBe(false);
+    expect(isBillOverdue({ total_amount: 1000, paid_amount: 0, due_date: '2026-11-01', status: 'CANCELLED' }, today)).toBe(false);
   });
 });

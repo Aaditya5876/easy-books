@@ -19,6 +19,10 @@ const SYSTEM_ACCOUNTS = {
   SSF_EXPENSE: 'SSF Expense',
   SSF_PAYABLE: 'SSF Payable',
   TAX_PAYABLE: 'Tax Payable',
+  // TDS kept back from suppliers, owed to IRD until deposited.
+  TDS_PAYABLE: 'TDS Payable',
+  // TDS customers kept back from us: tax already paid on our behalf.
+  TDS_RECEIVABLE: 'TDS Receivable',
   SALARY_PAYABLE: 'Salary Payable',
   PAYROLL_DEDUCTIONS: 'Other Payroll Deductions',
   CASH_IN_HAND: 'Cash in Hand',
@@ -219,6 +223,22 @@ export class LedgerPostingService {
           ]
         : []),
     ]);
+
+    // Import: duty is part of what the goods cost (DR Purchases); VAT paid at
+    // customs is claimable (DR VAT Receivable); both paid to customs (CR Cash/Bank).
+    const duty = Number(order.customsDuty);
+    const customsVat = Number(order.customsVat);
+    if (duty > 0 || customsVat > 0) {
+      const ref = order.customsDeclarationNumber ? ` (${order.customsDeclarationNumber})` : '';
+      await this.postLines(tx, companyId, {
+        date, description: `Customs on Purchase #${order.orderNumber}${ref}`, referenceType: 'PURCHASE_ORDER', referenceId: purchaseOrderId,
+        lines: [
+          { account: SYSTEM_ACCOUNTS.PURCHASE_EXPENSE, type: 'EXPENSE', debit: duty, description: `Customs duty — Purchase #${order.orderNumber}${ref}` },
+          { account: SYSTEM_ACCOUNTS.VAT_RECEIVABLE, type: 'ASSET', debit: customsVat, description: `VAT paid at customs — Purchase #${order.orderNumber}${ref}` },
+          { account: order.customsPaymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', credit: duty + customsVat },
+        ],
+      });
+    }
   }
 
   // ─── Payment Received (Sales) ─────────────────────────────────────────────────
@@ -233,55 +253,19 @@ export class LedgerPostingService {
     });
     if (!payment || !payment.salesOrder) return;
 
-    const date = new Date(payment.dateAd);
-    const dateBs = adToBs(date);
-    const cashOrBankAccountName = payment.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK;
-
-    const [cashAccount, arAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, cashOrBankAccountName, 'ASSET', tx),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, 'ASSET', tx),
-    ]);
-
-    await this.runAll(tx, (d) => [
-      d.ledgerEntry.create({
-        data: {
-          companyId,
-          accountId: cashAccount.id,
-          dateAd: date,
-          dateBs,
-          description: `Payment received for Invoice #${payment.salesOrder!.invoiceNumber}`,
-          debit: Number(payment.amount),
-          credit: 0,
-          balance: Number(cashAccount.currentBalance) + Number(payment.amount),
-          referenceType: 'PAYMENT',
-          referenceId: paymentId,
-          isAutoPosted: true,
-        },
-      }),
-      d.ledgerEntry.create({
-        data: {
-          companyId,
-          accountId: arAccount.id,
-          dateAd: date,
-          dateBs,
-          description: `Payment received for Invoice #${payment.salesOrder!.invoiceNumber}`,
-          debit: 0,
-          credit: Number(payment.amount),
-          balance: Number(arAccount.currentBalance) - Number(payment.amount),
-          referenceType: 'PAYMENT',
-          referenceId: paymentId,
-          isAutoPosted: true,
-        },
-      }),
-      d.ledgerAccount.update({
-        where: { id: cashAccount.id },
-        data: { currentBalance: { increment: Number(payment.amount) } },
-      }),
-      d.ledgerAccount.update({
-        where: { id: arAccount.id },
-        data: { currentBalance: { decrement: Number(payment.amount) } },
-      }),
-    ]);
+    // DR Cash/Bank (what came in) + DR TDS Receivable (what the customer kept
+    // back for IRD) / CR Accounts Receivable (both: what this cleared).
+    const cash = Number(payment.amount);
+    const tds = Number(payment.tdsAmount);
+    const invoice = payment.salesOrder.invoiceNumber;
+    await this.postLines(tx, companyId, {
+      date: new Date(payment.dateAd), description: `Payment received for Invoice #${invoice}`, referenceType: 'PAYMENT', referenceId: paymentId,
+      lines: [
+        { account: payment.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', debit: cash },
+        { account: SYSTEM_ACCOUNTS.TDS_RECEIVABLE, type: 'ASSET', debit: tds, description: `TDS kept back by customer — Invoice #${invoice}` },
+        { account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', credit: cash + tds },
+      ],
+    });
   }
 
   // ─── Payment Made (Purchase) ──────────────────────────────────────────────────
@@ -296,57 +280,81 @@ export class LedgerPostingService {
     });
     if (!payment || !payment.purchaseOrder) return;
 
-    const date = new Date(payment.dateAd);
-    const dateBs = adToBs(date);
-    const cashOrBankAccountName = payment.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK;
+    // DR Accounts Payable (what this cleared) / CR Cash/Bank (what went out)
+    // + CR TDS Payable (what was kept back, owed to IRD).
+    const cash = Number(payment.amount);
+    const tds = Number(payment.tdsAmount);
+    const po = payment.purchaseOrder.orderNumber;
+    await this.postLines(tx, companyId, {
+      date: new Date(payment.dateAd), description: `Payment to vendor for PO #${po}`, referenceType: 'PAYMENT', referenceId: paymentId,
+      lines: [
+        { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', debit: cash + tds },
+        { account: payment.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', credit: cash },
+        { account: SYSTEM_ACCOUNTS.TDS_PAYABLE, type: 'LIABILITY', credit: tds, description: `TDS kept back — PO #${po}` },
+      ],
+    });
+  }
 
-    const [apAccount, cashAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, 'LIABILITY', tx),
-      this.getOrCreateSystemAccount(companyId, cashOrBankAccountName, 'ASSET', tx),
-    ]);
+  // Tax deposited with IRD: DR TDS Payable (or Tax Payable for salary tax) /
+  // CR Cash or Bank.
+  async postTaxDepositTx(tx: Tx, companyId: string, deposit: { id: string; kind: string; amount: unknown; paymentMethod: string; dateAd: Date; reference: string | null }) {
+    const amount = Number(deposit.amount);
+    const payable = deposit.kind === 'SALARY_TAX' ? SYSTEM_ACCOUNTS.TAX_PAYABLE : SYSTEM_ACCOUNTS.TDS_PAYABLE;
+    const label = deposit.kind === 'SALARY_TAX' ? 'Salary tax deposited with IRD' : 'TDS deposited with IRD';
+    await this.postLines(tx, companyId, {
+      date: deposit.dateAd, description: deposit.reference ? `${label} (${deposit.reference})` : label,
+      referenceType: 'TAX_DEPOSIT', referenceId: deposit.id,
+      lines: [
+        { account: payable, type: 'LIABILITY', debit: amount },
+        { account: deposit.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', credit: amount },
+      ],
+    });
+  }
 
-    await this.runAll(tx, (d) => [
-      // DR Accounts Payable — liability reduces
-      d.ledgerEntry.create({
-        data: {
-          companyId,
-          accountId: apAccount.id,
-          dateAd: date,
-          dateBs,
-          description: `Payment to vendor for PO #${payment.purchaseOrder!.orderNumber}`,
-          debit: Number(payment.amount),
-          credit: 0,
-          balance: Number(apAccount.currentBalance) - Number(payment.amount),
-          referenceType: 'PAYMENT',
-          referenceId: paymentId,
-          isAutoPosted: true,
-        },
-      }),
-      // CR Cash / Bank — cash goes out
-      d.ledgerEntry.create({
-        data: {
-          companyId,
-          accountId: cashAccount.id,
-          dateAd: date,
-          dateBs,
-          description: `Payment to vendor for PO #${payment.purchaseOrder!.orderNumber}`,
-          debit: 0,
-          credit: Number(payment.amount),
-          balance: Number(cashAccount.currentBalance) - Number(payment.amount),
-          referenceType: 'PAYMENT',
-          referenceId: paymentId,
-          isAutoPosted: true,
-        },
-      }),
-      d.ledgerAccount.update({
-        where: { id: apAccount.id },
-        data: { currentBalance: { decrement: Number(payment.amount) } },
-      }),
-      d.ledgerAccount.update({
-        where: { id: cashAccount.id },
-        data: { currentBalance: { decrement: Number(payment.amount) } },
-      }),
-    ]);
+  // Current balance of a tax account (0 if it was never used).
+  async taxAccountBalance(companyId: string, key: 'TDS_PAYABLE' | 'TAX_PAYABLE' | 'TDS_RECEIVABLE', tx?: Tx): Promise<number> {
+    const db = tx ?? this.prisma;
+    const acc = await db.ledgerAccount.findFirst({ where: { companyId, accountName: SYSTEM_ACCOUNTS[key] }, select: { currentBalance: true } });
+    return Math.round(Number(acc?.currentBalance ?? 0) * 100) / 100;
+  }
+
+  // Posts balanced lines (debits = credits, checked) in one go; zero lines are
+  // skipped. Accounts are system accounts, created on first use. Lines on the
+  // same account are applied in order, so each entry's running balance is right.
+  private async postLines(
+    tx: Tx | undefined,
+    companyId: string,
+    entry: {
+      date: Date; description: string; referenceType: string; referenceId: string;
+      lines: { account: string; type: string; debit?: number; credit?: number; description?: string }[];
+    },
+  ): Promise<void> {
+    const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const lines = entry.lines
+      .map((l) => ({ ...l, debit: r2(l.debit ?? 0), credit: r2(l.credit ?? 0) }))
+      .filter((l) => l.debit > 0 || l.credit > 0);
+    const dr = r2(lines.reduce((t, l) => t + l.debit, 0));
+    const cr = r2(lines.reduce((t, l) => t + l.credit, 0));
+    if (dr !== cr) throw new BadRequestException(`Ledger posting does not balance (${dr} vs ${cr})`);
+    if (!lines.length) return;
+    const run = async (d: Tx) => {
+      const dateBs = adToBs(entry.date);
+      for (const l of lines) {
+        const account = await this.getOrCreateSystemAccount(companyId, l.account, l.type, d);
+        const fresh = await d.ledgerAccount.findUniqueOrThrow({ where: { id: account.id }, select: { currentBalance: true, accountType: true } });
+        const delta = this.ledgerDelta(fresh.accountType, l.debit, l.credit);
+        await d.ledgerEntry.create({
+          data: {
+            companyId, accountId: account.id, dateAd: entry.date, dateBs, description: l.description ?? entry.description,
+            debit: l.debit, credit: l.credit, balance: Number(fresh.currentBalance) + delta,
+            referenceType: entry.referenceType, referenceId: entry.referenceId, isAutoPosted: true,
+          },
+        });
+        await d.ledgerAccount.update({ where: { id: account.id }, data: { currentBalance: { increment: delta } } });
+      }
+    };
+    if (tx) await run(tx);
+    else await this.prisma.$transaction((d) => run(d));
   }
 
   // ─── Credit Note ──────────────────────────────────────────────────────────────

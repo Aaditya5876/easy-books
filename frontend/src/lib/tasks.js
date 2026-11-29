@@ -149,3 +149,24 @@ export function memoFolderLabel(t, f) {
     supporting_doc: t('memo.categorySupportingDocuments', { defaultValue: 'Supporting Documents' }),
   }[f] || f;
 }
+
+// "Create from this job": what the Quotation / Sales / Purchase form needs to
+// open already linked to the job (sent as router state `fromJob`).
+export function jobPrefill(task) {
+  return {
+    taskId: task.id,
+    taskNumber: task.taskNumber ?? null,
+    title: task.title || '',
+    partyType: task.partyType || null,
+    partyId: task.partyId || null,
+    partyName: task.partyName || '',
+    partyContact: task.partyContact || '',
+  };
+}
+
+// The job's party, if it is the kind this form is for (a client for a sale or
+// quotation, a vendor for a purchase); otherwise nothing.
+export function prefillParty(fromJob, partyType) {
+  if (!fromJob || fromJob.partyType !== partyType) return { id: '', name: '', contact: '' };
+  return { id: fromJob.partyId || '', name: fromJob.partyName || '', contact: fromJob.partyContact || '' };
+}

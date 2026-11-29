@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, createContext, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  taskApi, salesApi, purchaseApi, quotationApi, clientApi, vendorApi, employeeApi, memoApi, inventoryApi,
+  taskApi, clientApi, vendorApi, employeeApi, memoApi,
 } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import PageHeader from '../components/shared/PageHeader';
@@ -11,7 +11,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
-import { SmartNumberInput } from '@/components/ui/smart-number-input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
@@ -26,10 +25,9 @@ import EmptyState from '../components/EmptyState';
 import PageLoader from '../components/PageLoader';
 import { useRole } from '@/lib/useRole';
 import { fileUrl } from '@/lib/fileUrl';
-import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import {
-  TASK_STATUSES, TASK_PRIORITIES, WORKFLOW_TYPES, PARTY_TYPES, TASK_CATEGORIES, MEMO_FOLDERS,
-  toTaskPayload, defaultMemoFolder, isTaskOverdue, toOrderItems, linesTotal, matchByName,
+  TASK_STATUSES, TASK_PRIORITIES, WORKFLOW_TYPES, PARTY_TYPES, MEMO_FOLDERS,
+  toTaskPayload, defaultMemoFolder, isTaskOverdue, matchByName, jobPrefill,
   statusLabel, priorityLabel, workflowTypeLabel, partyTypeLabel, memoFolderLabel,
 } from '@/lib/tasks';
 
@@ -119,19 +117,18 @@ async function saveTaskDocuments(task, files) {
 
 // ─── Directories (existing clients, vendors, employees, stock) ───────────────
 
-const DirectoryContext = createContext({ clients: [], vendors: [], employees: [], inventory: [], reload: () => {} });
+const DirectoryContext = createContext({ clients: [], vendors: [], employees: [], reload: () => {} });
 
 function useDirectoryLoader() {
-  const [dir, setDir] = useState({ clients: [], vendors: [], employees: [], inventory: [] });
+  const [dir, setDir] = useState({ clients: [], vendors: [], employees: [] });
   const reload = useCallback(async () => {
     // Each list may be refused for some roles — show what we can.
-    const [c, v, e, i] = await Promise.allSettled([clientApi.list(), vendorApi.list(), employeeApi.directory(), inventoryApi.list()]);
+    const [c, v, e] = await Promise.allSettled([clientApi.list(), vendorApi.list(), employeeApi.directory()]);
     const ok = (r) => (r.status === 'fulfilled' ? rows(r.value) : []);
     setDir({
       clients: ok(c).filter((x) => !x.deletedAt),
       vendors: ok(v).filter((x) => !x.deletedAt),
       employees: ok(e),
-      inventory: ok(i).filter((x) => !x.deletedAt),
     });
   }, []);
   useEffect(() => { reload(); }, [reload]);
@@ -186,23 +183,28 @@ function NameWithSuggestions({ id, value, records, onChange, placeholder, linked
 }
 
 // All task fields; used by both "New Task" and the detail panel.
-function TaskFields({ value, onChange }) {
+function TaskFields({ value, onChange, showStatus = false }) {
   const { t } = useTranslation();
   const dir = useContext(DirectoryContext);
   const set = (k) => (v) => onChange({ ...value, [k]: v?.target ? v.target.value : v });
 
+  // Picking an employee links them and takes their phone, email and
+  // department from Employees; a typed name that isn't an employee clears them.
   const setAssignee = (name, emp) => onChange({
     ...value,
     assignedName: name,
     assignedEmployeeId: emp?.id ?? null,
-    department: emp?.department && !value.department ? emp.department : value.department,
+    assignedContact: emp ? (emp.phone || null) : (value.assignedEmployeeId ? null : value.assignedContact),
+    assignedTo: emp ? (emp.email || null) : (value.assignedEmployeeId ? null : value.assignedTo),
+    department: emp ? (emp.department || null) : (value.assignedEmployeeId ? null : value.department),
   });
   const setPartyType = (partyType) => onChange({ ...value, partyType, partyId: null });
+  // A saved client / vendor / employee brings their phone with them.
   const setParty = (name, rec) => onChange({
     ...value,
     partyName: name,
     partyId: rec?.id ?? null,
-    partyContact: rec?.phone && !value.partyContact ? rec.phone : value.partyContact,
+    partyContact: rec ? (rec.phone || null) : (value.partyId ? null : value.partyContact),
   });
   const linkableParty = ['CLIENT', 'VENDOR', 'EMPLOYEE'].includes(value.partyType);
 
@@ -214,23 +216,32 @@ function TaskFields({ value, onChange }) {
       <Field label={t('workflow.type', { defaultValue: 'Type' })}>
         <EnumSelect value={value.workflowType} onChange={set('workflowType')} options={WORKFLOW_TYPES} label={(o) => workflowTypeLabel(t, o)} />
       </Field>
-      <Field label={t('workflow.category', { defaultValue: 'Category' })}>
-        <EnumSelect value={value.category} onChange={set('category')} options={TASK_CATEGORIES} label={(c) => t(`workflow.category${c[0]}${c.slice(1).toLowerCase()}`, { defaultValue: c })} allowEmpty emptyLabel="—" />
-      </Field>
       <Field label={t('workflow.priority', { defaultValue: 'Priority' })}>
         <EnumSelect value={value.priority} onChange={set('priority')} options={TASK_PRIORITIES} label={(p) => priorityLabel(t, p)} />
       </Field>
-      <Field label={t('workflow.status', { defaultValue: 'Status' })}>
-        <EnumSelect value={value.status} onChange={set('status')} options={TASK_STATUSES} label={(s) => statusLabel(t, s)} />
-      </Field>
-      <Field label={t('workflow.dueDate', { defaultValue: 'Due Date' })}>
-        <Input type="date" className="h-9 text-sm" value={value.dueDate ? String(value.dueDate).slice(0, 10) : ''} onChange={set('dueDate')} />
-      </Field>
-      <Field label={t('workflow.dueTime', { defaultValue: 'Due Time' })}>
-        <Input type="time" className="h-9 text-sm" value={value.dueTime || ''} onChange={set('dueTime')} />
+
+      <Field label={t('workflow.forWho', { defaultValue: 'For' })} className="sm:col-span-2" hint={linkableParty ? t('workflow.pickPartyHint', { defaultValue: 'Pick a saved record to link it, or type a new name.' }) : undefined}>
+        <div className="flex gap-2">
+          <div className="w-36 shrink-0">
+            <EnumSelect value={value.partyType} onChange={setPartyType} options={PARTY_TYPES} label={(p) => partyTypeLabel(t, p)} allowEmpty emptyLabel={t('workflow.noParty', { defaultValue: 'No one' })} />
+          </div>
+          <div className="flex-1 min-w-0">
+            {linkableParty ? (
+              <NameWithSuggestions
+                id={`wf-party-${value.partyType}`}
+                value={value.partyName}
+                records={partyList(dir, value.partyType)}
+                linked={!!value.partyId}
+                onChange={setParty}
+                placeholder={t('workflow.partyName', { defaultValue: 'Name' })}
+              />
+            ) : (
+              <Input className="h-9 text-sm" value={value.partyName || ''} onChange={set('partyName')} disabled={!value.partyType} placeholder={t('workflow.partyName', { defaultValue: 'Name' })} />
+            )}
+          </div>
+        </div>
       </Field>
 
-      <p className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground sm:col-span-2">{t('workflow.assignment', { defaultValue: 'Assignment' })}</p>
       <Field label={t('workflow.assignedTo', { defaultValue: 'Assigned To' })} hint={dir.employees.length ? t('workflow.pickEmployeeHint', { defaultValue: 'Pick an employee to link them, or type any name.' }) : undefined}>
         <NameWithSuggestions
           id="wf-employees"
@@ -241,36 +252,14 @@ function TaskFields({ value, onChange }) {
           placeholder={t('workflow.fullName', { defaultValue: 'Full name' })}
         />
       </Field>
-      <Field label={t('workflow.contact', { defaultValue: 'Contact' })}>
-        <Input className="h-9 text-sm" value={value.assignedContact || ''} onChange={set('assignedContact')} placeholder={t('workflow.phoneOrEmail', { defaultValue: 'Phone / email' })} />
+      <Field label={t('workflow.dueDate', { defaultValue: 'Due Date' })}>
+        <Input type="date" className="h-9 text-sm" value={value.dueDate ? String(value.dueDate).slice(0, 10) : ''} onChange={set('dueDate')} />
       </Field>
-      <Field label={t('workflow.assigneeEmail', { defaultValue: 'Assignee Email' })}>
-        <Input type="email" className="h-9 text-sm" value={value.assignedTo || ''} onChange={set('assignedTo')} placeholder="team@company.com" />
-      </Field>
-      <Field label={t('workflow.department', { defaultValue: 'Department' })}>
-        <Input className="h-9 text-sm" value={value.department || ''} onChange={set('department')} placeholder={t('workflow.departmentPlaceholder', { defaultValue: 'e.g. Workshop' })} />
-      </Field>
-
-      <p className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground sm:col-span-2">{t('workflow.forWhom', { defaultValue: 'Client / Vendor' })}</p>
-      <Field label={t('workflow.partyType', { defaultValue: 'Party Type' })}>
-        <EnumSelect value={value.partyType} onChange={setPartyType} options={PARTY_TYPES} label={(p) => partyTypeLabel(t, p)} allowEmpty emptyLabel="—" />
-      </Field>
-      <Field label={t('workflow.partyName', { defaultValue: 'Name' })}>
-        {linkableParty ? (
-          <NameWithSuggestions
-            id={`wf-party-${value.partyType}`}
-            value={value.partyName}
-            records={partyList(dir, value.partyType)}
-            linked={!!value.partyId}
-            onChange={setParty}
-          />
-        ) : (
-          <Input className="h-9 text-sm" value={value.partyName || ''} onChange={set('partyName')} />
-        )}
-      </Field>
-      <Field label={t('workflow.partyContact', { defaultValue: 'Party Contact' })} className="sm:col-span-2">
-        <Input className="h-9 text-sm" value={value.partyContact || ''} onChange={set('partyContact')} placeholder="+977…" />
-      </Field>
+      {showStatus && (
+        <Field label={t('workflow.status', { defaultValue: 'Status' })}>
+          <EnumSelect value={value.status} onChange={set('status')} options={TASK_STATUSES} label={(st) => statusLabel(t, st)} />
+        </Field>
+      )}
 
       <Field label={t('workflow.description', { defaultValue: 'Description' })} className="sm:col-span-2">
         <Textarea className="resize-none text-sm" rows={3} value={value.description || ''} onChange={set('description')} placeholder={t('workflow.addDetailsPlaceholder', { defaultValue: 'Add details about this task...' })} />
@@ -488,255 +477,32 @@ function TaskTable({ tasks, onOpen }) {
   );
 }
 
-// ─── Quick actions ───────────────────────────────────────────────────────────
+// ─── Create from this job ─────────────────────────────────────────────────────
+// Quotations and bills are made in their real forms (VAT, TDS, customs, stock,
+// pay-now), opened already linked to the job and filled with its party.
+const FROM_JOB = [
+  { kind: 'quotation', path: '/quotations', icon: FileSpreadsheet },
+  { kind: 'sales', path: '/sales', icon: Receipt },
+  { kind: 'purchase', path: '/purchase', icon: ShoppingCart },
+];
 
-const EMPTY_LINE = { inventoryItemId: '', description: '', quantity: 1, unitPrice: 0, unit: '' };
-
-// Multi-line items with optional stock item per line.
-function LineItems({ lines, onChange, priceKey }) {
+function CreateFromJob({ task }) {
   const { t } = useTranslation();
-  const { inventory } = useContext(DirectoryContext);
-  const setLine = (i, patch) => onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
-  const pickItem = (i, id) => {
-    if (id === '__none') return setLine(i, { inventoryItemId: '' });
-    const item = inventory.find((x) => x.id === id);
-    setLine(i, {
-      inventoryItemId: id,
-      description: item?.itemName || item?.partNumber || lines[i].description,
-      unitPrice: Number(item?.[priceKey] ?? 0),
-      unit: item?.unit || '',
-    });
+  const navigate = useNavigate();
+  const labels = {
+    quotation: t('workflow.createQuotation', { defaultValue: 'Create Quotation' }),
+    sales: t('workflow.createSalesBill', { defaultValue: 'Create Sales Bill' }),
+    purchase: t('workflow.createPurchase', { defaultValue: 'Create Purchase' }),
   };
+  const open = (path) => navigate(path, { state: { fromJob: jobPrefill(task) } });
   return (
-    <div className="space-y-2">
-      {lines.map((l, i) => (
-        <div key={i} className="grid grid-cols-12 items-end gap-2 rounded-md border border-border p-2">
-          {inventory.length > 0 && (
-            <div className="col-span-12">
-              <Select value={l.inventoryItemId || '__none'} onValueChange={(v) => pickItem(i, v)}>
-                <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none">{t('workflow.notStockItem', { defaultValue: 'Not a stock item (service / labour)' })}</SelectItem>
-                  {inventory.map((it) => (
-                    <SelectItem key={it.id} value={it.id}>
-                      {it.itemName || it.partNumber} · {t('workflow.inStock', { defaultValue: 'stock {{q}}', q: Number(it.quantity ?? 0) })}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          <div className="col-span-12 sm:col-span-6">
-            <Input className="h-8 text-xs" value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} placeholder={t('workflow.itemDescription', { defaultValue: 'Item / Work' })} />
-          </div>
-          <div className="col-span-4 sm:col-span-2">
-            <SmartNumberInput className="h-8 text-xs" value={l.quantity} min="0" step="any" onChange={(e) => setLine(i, { quantity: e.target.value })} title={t('workflow.quantity', { defaultValue: 'Quantity' })} />
-          </div>
-          <div className="col-span-6 sm:col-span-3">
-            <SmartNumberInput className="h-8 text-xs" value={l.unitPrice} min="0" step="any" onChange={(e) => setLine(i, { unitPrice: e.target.value })} title={t('workflow.rate', { defaultValue: 'Rate' })} />
-          </div>
-          <div className="col-span-2 sm:col-span-1 flex justify-end">
-            <Button type="button" variant="ghost" size="icon" className="h-8 w-8" disabled={lines.length === 1} onClick={() => onChange(lines.filter((_, j) => j !== i))}>
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      {FROM_JOB.map(({ kind, path, icon: Icon }) => (
+        <Button key={kind} variant="outline" size="sm" className="h-9 justify-start gap-1.5 text-xs" onClick={() => open(path)}>
+          <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />{labels[kind]}
+        </Button>
       ))}
-      <Button type="button" variant="outline" size="sm" className="h-8 gap-1 text-xs" onClick={() => onChange([...lines, { ...EMPTY_LINE }])}>
-        <Plus className="h-3 w-3" />{t('workflow.addLine', { defaultValue: 'Add line' })}
-      </Button>
     </div>
-  );
-}
-
-const ACTION_TITLES = (t) => ({
-  quotation: t('workflow.createQuotation', { defaultValue: 'Create Quotation' }),
-  sales: t('workflow.createSalesBill', { defaultValue: 'Create Sales Bill' }),
-  purchase: t('workflow.createPurchase', { defaultValue: 'Create Purchase' }),
-  client: t('workflow.addClient', { defaultValue: 'Add Client' }),
-  vendor: t('workflow.addVendor', { defaultValue: 'Add Vendor' }),
-  employee: t('workflow.addEmployee', { defaultValue: 'Add Employee' }),
-});
-
-// Every record made here is saved with taskId, so it shows up under the job.
-function QuickActionDialog({ kind, task, onClose, onDone }) {
-  const { t } = useTranslation();
-  const { toast } = useToast();
-  const dir = useContext(DirectoryContext);
-  const [saving, setSaving] = useState(false);
-  // One key per dialog: a retried save returns the first record, never a second bill.
-  const idem = useIdempotencyKey();
-  const cfg = () => ({ idempotencyKey: idem.key });
-  const isOrder = kind === 'sales' || kind === 'purchase' || kind === 'quotation';
-  const isParty = kind === 'client' || kind === 'vendor';
-  const forVendor = kind === 'purchase' || kind === 'vendor';
-  const records = forVendor ? dir.vendors : dir.clients;
-  const jobPartyFits = forVendor ? task.partyType === 'VENDOR' : task.partyType === 'CLIENT';
-  const [form, setForm] = useState(() => {
-    const name = jobPartyFits ? (task.partyName || '') : '';
-    return {
-      name,
-      linkedId: jobPartyFits ? (task.partyId || matchByName(records, name)?.id || null) : null,
-      contact: jobPartyFits ? (task.partyContact || '') : '',
-      email: '', address: '',
-      lines: [{ ...EMPTY_LINE, description: task.title }],
-      isVat: false, paymentMethod: kind === 'purchase' ? 'CREDIT' : 'CASH',
-      notes: `Task #${task.taskNumber ?? ''} — ${task.title}`,
-      quotationNumber: `QT-J${task.taskNumber ?? ''}-${String(Date.now()).slice(-4)}`,
-      department: task.department || '', designation: '', phone: '',
-      files: [],
-    };
-  });
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e?.target ? e.target.value : e }));
-  const titles = ACTION_TITLES(t);
-  const items = toOrderItems(form.lines);
-  const total = linesTotal(form.lines, form.isVat);
-
-  async function submit() {
-    setSaving(true);
-    const companyId = getActiveCompanyId();
-    const taskId = task.id;
-    try {
-      let created;
-      if (isOrder) {
-        const party = forVendor
-          ? compact({ vendorId: form.linkedId, vendorName: form.name.trim(), vendorContact: form.contact })
-          : compact({ clientId: form.linkedId, clientName: form.name.trim(), clientContact: form.contact });
-        if (kind === 'quotation') {
-          created = await quotationApi.create({
-            companyId, taskId, ...party, dateAd: todayIso(), quotationNumber: form.quotationNumber.trim(),
-            items, isVat: form.isVat, totalAmount: total, description: form.notes || undefined,
-          }, cfg());
-        } else {
-          const attachments = form.files.map(({ url, originalName }) => ({ url, originalName }));
-          // Credit = udharo (pay later from Purchase / Sales); any other method
-          // = paid in full now, saved with the bill (status Paid, ledger updated).
-          const payment = form.paymentMethod === 'CREDIT' ? { type: 'CREDIT' } : { type: 'FULL', paymentMethod: form.paymentMethod };
-          const body = { companyId, taskId, ...party, dateAd: todayIso(), isVat: form.isVat, payment, notes: form.notes || undefined, items, ...(attachments.length ? { attachments } : {}) };
-          created = await (kind === 'sales' ? salesApi : purchaseApi).create(body, cfg());
-        }
-      } else if (isParty) {
-        created = await (kind === 'client' ? clientApi : vendorApi).create({
-          companyId, taskId, ...compact({ name: form.name.trim(), phone: form.contact, email: form.email, address: form.address }),
-        }, cfg());
-      } else {
-        created = await employeeApi.create({
-          companyId, taskId,
-          // No employee ID: the server numbers employees itself (EMP-0001…).
-          ...compact({ name: form.name.trim(), phone: form.phone, email: form.email, department: form.department, designation: form.designation }),
-        }, cfg());
-      }
-      toast({ title: titles[kind], description: t('workflow.savedFor', { defaultValue: 'Saved for task #{{n}}.', n: task.taskNumber ?? '' }) });
-      onDone(kind, created?.data);
-    } catch (e) {
-      toast({ title: t('workflow.error', { defaultValue: 'Error' }), description: apiError(e, t('workflow.couldNotSave', { defaultValue: 'Could not save.' })), variant: 'destructive' });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const nameLabel = {
-    quotation: t('workflow.qaClientName', { defaultValue: 'Client Name' }),
-    sales: t('workflow.qaClientName', { defaultValue: 'Client Name' }),
-    purchase: t('workflow.qaVendorName', { defaultValue: 'Vendor Name' }),
-    client: t('workflow.qaName', { defaultValue: 'Name' }),
-    vendor: t('workflow.qaName', { defaultValue: 'Name' }),
-    employee: t('workflow.qaFullName', { defaultValue: 'Full Name' }),
-  }[kind];
-  const valid = form.name.trim()
-    && (!isOrder || items.length > 0)
-    && (kind !== 'quotation' || form.quotationNumber.trim());
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className={cn('glass-dialog flex flex-col', isOrder ? 'max-w-2xl' : 'max-w-md')}>
-        <DialogHeader>
-          <DialogTitle>{titles[kind]}</DialogTitle>
-          <p className="text-xs text-muted-foreground">{t('workflow.forTask', { defaultValue: 'For task #{{n}} — {{title}}', n: task.taskNumber ?? '', title: task.title })}</p>
-        </DialogHeader>
-        <div className="flex-1 min-h-0 space-y-3 overflow-y-auto pr-1">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={`${nameLabel} *`}>
-              {isOrder ? (
-                <NameWithSuggestions
-                  id={`qa-${kind}-party`}
-                  value={form.name}
-                  records={records}
-                  linked={!!form.linkedId}
-                  onChange={(name, rec) => setForm((f) => ({ ...f, name, linkedId: rec?.id ?? null, contact: rec?.phone && !f.contact ? rec.phone : f.contact }))}
-                />
-              ) : (
-                <Input className="h-9 text-sm" value={form.name} onChange={set('name')} />
-              )}
-            </Field>
-            {kind !== 'employee' && (
-              <Field label={t('workflow.contact', { defaultValue: 'Contact' })}>
-                <Input className="h-9 text-sm" value={form.contact} onChange={set('contact')} placeholder="+977…" />
-              </Field>
-            )}
-            {kind === 'quotation' && (
-              <Field label={`${t('workflow.quotationNumber', { defaultValue: 'Quotation No.' })} *`}>
-                <Input className="h-9 text-sm" value={form.quotationNumber} onChange={set('quotationNumber')} />
-              </Field>
-            )}
-          </div>
-
-          {kind === 'employee' && (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label={t('workflow.phone', { defaultValue: 'Phone' })}><Input className="h-9 text-sm" value={form.phone} onChange={set('phone')} /></Field>
-                <Field label={t('workflow.department', { defaultValue: 'Department' })}><Input className="h-9 text-sm" value={form.department} onChange={set('department')} /></Field>
-                <Field label={t('workflow.designation', { defaultValue: 'Designation' })}><Input className="h-9 text-sm" value={form.designation} onChange={set('designation')} /></Field>
-              </div>
-              <Field label={t('workflow.email', { defaultValue: 'Email' })}><Input type="email" className="h-9 text-sm" value={form.email} onChange={set('email')} /></Field>
-              <p className="text-xs text-muted-foreground">{t('workflow.employeeMoreLater', { defaultValue: 'Salary and other details can be added later in Employees.' })}</p>
-            </>
-          )}
-          {isParty && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label={t('workflow.email', { defaultValue: 'Email' })}><Input type="email" className="h-9 text-sm" value={form.email} onChange={set('email')} /></Field>
-              <Field label={t('workflow.address', { defaultValue: 'Address' })}><Input className="h-9 text-sm" value={form.address} onChange={set('address')} /></Field>
-            </div>
-          )}
-
-          {isOrder && (
-            <>
-              <LineItems lines={form.lines} onChange={set('lines')} priceKey={kind === 'purchase' ? 'unitPurchasePrice' : 'unitSellingPrice'} />
-              <div className="grid items-end gap-3 sm:grid-cols-3">
-                {kind !== 'quotation' && (
-                  <Field label={t('workflow.paymentMethod', { defaultValue: 'Payment' })}>
-                    <Select value={form.paymentMethod} onValueChange={set('paymentMethod')}>
-                      <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="CASH">{t('workflow.payCash', { defaultValue: 'Cash' })}</SelectItem>
-                        <SelectItem value="BANK_TRANSFER">{t('workflow.payBank', { defaultValue: 'Bank Transfer' })}</SelectItem>
-                        <SelectItem value="CHEQUE">{t('workflow.payCheque', { defaultValue: 'Cheque' })}</SelectItem>
-                        <SelectItem value="QR">{t('workflow.payQr', { defaultValue: 'QR / Wallet' })}</SelectItem>
-                        <SelectItem value="CREDIT">{t('workflow.payCredit', { defaultValue: 'Credit' })}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
-                <label className="flex h-9 items-center gap-2 text-sm">
-                  <Checkbox checked={form.isVat} onCheckedChange={(v) => setForm((f) => ({ ...f, isVat: !!v }))} /> {t('workflow.vat13', { defaultValue: 'VAT 13%' })}
-                </label>
-                <p className="text-right text-sm font-semibold sm:col-start-3">{t('workflow.total', { defaultValue: 'Total' })}: {fmtNPR(total)}</p>
-              </div>
-              <Field label={t('workflow.notes', { defaultValue: 'Notes' })}><Input className="h-9 text-sm" value={form.notes} onChange={set('notes')} /></Field>
-              {kind !== 'quotation' && (
-                <Field label={t('workflow.billScan', { defaultValue: 'Bill scan (saved to Memo)' })}>
-                  <FileAttachmentZone files={form.files} onChange={set('files')} maxFiles={5} label={t('workflow.attachBill', { defaultValue: 'Attach bill' })} />
-                </Field>
-              )}
-            </>
-          )}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>{t('workflow.cancel', { defaultValue: 'Cancel' })}</Button>
-          <Button onClick={submit} disabled={!valid || saving}>{saving ? t('workflow.saving', { defaultValue: 'Saving…' }) : t('workflow.save', { defaultValue: 'Save' })}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -858,17 +624,15 @@ function ConnectedRecords({ links, loading }) {
 
 // ─── Detail panel ────────────────────────────────────────────────────────────
 
-function TaskPanel({ task, onClose, onSaved, onDeleted, onLinksChanged }) {
+function TaskPanel({ task, onClose, onSaved, onDeleted }) {
   const { t } = useTranslation();
   const { toast } = useToast();
-  const dir = useContext(DirectoryContext);
-  const { canCreate, canManageEmployees, canEdit } = useRole();
+  const { canCreate, canEdit } = useRole();
   const [draft, setDraft] = useState(task);
   const [saving, setSaving] = useState(false);
   const [links, setLinks] = useState(null);
   const [linksLoading, setLinksLoading] = useState(false);
   const [newFiles, setNewFiles] = useState([]);
-  const [action, setAction] = useState(null);
 
   const loadLinks = useCallback(async () => {
     setLinksLoading(true);
@@ -902,34 +666,6 @@ function TaskPanel({ task, onClose, onSaved, onDeleted, onLinksChanged }) {
     }
   }
 
-  // After a quick action: refresh the job's links; a newly created client or
-  // vendor becomes the job's party when the job has none yet.
-  async function handleActionDone(kind, created) {
-    setAction(null);
-    dir.reload();
-    const partyType = kind === 'client' ? 'CLIENT' : kind === 'vendor' ? 'VENDOR' : null;
-    if (partyType && created?.id && !draft.partyId) {
-      try {
-        const saved = (await taskApi.update(task.id, { partyType, partyId: created.id, partyName: created.name, partyContact: created.phone || draft.partyContact || null })).data;
-        setDraft((d) => ({ ...d, partyType, partyId: created.id, partyName: created.name, partyContact: saved.partyContact }));
-        onLinksChanged(saved);
-      } catch { /* the record is still linked via taskId */ }
-    } else {
-      onLinksChanged();
-    }
-    loadLinks();
-  }
-
-  const actions = [
-    canCreate && { kind: 'quotation', icon: FileSpreadsheet },
-    canCreate && { kind: 'purchase', icon: ShoppingCart },
-    canCreate && { kind: 'sales', icon: Receipt },
-    canCreate && { kind: 'client', icon: UserPlus },
-    canCreate && { kind: 'vendor', icon: Truck },
-    canManageEmployees && { kind: 'employee', icon: BadgePlus },
-  ].filter(Boolean);
-  const titles = ACTION_TITLES(t);
-
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/20" onClick={onClose} />
@@ -948,16 +684,10 @@ function TaskPanel({ task, onClose, onSaved, onDeleted, onLinksChanged }) {
         </header>
 
         <div className="flex-1 space-y-6 overflow-y-auto p-5">
-          {actions.length > 0 && (
+          {canCreate && (
             <section className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('workflow.quickActions', { defaultValue: 'Quick Actions' })}</p>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {actions.map(({ kind, icon: Icon }) => (
-                  <Button key={kind} variant="outline" size="sm" className="h-9 justify-start gap-1.5 text-xs" onClick={() => setAction(kind)}>
-                    <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />{titles[kind]}
-                  </Button>
-                ))}
-              </div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('workflow.createFromJob', { defaultValue: 'Create from this job' })}</p>
+              <CreateFromJob task={draft} />
             </section>
           )}
 
@@ -970,7 +700,7 @@ function TaskPanel({ task, onClose, onSaved, onDeleted, onLinksChanged }) {
 
           <section className="space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('workflow.jobDetails', { defaultValue: 'Job details' })}</p>
-            <TaskFields value={draft} onChange={setDraft} />
+            <TaskFields value={draft} onChange={setDraft} showStatus />
           </section>
 
           <section className="space-y-2">
@@ -993,7 +723,6 @@ function TaskPanel({ task, onClose, onSaved, onDeleted, onLinksChanged }) {
           </Button>
         </footer>
       </aside>
-      {action && <QuickActionDialog kind={action} task={draft} onClose={() => setAction(null)} onDone={handleActionDone} />}
     </>
   );
 }
@@ -1005,10 +734,11 @@ function NewTaskDialog({ open, onOpenChange, onCreated, initialType }) {
   const { toast } = useToast();
   const [form, setForm] = useState(EMPTY_TASK);
   const [files, setFiles] = useState([]);
+  const [showDocs, setShowDocs] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (open) { setForm({ ...EMPTY_TASK, workflowType: initialType || 'JOB_CARD' }); setFiles([]); }
+    if (open) { setForm({ ...EMPTY_TASK, workflowType: initialType || 'JOB_CARD' }); setFiles([]); setShowDocs(false); }
   }, [open, initialType]);
 
   async function create() {
@@ -1035,16 +765,23 @@ function NewTaskDialog({ open, onOpenChange, onCreated, initialType }) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="glass-dialog max-w-3xl flex flex-col">
+      <DialogContent className="glass-dialog max-w-xl flex flex-col">
         <DialogHeader><DialogTitle>{t('workflow.newTask', { defaultValue: 'New Task' })}</DialogTitle></DialogHeader>
-        <div className="grid flex-1 min-h-0 gap-6 overflow-y-auto pr-1 md:grid-cols-[3fr_2fr]">
+        <div className="flex-1 min-h-0 space-y-4 overflow-y-auto pr-1">
           <TaskFields value={form} onChange={setForm} />
-          <div className="space-y-2">
-            <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              <Paperclip className="h-3.5 w-3.5" />{t('workflow.documents', { defaultValue: 'Documents' })}
-            </p>
-            <DocumentPicker files={files} onChange={setFiles} defaultFolder={defaultMemoFolder(form.workflowType)} />
-          </div>
+          {/* Documents stay out of the way until needed. */}
+          {showDocs || files.length ? (
+            <div className="space-y-2">
+              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <Paperclip className="h-3.5 w-3.5" />{t('workflow.documents', { defaultValue: 'Documents' })}
+              </p>
+              <DocumentPicker files={files} onChange={setFiles} defaultFolder={defaultMemoFolder(form.workflowType)} />
+            </div>
+          ) : (
+            <Button type="button" variant="ghost" size="sm" className="h-8 gap-1.5 px-2 text-xs text-muted-foreground" onClick={() => setShowDocs(true)}>
+              <Paperclip className="h-3.5 w-3.5" />{t('workflow.attachDocuments', { defaultValue: 'Attach documents (optional)' })}
+            </Button>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('workflow.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -1232,7 +969,6 @@ export default function Workflow() {
             onClose={() => setSelected(null)}
             onSaved={(saved) => { replaceTask(saved); setSelected(null); load(true); }}
             onDeleted={(id) => { setTasks((prev) => prev.filter((x) => x.id !== id)); setSelected(null); }}
-            onLinksChanged={(saved) => { if (saved) replaceTask(saved); load(true); }}
           />
         )}
 

@@ -3,10 +3,9 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { QUEUE_NAMES } from '../../../core/queue/bull.client';
-import { adToBs, bsToAd } from '@easy-books/shared';
+import { adToBs, bsToAd, monthlySalaryTax } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 import { NotificationServiceImpl } from './notification.service.impl';
-import { PIT_SLABS_MARRIED, PIT_SLABS_UNMARRIED } from '../../domain/vo';
 
 export interface PayrollResult {
   employeeId: string;
@@ -59,24 +58,6 @@ function calculateSSF(basicSalary: number, employeeRate: number, employerRate: n
   };
 }
 
-// Annual PIT on annual gross — returns monthly portion
-// Uses IRD Nepal slabs from vo.ts (PIT_SLABS_MARRIED / PIT_SLABS_UNMARRIED)
-function calculateMonthlyPIT(monthlyGross: number, isMarried: boolean): number {
-  const annual = monthlyGross * 12;
-  const slabs = isMarried ? PIT_SLABS_MARRIED : PIT_SLABS_UNMARRIED;
-  let tax = 0;
-  let prev = 0;
-
-  for (const slab of slabs) {
-    if (annual <= prev) break;
-    const taxable = Math.min(annual, slab.upTo) - prev;
-    tax += taxable * slab.rate;
-    prev = slab.upTo;
-    if (annual <= slab.upTo) break;
-  }
-
-  return Number((tax / 12).toFixed(2));
-}
 
 // Maps dashainBonusMonth setting (name or number string) to BS month number
 function getDashainMonthNumber(value: string | null | undefined): number | null {
@@ -256,8 +237,18 @@ export class PayrollEngineService {
     const overtimeAmount = Number((overtimeHoursTotal * overtimeRatePerHour).toFixed(2));
 
     const ssf = ssfApplicable ? calculateSSF(basicSalary, empRate, emplRate) : { employee: 0, employer: 0 };
-    const isMarried = (employee as any).maritalStatus === 'MARRIED';
-    const pit = pitApplicable ? calculateMonthlyPIT(grossSalary, isMarried) : 0;
+    // Income tax, FY 2083/84 rules in @easy-books/shared (income-tax.ts): one
+    // table for everyone; SSF employer share is income, both shares deductible
+    // (capped); SSF contributors skip the 1% band; women get a 10% rebate.
+    const pit = pitApplicable
+      ? monthlySalaryTax({
+        monthlyGross: grossSalary,
+        employeeRetirement: ssf.employee,
+        employerRetirement: ssf.employer,
+        ssfContributor: ssfApplicable,
+        female: employee.gender === 'FEMALE',
+      })
+      : 0;
 
     // Dashain bonus — 1 month basic salary in the configured month
     const dashainMonthNum = getDashainMonthNumber(settings?.dashainBonusMonth ?? null);

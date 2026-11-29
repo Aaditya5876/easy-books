@@ -328,6 +328,7 @@ model Company {
 
   userCompanies        UserCompany[]
   subscriptionPayments SubscriptionPayment[]
+  taxDeposits          TaxDeposit[]
   employees            Employee[]
   attendance           Attendance[]
   payrolls             Payroll[]
@@ -469,6 +470,8 @@ model Employee {
   email                 String?
   address               String?
   panNumber             String?
+  // MALE | FEMALE | OTHER — women get the 10% income-tax rebate on salary.
+  gender                String?
   dateOfJoining         DateTime?
   basicSalary           Decimal        @default(0) @db.Decimal(12, 2)
   allowances            Json? // { "transport": 2000, "food": 1500, ... }
@@ -860,27 +863,27 @@ model InventoryItem {
 }
 
 model Client {
-  id            String       @id @default(uuid())
-  companyId     String
-  company       Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  id             String       @id @default(uuid())
+  companyId      String
+  company        Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
   // Workflow job this record was created for (or linked to).
-  taskId        String?
-  task          Task?        @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  name          String
-  abbreviation  String? // for invoice numbering
-  contactPerson String?
-  email         String?
-  phone         String?
-  address       String?
-  panVat        String?
-  crmStatus     ClientStatus @default(ACTIVE)
+  taskId         String?
+  task           Task?        @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  name           String
+  abbreviation   String? // for invoice numbering
+  contactPerson  String?
+  email          String?
+  phone          String?
+  address        String?
+  panVat         String?
+  crmStatus      ClientStatus @default(ACTIVE)
   // Amount this client already owed us before they were added (posted as
   // Dr Accounts Receivable / Cr Opening Balance Equity, referenceType OPENING_BALANCE).
-  openingBalance Decimal     @default(0) @db.Decimal(14, 2)
-  notes         String?
-  deletedAt     DateTime?
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  openingBalance Decimal      @default(0) @db.Decimal(14, 2)
+  notes          String?
+  deletedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 
   salesOrders SalesOrder[]
   quotations  Quotation[]
@@ -890,27 +893,27 @@ model Client {
 }
 
 model Vendor {
-  id            String    @id @default(uuid())
-  companyId     String
-  company       Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  id             String    @id @default(uuid())
+  companyId      String
+  company        Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   // Workflow job this record was created for (or linked to).
-  taskId        String?
-  task          Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  name          String
-  abbreviation  String?
-  contactPerson String?
-  email         String?
-  phone         String?
-  address       String?
-  panVat        String?
-  bankDetails   String?
+  taskId         String?
+  task           Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  name           String
+  abbreviation   String?
+  contactPerson  String?
+  email          String?
+  phone          String?
+  address        String?
+  panVat         String?
+  bankDetails    String?
   // Amount we already owed this vendor before they were added (posted as
   // Dr Opening Balance Equity / Cr Accounts Payable, referenceType OPENING_BALANCE).
   openingBalance Decimal   @default(0) @db.Decimal(14, 2)
-  notes         String?
-  deletedAt     DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  notes          String?
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
   purchaseOrders PurchaseOrder[]
   inventoryItems InventoryItem[]
@@ -942,9 +945,18 @@ model SalesOrder {
   vatAmount     Decimal       @default(0) @db.Decimal(12, 2)
   totalAmount   Decimal       @db.Decimal(14, 2)
   paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
+  // TDS (tax deducted at source) on this bill, % of the amount before VAT.
+  // Kept back when the customer pays (they withhold it): tdsAmount = the whole bill's TDS,
+  // tdsWithheld = how much of it the payments so far have kept back.
+  // paidAmount counts cash + TDS (what the payments cleared).
+  tdsRate       Decimal       @default(0) @db.Decimal(5, 2)
+  tdsAmount     Decimal       @default(0) @db.Decimal(12, 2)
+  tdsWithheld   Decimal       @default(0) @db.Decimal(12, 2)
   paymentMethod PaymentMethod @default(CASH)
   status        OrderStatus   @default(PENDING)
   issuedBy      String? // userId
+  // When the money still owed is due (udharo / part received); null when received in full.
+  dueDate       DateTime?
   notes         String?
   deletedAt     DateTime?
   createdAt     DateTime      @default(now())
@@ -977,34 +989,52 @@ model SalesOrderItem {
 }
 
 model PurchaseOrder {
-  id            String        @id @default(uuid())
-  companyId     String
-  company       Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  id                       String        @id @default(uuid())
+  companyId                String
+  company                  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   // Workflow job this record was created for (or linked to).
-  taskId        String?
-  task          Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  vendorId      String?
-  vendor        Vendor?       @relation(fields: [vendorId], references: [id])
-  vendorName    String
-  vendorContact String?
-  vendorAddress String?
-  vendorPanVat  String?
-  dateAd        DateTime
-  dateBs        String?
-  orderNumber   String
-  laborCharges  Decimal       @default(0) @db.Decimal(12, 2)
-  discountTotal Decimal       @default(0) @db.Decimal(12, 2)
-  isVat         Boolean       @default(false)
-  subtotal      Decimal       @db.Decimal(14, 2)
-  vatAmount     Decimal       @default(0) @db.Decimal(12, 2)
-  totalAmount   Decimal       @db.Decimal(14, 2)
-  paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
-  paymentMethod PaymentMethod @default(CASH)
-  status        OrderStatus   @default(PENDING)
-  notes         String?
-  deletedAt     DateTime?
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  taskId                   String?
+  task                     Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  vendorId                 String?
+  vendor                   Vendor?       @relation(fields: [vendorId], references: [id])
+  vendorName               String
+  vendorContact            String?
+  vendorAddress            String?
+  vendorPanVat             String?
+  dateAd                   DateTime
+  dateBs                   String?
+  orderNumber              String
+  laborCharges             Decimal       @default(0) @db.Decimal(12, 2)
+  discountTotal            Decimal       @default(0) @db.Decimal(12, 2)
+  isVat                    Boolean       @default(false)
+  subtotal                 Decimal       @db.Decimal(14, 2)
+  vatAmount                Decimal       @default(0) @db.Decimal(12, 2)
+  totalAmount              Decimal       @db.Decimal(14, 2)
+  paidAmount               Decimal       @default(0) @db.Decimal(14, 2)
+  // TDS (tax deducted at source) on this bill, % of the amount before VAT.
+  // Kept back when the bill is paid: tdsAmount = the whole bill's TDS,
+  // tdsWithheld = how much of it the payments so far have kept back.
+  // paidAmount counts cash + TDS (what the payments cleared).
+  tdsRate                  Decimal       @default(0) @db.Decimal(5, 2)
+  tdsAmount                Decimal       @default(0) @db.Decimal(12, 2)
+  tdsWithheld              Decimal       @default(0) @db.Decimal(12, 2)
+  // Import: customs duty (part of the cost) and VAT paid at customs
+  // (claimable), from the customs declaration (Pragyapan Patra).
+  customsDuty              Decimal       @default(0) @db.Decimal(12, 2)
+  customsVat               Decimal       @default(0) @db.Decimal(12, 2)
+  customsDeclarationNumber String?
+  customsPaymentMethod     String?
+  paymentMethod            PaymentMethod @default(CASH)
+  status                   OrderStatus   @default(PENDING)
+  // When the money still owed is due (udharo / part paid); null when paid in full.
+  dueDate                  DateTime?
+  // The number printed on the vendor's own bill, and who placed the order.
+  vendorBillNumber         String?
+  orderedBy                String?
+  notes                    String?
+  deletedAt                DateTime?
+  createdAt                DateTime      @default(now())
+  updatedAt                DateTime      @updatedAt
 
   items    PurchaseOrderItem[]
   payments Payment[]
@@ -1039,7 +1069,10 @@ model Payment {
   salesOrder      SalesOrder?    @relation(fields: [salesOrderId], references: [id])
   purchaseOrderId String?
   purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  // Cash / bank actually paid. tdsAmount = TDS kept back on top of it;
+  // together they are what this payment cleared on the bill.
   amount          Decimal        @db.Decimal(14, 2)
+  tdsAmount       Decimal        @default(0) @db.Decimal(12, 2)
   paymentMethod   PaymentMethod
   referenceNumber String?
   dateAd          DateTime
@@ -2103,4 +2136,23 @@ model SubscriptionPayment {
 
   @@index([companyId, paidAt])
   @@map("subscription_payments")
+}
+
+// Tax deposited with IRD: TDS kept back from suppliers (TDS Payable) or
+// salary income tax (Tax Payable). DR that payable / CR Cash or Bank.
+model TaxDeposit {
+  id            String   @id @default(uuid())
+  companyId     String
+  company       Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  kind          String // TDS | SALARY_TAX
+  amount        Decimal  @db.Decimal(12, 2)
+  paymentMethod String
+  reference     String?
+  dateAd        DateTime
+  dateBs        String
+  createdById   String?
+  createdAt     DateTime @default(now())
+
+  @@index([companyId, dateBs])
+  @@map("tax_deposits")
 }
