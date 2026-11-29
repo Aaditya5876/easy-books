@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { AlarmClock, CheckCircle2 } from 'lucide-react';
-import { purchaseApi } from '@/api';
+import { AlarmClock, HandCoins, CheckCircle2 } from 'lucide-react';
+import { purchaseApi, salesApi } from '@/api';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import BillPaymentDialog from '../shared/BillPaymentDialog';
@@ -10,16 +10,21 @@ import BillPaymentDialog from '../shared/BillPaymentDialog';
 const npr = (v) => `NPR ${Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const fmtDate = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-// Dashboard reminder: purchase bills still to pay — overdue first, then the
-// ones due in the next 7 days — each with a Pay button (Record Payment).
-export default function BillsToPay() {
+// Dashboard reminders, overdue first then due in the next 7 days, each with
+// a button that records the payment right here.
+//   kind 'pay'     — purchase bills JBL still has to pay (Record Payment)
+//   kind 'collect' — sales money clients still owe (Receive Payment)
+export default function BillsDue({ kind }) {
   const { t } = useTranslation();
+  const isPay = kind === 'pay';
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
-  const [payBillId, setPayBillId] = useState(null);
+  const [billId, setBillId] = useState(null);
 
-  const load = () => purchaseApi.toPay().then((r) => { setData(r.data); setFailed(false); }).catch(() => setFailed(true));
-  useEffect(() => { load(); }, []);
+  const load = () => (isPay ? purchaseApi.toPay() : salesApi.toCollect())
+    .then((r) => { setData(r.data); setFailed(false); })
+    .catch(() => setFailed(true));
+  useEffect(() => { load(); }, [kind]);
 
   if (failed || !data) return null; // the rest of the dashboard still shows
   const { overdue, dueThisWeek, totals } = data;
@@ -33,31 +38,40 @@ export default function BillsToPay() {
   const row = (b, late) => (
     <li key={b.id} className="flex items-center gap-3 py-2">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{b.vendorName}</p>
+        <p className="truncate text-sm font-medium">{isPay ? b.vendorName : b.clientName}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {b.orderNumber}{b.vendorBillNumber ? ` · ${b.vendorBillNumber}` : ''} · {fmtDate(b.dueDate)}
+          {isPay ? b.orderNumber : b.invoiceNumber}{b.vendorBillNumber ? ` · ${b.vendorBillNumber}` : ''} · {fmtDate(b.dueDate)}
         </p>
       </div>
       <div className="text-right">
         <p className="font-mono text-sm font-semibold">{npr(b.due)}</p>
         <p className={cn('text-[11px] font-medium', late ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')}>{when(b)}</p>
       </div>
-      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setPayBillId(b.id)}>{t('dashboard.pay', { defaultValue: 'Pay' })}</Button>
+      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setBillId(b.id)}>
+        {isPay ? t('dashboard.pay', { defaultValue: 'Pay' }) : t('dashboard.receive', { defaultValue: 'Receive' })}
+      </Button>
     </li>
   );
 
+  const Icon = isPay ? AlarmClock : HandCoins;
   return (
     <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <AlarmClock className="h-4 w-4 text-primary" />{t('dashboard.billsToPay', { defaultValue: 'Bills to pay' })}
+          <Icon className="h-4 w-4 text-primary" />
+          {isPay ? t('dashboard.billsToPay', { defaultValue: 'Bills to pay' }) : t('dashboard.moneyToCollect', { defaultValue: 'Money to collect' })}
         </h2>
-        <Link to="/purchase" className="text-xs font-medium text-primary hover:underline">{t('dashboard.allPurchaseBills', { defaultValue: 'All purchase bills →' })}</Link>
+        <Link to={isPay ? '/purchase' : '/sales'} className="text-xs font-medium text-primary hover:underline">
+          {isPay ? t('dashboard.allPurchaseBills', { defaultValue: 'All purchase bills →' }) : t('dashboard.allSalesBills', { defaultValue: 'All sales bills →' })}
+        </Link>
       </div>
 
       {totals.all.count === 0 ? (
         <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
-          <CheckCircle2 className="h-4 w-4" />{t('dashboard.nothingToPay', { defaultValue: 'Nothing owed to vendors. All bills are paid.' })}
+          <CheckCircle2 className="h-4 w-4" />
+          {isPay
+            ? t('dashboard.nothingToPay', { defaultValue: 'Nothing owed to vendors. All bills are paid.' })
+            : t('dashboard.nothingToCollect', { defaultValue: 'No client owes you anything. All bills are paid.' })}
         </p>
       ) : (
         <>
@@ -95,17 +109,19 @@ export default function BillsToPay() {
           )}
           {totals.noDueDate.count > 0 && (
             <p className="mt-3 text-xs text-muted-foreground">
-              {t('dashboard.noDueDateHint', { count: totals.noDueDate.count, defaultValue: '{{count}} unpaid bill(s) have no due date — add one on the Purchase page to be reminded.' })}
+              {isPay
+                ? t('dashboard.noDueDateHint', { count: totals.noDueDate.count, defaultValue: '{{count}} unpaid bill(s) have no due date — add one on the Purchase page to be reminded.' })
+                : t('dashboard.noDueDateHintSales', { count: totals.noDueDate.count, defaultValue: '{{count}} unpaid sale(s) have no due date — add one on the Sales page to be reminded.' })}
             </p>
           )}
         </>
       )}
 
       <BillPaymentDialog
-        kind="purchase"
-        billId={payBillId}
-        open={!!payBillId}
-        onOpenChange={(o) => { if (!o) setPayBillId(null); }}
+        kind={isPay ? 'purchase' : 'sales'}
+        billId={billId}
+        open={!!billId}
+        onOpenChange={(o) => { if (!o) setBillId(null); }}
         onSaved={load}
         canPay
       />

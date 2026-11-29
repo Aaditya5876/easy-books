@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { nepalToday, reminderStage, STAGE_RANK, withDue } from '../../../core/utils/bills-due';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { SchoolFinanceService } from './school-finance.service';
@@ -76,6 +77,61 @@ export class ScheduledTasksService {
   // Tells a company's admin(s) their plan or free trial is about to run out —
   // 30, 7 and 1 day(s) before, each once (expiryReminderDays remembers the
   // last step sent; buying or renewing resets it).
+  // Bills to pay / money to collect: each unpaid bill with a due date is
+  // reminded once when it is due within 3 days and once when it goes overdue.
+  // One notification per company and direction lists the bills that reached a
+  // new stage tonight (bell icon; Admin + Accountant). dueReminder remembers
+  // the stage sent, so a re-run never repeats it.
+  async notifyDueBills() {
+    const today = nepalToday();
+    const companies = await this.prisma.company.findMany({ where: { isActive: true }, select: { id: true } });
+    const money = (v: number) => `NPR ${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    const when = (b: { daysLeft: number | null; daysOverdue: number }) =>
+      b.daysLeft! < 0 ? `${b.daysOverdue} day${b.daysOverdue === 1 ? '' : 's'} late`
+        : b.daysLeft === 0 ? 'due today' : `due in ${b.daysLeft} day${b.daysLeft === 1 ? '' : 's'}`;
+
+    for (const { id: companyId } of companies) {
+      const where = { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] as ('PENDING' | 'PARTIALLY_PAID')[] }, dueDate: { not: null } };
+      const select = { id: true, dueDate: true, dueReminder: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true };
+      const [purchases, sales] = await Promise.all([
+        this.prisma.purchaseOrder.findMany({ where, select: { ...select, vendorName: true } }),
+        this.prisma.salesOrder.findMany({ where, select: { ...select, clientName: true } }),
+      ]);
+      const directions = [
+        { kind: 'PAY' as const, rows: withDue(purchases, today).map((b) => ({ ...b, name: b.vendorName })) },
+        { kind: 'COLLECT' as const, rows: withDue(sales, today).map((b) => ({ ...b, name: b.clientName })) },
+      ];
+      for (const d of directions) {
+        const reached = d.rows
+          .map((b) => ({ ...b, stage: reminderStage(b.daysLeft) }))
+          .filter((b) => b.stage && (STAGE_RANK[b.stage] ?? 0) > (STAGE_RANK[b.dueReminder ?? ''] ?? 0))
+          .sort((a, b) => a.daysLeft! - b.daysLeft!);
+        if (!reached.length) continue;
+        // Claim first (only if still at the old stage) so two runs can't both send.
+        const claimed: typeof reached = [];
+        for (const b of reached) {
+          const res = d.kind === 'PAY'
+            ? await this.prisma.purchaseOrder.updateMany({ where: { id: b.id, dueReminder: b.dueReminder }, data: { dueReminder: b.stage } })
+            : await this.prisma.salesOrder.updateMany({ where: { id: b.id, dueReminder: b.dueReminder }, data: { dueReminder: b.stage } });
+          if (res.count) claimed.push(b);
+        }
+        if (!claimed.length) continue;
+        const overdue = claimed.filter((b) => b.stage === 'OVERDUE').length;
+        const soon = claimed.length - overdue;
+        const parts = [overdue && `${overdue} overdue`, soon && `${soon} due soon`].filter(Boolean).join(', ');
+        const shown = claimed.slice(0, 5).map((b) => `${b.name} ${money(b.due)} (${when(b)})`);
+        const more = claimed.length > 5 ? ` and ${claimed.length - 5} more` : '';
+        await this.notifications.notifyRole(companyId, ['ADMIN', 'ACCOUNTANT'], {
+          type: 'BILL_DUE',
+          title: `${d.kind === 'PAY' ? 'Bills to pay' : 'Money to collect'}: ${parts}`,
+          message: `${shown.join('; ')}${more}.`,
+          link: '/',
+          referenceType: d.kind === 'PAY' ? 'BILLS_TO_PAY' : 'MONEY_TO_COLLECT',
+        });
+      }
+    }
+  }
+
   async notifyExpiringSubscriptions() {
     const DAY = 24 * 60 * 60 * 1000;
     const now = new Date();
@@ -114,6 +170,11 @@ export class ScheduledTasksService {
       await this.notifyExpiringSubscriptions();
     } catch (err) {
       this.logger.error(`Subscription expiry reminders failed: ${(err as Error).message}`);
+    }
+    try {
+      await this.notifyDueBills();
+    } catch (err) {
+      this.logger.error(`Bill due-date reminders failed: ${(err as Error).message}`);
     }
 
     // Idempotency keys only need to outlive a retry — keep a day.

@@ -38,6 +38,7 @@ const CATEGORY_BY_TYPE: Partial<Record<NotificationType, PreferenceCategory>> = 
   LEAVE_REQUEST: 'reminders',
   PAYROLL_PAID: 'reminders',
   SYSTEM_AUTOMATION: 'system',
+  BILL_DUE: 'reminders',
 };
 
 @Injectable()

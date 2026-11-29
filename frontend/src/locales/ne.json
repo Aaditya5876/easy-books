@@ -150,7 +150,12 @@
     "daysLate": "{{count}} दिन ढिलो",
     "dueToday": "आज तिर्नुपर्ने",
     "dueInDays": "{{count}} दिनमा",
-    "pay": "तिर्नुहोस्"
+    "pay": "तिर्नुहोस्",
+    "moneyToCollect": "उठाउन बाँकी रकम",
+    "allSalesBills": "सबै बिक्री बिल →",
+    "receive": "प्राप्त गर्नुहोस्",
+    "nothingToCollect": "कुनै ग्राहकको बाँकी छैन। सबै बिल तिरिसकियो।",
+    "noDueDateHintSales": "{{count}} वटा बाँकी बिक्रीमा म्याद छैन — सम्झाउन बिक्री पृष्ठमा म्याद थप्नुहोस्।"
   },
   "students": {
     "studentUpdated": "विद्यार्थी अद्यावधिक भयो",
@@ -1785,7 +1790,6 @@
     "pageOf": "पृष्ठ {{page}} / {{pages}}",
     "loading": "लोड हुँदैछ…",
     "modeBills": "बिल र प्रविष्टि",
-    "modeAccounts": "खाताको मौज्दात",
     "view": "हेराइ",
     "subtitleBills": "सबै बिल र तिनका लेखा प्रविष्टि — Dr/Cr हेर्न पङ्क्तिमा थिच्नुहोस्",
     "tabPurchases": "खरिद",
@@ -1834,7 +1838,8 @@
     "paymentLine": "भुक्तानी {{date}} · {{method}} · {{amount}}",
     "tdsKeptBack": "कट्टा TDS {{tds}}",
     "balanced": "सन्तुलित",
-    "notBalanced": "सन्तुलित छैन"
+    "notBalanced": "सन्तुलित छैन",
+    "modeChartOfAccounts": "खाता सूची"
   },
   "payroll": {
     "statusPending": "बाँकी",

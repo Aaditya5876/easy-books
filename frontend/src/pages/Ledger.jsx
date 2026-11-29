@@ -344,7 +344,7 @@ export default function Ledger() {
 
   const modeSwitch = (
     <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={t('ledger.view', { defaultValue: 'View' })}>
-      {[['bills', t('ledger.modeBills', { defaultValue: 'Bills & entries' })], ['accounts', t('ledger.modeAccounts', { defaultValue: 'Account balances' })]].map(([key, label]) => (
+      {[['bills', t('ledger.modeBills', { defaultValue: 'Bills & entries' })], ['accounts', t('ledger.modeChartOfAccounts', { defaultValue: 'Chart of accounts' })]].map(([key, label]) => (
         <button
           key={key}
           type="button"

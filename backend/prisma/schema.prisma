@@ -178,6 +178,8 @@ enum NotificationType {
   SUBSCRIPTION_EXTENDED
   // Sent to a company's ADMIN(s) 30, 7 and 1 day(s) before the plan runs out.
   SUBSCRIPTION_EXPIRING
+  // Nightly: purchase bills to pay / sales money to collect that are due soon or overdue.
+  BILL_DUE
 }
 
 // ─── Models ──────────────────────────────────────────────────────────────────
@@ -957,6 +959,8 @@ model SalesOrder {
   issuedBy      String? // userId
   // When the money still owed is due (udharo / part received); null when received in full.
   dueDate       DateTime?
+  // Last due-date reminder sent: DUE_SOON / OVERDUE (null = none yet; reset when the due date changes).
+  dueReminder   String?
   notes         String?
   deletedAt     DateTime?
   createdAt     DateTime      @default(now())
@@ -1028,6 +1032,8 @@ model PurchaseOrder {
   status                   OrderStatus   @default(PENDING)
   // When the money still owed is due (udharo / part paid); null when paid in full.
   dueDate                  DateTime?
+  // Last due-date reminder sent: DUE_SOON / OVERDUE (null = none yet; reset when the due date changes).
+  dueReminder              String?
   // The number printed on the vendor's own bill, and who placed the order.
   vendorBillNumber         String?
   orderedBy                String?

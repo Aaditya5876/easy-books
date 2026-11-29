@@ -24,6 +24,14 @@ export class SalesController {
     return this.service.findAll(companyId, { status, clientId });
   }
 
+  @Get('to-collect')
+  @Roles('ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Money clients still owe: overdue and due in the next 7 days (Dashboard)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  toCollect(@Query('companyId') companyId: string) {
+    return this.service.toCollect(companyId);
+  }
+
   @Get(':id')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Get a sales order by id' })

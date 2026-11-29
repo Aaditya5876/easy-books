@@ -9,6 +9,7 @@ import { Prisma } from '@prisma/client';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { parseDueDate, parseOrderedBy, parseVendorBillNumber } from '../../../core/utils/bill-details';
+import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 
@@ -79,34 +80,16 @@ export class PurchaseServiceImpl {
   // bills due later or with no due date. "Due" is the cash still to pay, after
   // TDS still to keep back. Dates are compared as Nepal calendar days.
   async toPay(companyId: string) {
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
-    const dayNo = (d: string) => Math.round(new Date(`${d}T00:00:00Z`).getTime() / 86_400_000);
     const bills = await this.prisma.purchaseOrder.findMany({
       where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } },
       select: { id: true, orderNumber: true, vendorName: true, vendorId: true, vendorBillNumber: true, dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true },
     });
-    const rows = bills
-      .map((b) => {
-        const due = round2(Number(b.totalAmount) - Number(b.paidAmount) - (Number(b.tdsAmount) - Number(b.tdsWithheld)));
-        const dueDay = b.dueDate ? b.dueDate.toISOString().slice(0, 10) : null;
-        const diff = dueDay ? dayNo(dueDay) - dayNo(today) : null;
-        return {
-          id: b.id, orderNumber: b.orderNumber, vendorName: b.vendorName, vendorId: b.vendorId, vendorBillNumber: b.vendorBillNumber,
-          dueDate: b.dueDate, due, daysLeft: diff, daysOverdue: diff != null && diff < 0 ? -diff : 0,
-        };
-      })
-      .filter((r) => r.due > 0.005);
-    const overdue = rows.filter((r) => r.daysLeft != null && r.daysLeft < 0).sort((a, b) => a.daysLeft! - b.daysLeft!);
-    const dueThisWeek = rows.filter((r) => r.daysLeft != null && r.daysLeft >= 0 && r.daysLeft <= 7).sort((a, b) => a.daysLeft! - b.daysLeft!);
-    const later = rows.filter((r) => r.daysLeft != null && r.daysLeft > 7);
-    const noDueDate = rows.filter((r) => r.daysLeft == null);
-    const sum = (list: typeof rows) => ({ count: list.length, amount: round2(list.reduce((t, r) => t + r.due, 0)) });
-    return {
-      today,
-      overdue: overdue.slice(0, 20),
-      dueThisWeek: dueThisWeek.slice(0, 20),
-      totals: { overdue: sum(overdue), dueThisWeek: sum(dueThisWeek), later: sum(later), noDueDate: sum(noDueDate), all: sum(rows) },
-    };
+    const today = nepalToday();
+    const rows = withDue(bills, today).map((b) => ({
+      id: b.id, orderNumber: b.orderNumber, vendorName: b.vendorName, vendorId: b.vendorId, vendorBillNumber: b.vendorBillNumber,
+      dueDate: b.dueDate, due: b.due, daysLeft: b.daysLeft, daysOverdue: b.daysOverdue,
+    }));
+    return { today, ...bucketDue(rows) };
   }
 
   async findOne(id: string, companyId: string) {
@@ -309,7 +292,10 @@ export class PurchaseServiceImpl {
       edit.dateAd = new Date(data.dateAd);
       edit.dateBs = adToBs(edit.dateAd);
     }
-    if (data?.dueDate !== undefined) edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+    if (data?.dueDate !== undefined) {
+      edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+      edit.dueReminder = null; // a new due date: reminders start over
+    }
     if (data?.vendorBillNumber !== undefined) edit.vendorBillNumber = parseVendorBillNumber(data.vendorBillNumber);
     if (data?.orderedBy !== undefined) edit.orderedBy = parseOrderedBy(data.orderedBy);
     // The bill's ledger entries follow its date and party name (money can't

@@ -37,6 +37,8 @@ export const inventoryApi = {
 // Sales
 export const salesApi = {
   list: () => apiClient.get('/api/v1/sales', { params: { companyId: companyId() } }),
+  // Dashboard reminder: overdue and due-this-week money clients still owe.
+  toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/sales', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/sales/${id}`, data, { params: { companyId: companyId() } }),

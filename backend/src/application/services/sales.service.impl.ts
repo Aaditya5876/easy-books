@@ -9,6 +9,7 @@ import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { parseDueDate } from '../../../core/utils/bill-details';
+import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveClientTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 
@@ -200,6 +201,21 @@ export class SalesServiceImpl {
     return order;
   }
 
+  // Dashboard reminder: money clients still owe — overdue and due within a
+  // week, with totals (see core/utils/bills-due.ts).
+  async toCollect(companyId: string) {
+    const bills = await this.prisma.salesOrder.findMany({
+      where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } },
+      select: { id: true, invoiceNumber: true, clientName: true, clientId: true, dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true },
+    });
+    const today = nepalToday();
+    const rows = withDue(bills, today).map((b) => ({
+      id: b.id, invoiceNumber: b.invoiceNumber, clientName: b.clientName, clientId: b.clientId,
+      dueDate: b.dueDate, due: b.due, daysLeft: b.daysLeft, daysOverdue: b.daysOverdue,
+    }));
+    return { today, ...bucketDue(rows) };
+  }
+
   async recordPayment(dto: RecordPaymentInput) {
     const payment = parseBillPayment(dto);
     const order = await this.prisma.salesOrder.findFirst({
@@ -271,7 +287,10 @@ export class SalesServiceImpl {
       edit.dateAd = new Date(data.dateAd);
       edit.dateBs = adToBs(edit.dateAd);
     }
-    if (data?.dueDate !== undefined) edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+    if (data?.dueDate !== undefined) {
+      edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+      edit.dueReminder = null; // a new due date: reminders start over
+    }
     // The bill's ledger entries follow its date and party name (money can't
     // change here, so nothing else in the ledger needs to). Payments keep
     // their own dates.

@@ -13,7 +13,7 @@ import {
   ClipboardList, Activity, FileText, AlertCircle, Receipt, Landmark, CalendarClock, User, Phone, RefreshCw,
 } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
-import BillsToPay from '../components/dashboard/BillsToPay';
+import BillsDue from '../components/dashboard/BillsDue';
 import { Button } from '@/components/ui/button';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -289,8 +289,11 @@ function Overview() {
         />
       </div>
 
-      {/* Reminder: vendor bills overdue / due this week */}
-      <BillsToPay />
+      {/* Reminders: vendor bills to pay and money clients owe — overdue / due this week */}
+      <div className="grid gap-5 xl:grid-cols-2">
+        <BillsDue kind="pay" />
+        <BillsDue kind="collect" />
+      </div>
 
       {/* Cash in hand + bank */}
       <div className="grid gap-5 lg:grid-cols-3">
