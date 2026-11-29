@@ -13,6 +13,7 @@ import {
   ClipboardList, Activity, FileText, AlertCircle, Receipt, Landmark, CalendarClock, User, Phone, RefreshCw,
 } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
+import BillsToPay from '../components/dashboard/BillsToPay';
 import { Button } from '@/components/ui/button';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -287,6 +288,9 @@ function Overview() {
           accent={profit ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400' : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'}
         />
       </div>
+
+      {/* Reminder: vendor bills overdue / due this week */}
+      <BillsToPay />
 
       {/* Cash in hand + bank */}
       <div className="grid gap-5 lg:grid-cols-3">

@@ -23,6 +23,14 @@ export class PurchaseController {
     return this.service.findAll(companyId, { status, vendorId });
   }
 
+  @Get('to-pay')
+  @Roles('ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Bills still to pay: overdue and due in the next 7 days (Dashboard)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  toPay(@Query('companyId') companyId: string) {
+    return this.service.toPay(companyId);
+  }
+
   @Get(':id')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Get a purchase order by id' })

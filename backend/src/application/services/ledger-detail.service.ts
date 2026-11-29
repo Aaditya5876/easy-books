@@ -73,7 +73,7 @@ export class LedgerDetailService {
   }
 
   // Who each entry was with, looked up in batches by what posted it.
-  private async partiesFor(companyId: string, rows: { referenceType: string | null; referenceId: string | null }[]) {
+  async partiesFor(companyId: string, rows: { referenceType: string | null; referenceId: string | null }[]) {
     const ids = (type: string) => [...new Set(rows.filter((r) => r.referenceType === type && r.referenceId).map((r) => r.referenceId!))];
     const out = new Map<string, Party>();
     const put = (type: string, id: string, partyName: string | null, documentNumber: string | null = null) => out.set(`${type}:${id}`, { partyName, documentNumber });
@@ -107,7 +107,7 @@ export class LedgerDetailService {
   }
 
   // Ids of whatever posted entries for a party whose name matches `q`.
-  private async referencesMatching(companyId: string, q: string): Promise<string[]> {
+  async referencesMatching(companyId: string, q: string): Promise<string[]> {
     const name = contains(q);
     const [pos, sos, pays, vendors, clients, txns, payrolls] = await Promise.all([
       this.prisma.purchaseOrder.findMany({ where: { companyId, vendorName: name }, select: { id: true } }),

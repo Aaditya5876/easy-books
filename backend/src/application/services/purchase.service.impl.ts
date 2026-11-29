@@ -74,6 +74,41 @@ export class PurchaseServiceImpl {
     });
   }
 
+  // Dashboard reminder: bills still to pay. Overdue (most overdue first),
+  // due in the next 7 days (today included, soonest first), and totals incl.
+  // bills due later or with no due date. "Due" is the cash still to pay, after
+  // TDS still to keep back. Dates are compared as Nepal calendar days.
+  async toPay(companyId: string) {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+    const dayNo = (d: string) => Math.round(new Date(`${d}T00:00:00Z`).getTime() / 86_400_000);
+    const bills = await this.prisma.purchaseOrder.findMany({
+      where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } },
+      select: { id: true, orderNumber: true, vendorName: true, vendorId: true, vendorBillNumber: true, dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true },
+    });
+    const rows = bills
+      .map((b) => {
+        const due = round2(Number(b.totalAmount) - Number(b.paidAmount) - (Number(b.tdsAmount) - Number(b.tdsWithheld)));
+        const dueDay = b.dueDate ? b.dueDate.toISOString().slice(0, 10) : null;
+        const diff = dueDay ? dayNo(dueDay) - dayNo(today) : null;
+        return {
+          id: b.id, orderNumber: b.orderNumber, vendorName: b.vendorName, vendorId: b.vendorId, vendorBillNumber: b.vendorBillNumber,
+          dueDate: b.dueDate, due, daysLeft: diff, daysOverdue: diff != null && diff < 0 ? -diff : 0,
+        };
+      })
+      .filter((r) => r.due > 0.005);
+    const overdue = rows.filter((r) => r.daysLeft != null && r.daysLeft < 0).sort((a, b) => a.daysLeft! - b.daysLeft!);
+    const dueThisWeek = rows.filter((r) => r.daysLeft != null && r.daysLeft >= 0 && r.daysLeft <= 7).sort((a, b) => a.daysLeft! - b.daysLeft!);
+    const later = rows.filter((r) => r.daysLeft != null && r.daysLeft > 7);
+    const noDueDate = rows.filter((r) => r.daysLeft == null);
+    const sum = (list: typeof rows) => ({ count: list.length, amount: round2(list.reduce((t, r) => t + r.due, 0)) });
+    return {
+      today,
+      overdue: overdue.slice(0, 20),
+      dueThisWeek: dueThisWeek.slice(0, 20),
+      totals: { overdue: sum(overdue), dueThisWeek: sum(dueThisWeek), later: sum(later), noDueDate: sum(noDueDate), all: sum(rows) },
+    };
+  }
+
   async findOne(id: string, companyId: string) {
     const order = await this.prisma.purchaseOrder.findFirst({
       where: { id, companyId },

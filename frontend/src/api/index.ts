@@ -49,6 +49,8 @@ export const salesApi = {
 // Purchases
 export const purchaseApi = {
   list: () => apiClient.get('/api/v1/purchases', { params: { companyId: companyId() } }),
+  // Dashboard reminder: overdue and due-this-week bills still to pay.
+  toPay: () => apiClient.get('/api/v1/purchases/to-pay', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/purchases/${id}`, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/purchases', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/purchases/${id}`, data, { params: { companyId: companyId() } }),
@@ -151,11 +153,14 @@ export const tdsApi = {
 };
 
 export const ledgerApi = {
+  // Bills / expenses / cash book with totals, and one voucher's Dr/Cr lines.
+  vouchers: {
+    list: (params: { kind: string; month?: string; q?: string; status?: string; page?: number; pageSize?: number }) => apiClient.get('/api/v1/ledger/vouchers', { params: { companyId: companyId(), ...params } }),
+    detail: (refType: string, refId: string) => apiClient.get('/api/v1/ledger/vouchers/detail', { params: { companyId: companyId(), refType, refId } }),
+  },
   accounts: {
     list: () => apiClient.get('/api/v1/ledger/accounts', { params: { companyId: companyId() } }),
     get: (id: string) => apiClient.get(`/api/v1/ledger/accounts/${id}`, { params: { companyId: companyId() } }),
-    // Accounts Payable / Receivable by vendor / client (adds up to the account).
-    parties: (id: string, q?: string) => apiClient.get(`/api/v1/ledger/accounts/${id}/parties`, { params: { companyId: companyId(), ...(q ? { q } : {}) } }),
     // The account's own entries with the party of each line (paged, searchable).
     entries: (id: string, params: { q?: string; page?: number; pageSize?: number } = {}) => apiClient.get(`/api/v1/ledger/accounts/${id}/entries`, { params: { companyId: companyId(), ...params } }),
     create: (data: object, config?: object) => apiClient.post('/api/v1/ledger/accounts', data, config),

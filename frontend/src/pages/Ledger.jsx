@@ -22,7 +22,12 @@ import { useRole } from '@/lib/useRole';
 import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/components/ui/use-toast';
 import { ledgerTabFor } from '@/lib/ledgerTabs';
-import PartyBreakdown from '../components/ledger/PartyBreakdown';
+import VoucherLedger from '../components/ledger/VoucherLedger';
+
+// Bills & entries (default) or the account balances; remembered per browser.
+const MODE_KEY = 'ledger.mode';
+const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'accounts' ? 'accounts' : 'bills'; } catch { return 'bills'; } };
+const saveMode = (m) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode — fine */ } };
 
 export default function Ledger() {
   const { t } = useTranslation();
@@ -40,7 +45,8 @@ export default function Ledger() {
   const [showNewAccount, setShowNewAccount] = useState(false);
   const [selectedAccount, setSelectedAccount] = useState(null); // single click — selection only
   const [showAccountDetail, setShowAccountDetail] = useState(null); // double click — opens detail
-  const [breakdownFor, setBreakdownFor] = useState(null); // Accounts Payable / Receivable opened by party
+  const [mode, setModeState] = useState(readMode); // 'bills' | 'accounts'
+  const setMode = (m) => { setModeState(m); saveMode(m); };
   const [entriesVersion, setEntriesVersion] = useState(0); // bumps after a save so the open account reloads
   const [showNewEntry, setShowNewEntry] = useState(false);
 
@@ -292,17 +298,6 @@ export default function Ledger() {
             {t('ledger.autoAccount', { defaultValue: 'Auto' })}
           </span>
         )}
-        {row.is_system && ['Accounts Payable', 'Accounts Receivable'].includes(row.account_name) && (
-          <button
-            type="button"
-            className="ml-2 rounded border border-primary/30 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
-            onClick={(e) => { e.stopPropagation(); setBreakdownFor(b => (b?.id === row.id ? null : row)); }}
-          >
-            {row.account_name === 'Accounts Payable'
-              ? t('ledger.byVendor', { defaultValue: 'By vendor' })
-              : t('ledger.byClient', { defaultValue: 'By client' })} {breakdownFor?.id === row.id ? '▾' : '▸'}
-          </button>
-        )}
       </span>
     )},
     { key: 'contact_name', label: t('ledger.contact', { defaultValue: 'Contact' }), filterValue: colFilters.contact_name, onFilterChange: v => setCol('contact_name', v) },
@@ -347,6 +342,37 @@ export default function Ledger() {
     }))
     .filter(g => g.accounts.length > 0);
 
+  const modeSwitch = (
+    <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={t('ledger.view', { defaultValue: 'View' })}>
+      {[['bills', t('ledger.modeBills', { defaultValue: 'Bills & entries' })], ['accounts', t('ledger.modeAccounts', { defaultValue: 'Account balances' })]].map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => setMode(key)}
+          className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${mode === key ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  // Default view: the bills themselves (one row per bill), each opening to
+  // its Dr/Cr lines — see VoucherLedger.
+  if (mode === 'bills') {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <PageHeader
+          title={t('ledger.title', { defaultValue: 'Ledger' })}
+          subtitle={t('ledger.subtitleBills', { defaultValue: 'Every bill and its accounting entries — click a row to see its Dr/Cr lines' })}
+        >
+          {modeSwitch}
+        </PageHeader>
+        <VoucherLedger />
+      </div>
+    );
+  }
+
   if (loading) return <PageLoader />;
 
   return (
@@ -358,7 +384,9 @@ export default function Ledger() {
         onSearchChange={setSearch}
         onAdd={activeTab === 'system' ? undefined : () => setShowNewAccount(true)}
         addLabel={t('ledger.newAccount', { defaultValue: 'New Account' })}
-      />
+      >
+        {modeSwitch}
+      </PageHeader>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="bg-secondary">
@@ -425,9 +453,6 @@ export default function Ledger() {
               onRowContextMenu={isAdmin ? handleRowContextMenu : undefined}
               emptyMessage={t('ledger.noAccountsYetType', { defaultValue: `No ${activeTab} accounts yet. Click "New Account" to create one.`, type: activeTab })}
             />
-          )}
-          {breakdownFor && ledgerTabFor(breakdownFor) === activeTab && (
-            <PartyBreakdown key={breakdownFor.id} account={breakdownFor} onClose={() => setBreakdownFor(null)} />
           )}
         </TabsContent>
       </Tabs>
