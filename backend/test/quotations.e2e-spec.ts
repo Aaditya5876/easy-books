@@ -72,7 +72,7 @@ describe('Quotations page', () => {
 
     const sale = await admin.post(`/api/v1/quotations/${q.id}/convert`);
     expect(sale.status).toBe(201);
-    const bill = await ctx.prisma.salesOrder.findFirst({ where: { notes: { contains: 'QT-3' } } });
+    const bill = await ctx.prisma.salesOrder.findFirst({ where: { notes: { contains: q.quotationNumber } } });
     // The quotation's planned method (cheque) isn't a payment: the new bill is
     // unpaid (udharo) until "Receive Payment" records how it was actually paid.
     expect(bill).toMatchObject({ clientContact: '9800000000', clientAddress: 'Baglung', clientPanVat: '123456789', paymentMethod: 'CREDIT', status: 'PENDING' });

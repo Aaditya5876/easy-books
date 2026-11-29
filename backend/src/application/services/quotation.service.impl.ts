@@ -1,9 +1,13 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { resolveClientTx } from '../../../core/utils/bill-party';
 import { LedgerPostingService } from './ledger-posting.service';
-import { CreateQuotationDTO, UpdateQuotationDTO, adToBs } from '@easy-books/shared';
+import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds } from '@easy-books/shared';
+import { parseDueDate } from '../../../core/utils/bill-details';
+import { parseTdsRate } from '../../../core/utils/tax-input';
+import { nepalToday } from '../../../core/utils/bills-due';
 import { VAT_RATE } from '../../domain/vo';
 
 @Injectable()
@@ -62,10 +66,30 @@ export class QuotationServiceImpl {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     if (dto.status && dto.status !== 'ACTIVE') throw new BadRequestException('A new quotation starts ACTIVE');
     const totals = this.computeTotals(dto.items, this.laborFrom(dto), !!dto.isVat);
-    const { totalAmount: _clientTotal, ...rest } = dto;
-    return this.prisma.quotation.create({
-      data: { ...rest, ...totals, ...this.dates(dto), status: 'ACTIVE' } as any,
+    // The number is the server's — whatever the form typed is ignored.
+    const { totalAmount: _clientTotal, quotationNumber: _typed, ...rest } = dto;
+    return this.prisma.$transaction(async (tx) => {
+      const quotationNumber = await this.nextQuotationNumberTx(tx, dto.companyId);
+      return tx.quotation.create({
+        data: { ...rest, ...totals, ...this.dates(dto), quotationNumber, status: 'ACTIVE' } as any,
+      });
     });
+  }
+
+  // JBL/QT/2083-84/0001 — numbered per fiscal year, in order. The advisory lock
+  // makes two quotations saved at the same moment wait for each other, so
+  // they never get the same number.
+  private async nextQuotationNumberTx(tx: Prisma.TransactionClient, companyId: string) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'quotation_number:' + companyId}))`;
+    const todayBs = adToBs(new Date());
+    const [bsYear, bsMonth] = todayBs.split('-').map(Number);
+    const fyStart = bsMonth >= 4 ? bsYear : bsYear - 1;
+    const fy = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+    const company = await tx.company.findUnique({ where: { id: companyId }, select: { abbreviation: true } });
+    const prefix = `${company?.abbreviation ? `${company.abbreviation.toUpperCase()}/` : ''}QT/${fy}/`;
+    const existing = await tx.quotation.findMany({ where: { companyId, quotationNumber: { startsWith: prefix } }, select: { quotationNumber: true } });
+    const last = existing.reduce((m, q) => Math.max(m, Number(q.quotationNumber.slice(prefix.length)) || 0), 0);
+    return `${prefix}${String(last + 1).padStart(4, '0')}`;
   }
 
   async update(id: string, companyId: string, dto: UpdateQuotationDTO) {
@@ -83,7 +107,7 @@ export class QuotationServiceImpl {
       throw new BadRequestException('Use "To Sale" to convert a quotation');
     }
 
-    const { totalAmount: _t, ...rest } = dto;
+    const { totalAmount: _t, quotationNumber: _n, ...rest } = dto as UpdateQuotationDTO & { quotationNumber?: unknown };
     const data: Record<string, unknown> = { ...rest, ...this.dates(dto) };
     if (changesMoney) {
       const items = (dto.items ?? (existing.items as any[]) ?? []) as any[];
@@ -99,11 +123,21 @@ export class QuotationServiceImpl {
     return this.prisma.quotation.delete({ where: { id } });
   }
 
-  async convertToSalesOrder(id: string, companyId: string) {
+  // To Sale: an udharo sales bill at the quoted prices. Optional:
+  //   dueDate       when the client should pay (not before today)
+  //   tdsRate       TDS % the client keeps back when paying
+  //   acceptExpired bill it even though its Valid Until date has passed
+  async convertToSalesOrder(id: string, companyId: string, opts: Record<string, unknown> = {}) {
     const quotation = await this.prisma.quotation.findFirst({ where: { id, companyId } });
     if (!quotation) throw new NotFoundException('Quotation not found');
     if (quotation.status === 'CONVERTED') throw new BadRequestException('Quotation already converted');
     if (quotation.status === 'EXPIRED') throw new BadRequestException('Cannot convert an expired quotation');
+    const validTill = quotation.validUntil ? quotation.validUntil.toISOString().slice(0, 10) : null;
+    if (validTill && validTill < nepalToday() && opts.acceptExpired !== true) {
+      throw new BadRequestException(`This quotation expired on ${validTill}. Renew it with a new Valid Until date, or confirm to bill it at the quoted prices.`);
+    }
+    const tdsRate = parseTdsRate(opts.tdsRate);
+    const dueDate = parseDueDate(opts.dueDate, new Date(`${nepalToday()}T00:00:00Z`));
 
     // Generate invoice number using same fiscal-year-aware logic
     const invoiceNumber = await this.generateInvoiceNumber(companyId);
@@ -187,6 +221,9 @@ export class QuotationServiceImpl {
           vatAmount: quotation.vatAmount,
           totalAmount: quotation.totalAmount,
           paidAmount: 0,
+          tdsRate,
+          tdsAmount: billTds({ totalAmount: Number(quotation.totalAmount), vatAmount: Number(quotation.vatAmount), tdsRate }),
+          dueDate,
           status: 'PENDING',
           notes: `Converted from Quotation #${quotation.quotationNumber}`,
           items: { create: computedItems },

@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 import { api } from '@/api/adapter';
 import { quotationApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
-import { getCurrentFiscalYear } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
 import PageHeader from '../components/shared/PageHeader';
 import DataTable from '../components/shared/DataTable';
@@ -25,10 +24,11 @@ import {
 import { Plus, Trash2, ArrowRight, ClipboardList } from 'lucide-react';
 import { useRole } from "@/lib/useRole";
 import { TaskLinkSelect, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
-import { QUOTATION_REMARKS, toQuotationPayload, quotationToForm } from '@/lib/quotations';
+import { QUOTATION_REMARKS, toQuotationPayload, quotationToForm, isQuotationExpired } from '@/lib/quotations';
 
 import { useCompanyUnits, unitOptions } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
+import ConvertQuotationDialog from '../components/shared/ConvertQuotationDialog';
 import { prefillParty } from '@/lib/tasks';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
@@ -71,6 +71,7 @@ export default function Quotations() {
   const setCol = (key, val) => setColFilters(f => ({ ...f, [key]: val }));
   const [showNew, setShowNew] = useState(false);
   const [converting, setConverting] = useState(null);
+  const [convertFor, setConvertFor] = useState(null); // quotation whose To Sale dialog is open
   const [form, setForm] = useState(EMPTY_FORM);
   const UNITS = useCompanyUnits(); // this company's own unit list
   // Blank unit = the company's first unit.
@@ -181,22 +182,9 @@ export default function Quotations() {
     setClients(clientData);
   }
 
-  function generateQuotationNumber(existing) {
-    const fyLabel = getCurrentFiscalYear();
-    const shortLabel = fyLabel.replace(/\d{2}(\d{2})\/(\d{2})(\d{2})/, '$1/$3');
-    const prefix = `QT-${shortLabel}-`;
-    const max = (existing || quotations)
-      .filter(q => q.quotation_number?.startsWith(prefix))
-      .reduce((m, q) => {
-        const n = parseInt(q.quotation_number?.replace(prefix, '') || '0');
-        return n > m ? n : m;
-      }, 0);
-    return `${prefix}${String(max + 1).padStart(3, '0')}`;
-  }
-
   async function openNew() {
-    const [data] = await Promise.all([loadData(), loadClients()]);
-    setForm({ ...EMPTY_FORM, date_ad: new Date().toISOString().split('T')[0], quotation_number: generateQuotationNumber(data) });
+    await Promise.all([loadData(), loadClients()]);
+    setForm({ ...EMPTY_FORM, date_ad: new Date().toISOString().split('T')[0] });
     setShowNew(true);
   }
 
@@ -331,10 +319,13 @@ export default function Quotations() {
     }
   }
 
-  async function convertToSale(quotation) {
+  // "To Sale" opens a small dialog (collect-by date, TDS, expired check).
+  async function convertToSale(quotation, opts = {}) {
     setConverting(quotation.id);
     try {
-      await quotationApi.convert(quotation.id);
+      await quotationApi.convert(quotation.id, opts);
+      setConvertFor(null);
+      toast.success(t('quotations.billed', { defaultValue: 'Sales bill created — see Sales' }));
       await loadData();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('quotations.convertFailed', { defaultValue: 'Failed to convert quotation to sale' }));
@@ -399,6 +390,11 @@ export default function Quotations() {
         // Converted is set by "To Sale" only; otherwise the user can expire / reactivate.
         row.status === 'CONVERTED' || !canEdit ? (
           <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[row.status] || 'bg-gray-100 text-gray-600'}`}>{statusLabel(row.status)}</span>
+        ) : isQuotationExpired(row) ? (
+          // Past Valid Until: still open, but To Sale asks for a confirmation.
+          <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300" title={String(row.valid_until).slice(0, 10)}>
+            {t('quotations.dateExpired', { defaultValue: 'Expired (date passed)' })}
+          </span>
         ) : (
           <select
             value={row.status || 'ACTIVE'}
@@ -416,7 +412,7 @@ export default function Quotations() {
         <Button
           size="sm"
           variant="outline"
-          onClick={e => { e.stopPropagation(); convertToSale(row); }}
+          onClick={e => { e.stopPropagation(); setConvertFor(row); }}
           disabled={converting === row.id}
           className="text-xs whitespace-nowrap"
         >
@@ -483,7 +479,10 @@ export default function Quotations() {
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.quotationNumber', { defaultValue: 'Quotation Number' })}</Label>
-                <Input value={data.quotation_number} onChange={e => setData(d => ({ ...d, quotation_number: e.target.value }))} />
+                {/* Numbered by the server in order, per fiscal year — never typed. */}
+                <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">
+                  {data.quotation_number || t('quotations.numberAuto', { defaultValue: 'Given automatically when saved' })}
+                </p>
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.validUntil', { defaultValue: 'Valid Until' })} <span className="text-muted-foreground">({t('quotations.optional', { defaultValue: 'optional' })})</span></Label>
@@ -768,6 +767,15 @@ export default function Quotations() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {convertFor && (
+        <ConvertQuotationDialog
+          quotation={convertFor}
+          busy={converting === convertFor.id}
+          onClose={() => setConvertFor(null)}
+          onConvert={(opts) => convertToSale(convertFor, opts)}
+        />
+      )}
     </div>
   );
 }

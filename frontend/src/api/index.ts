@@ -201,7 +201,8 @@ export const quotationApi = {
   create: (data: object, config?: object) => apiClient.post('/api/v1/quotations', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/quotations/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/quotations/${id}`, { params: { companyId: companyId() } }),
-  convert: (id: string) => apiClient.post(`/api/v1/quotations/${id}/convert`, {}, { params: { companyId: companyId() } }),
+  // body: { dueDate?, tdsRate?, acceptExpired? } — see the backend convertToSalesOrder.
+  convert: (id: string, body: object = {}) => apiClient.post(`/api/v1/quotations/${id}/convert`, body, { params: { companyId: companyId() } }),
 };
 
 // Memos

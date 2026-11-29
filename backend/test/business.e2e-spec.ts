@@ -175,7 +175,10 @@ describe('Business product', () => {
         items: [{ inventoryItemId: itemId, description: 'Brake Pad', quantity: 2, unitPrice: 800 }],
       });
       expect(q.status).toBe(201);
-      expect((await admin.post('/api/v1/quotations', { clientName: 'X', dateAd: today, quotationNumber: 'Q-001', totalAmount: 1, items: [{ description: 'x', quantity: 1, unitPrice: 1 }] })).status).toBe(409);
+      // The server numbers quotations: the same typed number is ignored, never a clash.
+      const again = await admin.post('/api/v1/quotations', { clientName: 'X', dateAd: today, quotationNumber: 'Q-001', totalAmount: 1, items: [{ description: 'x', quantity: 1, unitPrice: 1 }] });
+      expect(again.status).toBe(201);
+      expect(again.body.quotationNumber).not.toBe(q.body.quotationNumber);
       expect((await admin.post(`/api/v1/quotations/${q.body.id}/convert`)).status).toBe(201);
       expect((await admin.get(`/api/v1/quotations/${q.body.id}`)).body.status).toBe('CONVERTED');
       expect((await admin.post(`/api/v1/quotations/${q.body.id}/convert`)).status).toBe(400);
