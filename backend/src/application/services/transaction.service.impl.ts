@@ -1,8 +1,24 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { Prisma } from '@prisma/client';
 import { CreateTransactionDTO, UpdateTransactionDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
+
+// Where an income / expense from Transactions lands when no account is chosen.
+const OTHER_INCOME = 'Other Income';
+const GENERAL_EXPENSES = 'General Expenses';
+
+// Owner money and cash<->bank transfers happen when entered: no "pay later".
+// A transfer says which way by where the money goes: Cash or Bank.
+function assertKindRules(category?: string, type?: string, status?: string) {
+  const nowOnly = ['INVESTMENT', 'HAND_OUTS', 'TRANSFER'];
+  if (category && nowOnly.includes(category) && status && status !== 'COMPLETED' && status !== 'CANCELLED') {
+    throw new BadRequestException('Owner money and transfers are paid now — choose "Paid now"');
+  }
+  if (category === 'TRANSFER' && type !== 'CASH' && type !== 'BANK') {
+    throw new BadRequestException('A transfer goes to Cash or Bank — choose which');
+  }
+}
 
 @Injectable()
 export class TransactionServiceImpl {
@@ -30,6 +46,7 @@ export class TransactionServiceImpl {
   //    once the real status is known.
   //  - CANCELLED: nothing posts — it never happened.
   async create(dto: CreateTransactionDTO) {
+    assertKindRules(dto.category, dto.type, dto.status);
     const dateAd = new Date(dto.dateAd);
     return this.prisma.$transaction(async (tx) => {
       const { debitAccountId, creditAccountId } = await this.resolveTransactionAccounts(dto);
@@ -113,7 +130,7 @@ export class TransactionServiceImpl {
     const wantedType = isIncome ? 'INCOME' : 'EXPENSE';
     const categoryId = categoryAccount?.accountType === wantedType
       ? categoryAccount.id
-      : (await this.ledgerPosting.getOrCreateSystemAccount(companyId, isIncome ? 'Sales Revenue' : 'Purchase Expenses', wantedType)).id;
+      : (await this.ledgerPosting.getOrCreateSystemAccount(companyId, isIncome ? OTHER_INCOME : GENERAL_EXPENSES, wantedType)).id;
 
     if (isIncome) {
       const accountsReceivable = await this.ledgerPosting.getOrCreateSystemAccount(companyId, 'Accounts Receivable', 'ASSET');
@@ -131,7 +148,7 @@ export class TransactionServiceImpl {
       return { debitAccountId: dto.debitAccountId, creditAccountId: dto.creditAccountId };
     }
 
-    const isIncome = dto.category === 'INCOME';
+    const sys = (name: string, type: string) => this.ledgerPosting.getOrCreateSystemAccount(dto.companyId, name, type);
     const isCredit = dto.type === 'CREDIT';
     // WALLET (eSewa/Khalti/other) is deliberately its own pool of money, not
     // "Bank Account" — it isn't settled into a real bank until someone
@@ -144,44 +161,45 @@ export class TransactionServiceImpl {
           ? 'Bank Account'
           : 'Cash in Hand';
 
-    const cashOrBankAccount = await this.ledgerPosting.getOrCreateSystemAccount(
-      dto.companyId,
-      paymentAccountName,
-      'ASSET',
-    );
+    // Money that isn't income or expense:
+    //  INVESTMENT  owner adds money   — DR Cash/Bank, CR Owner's Capital
+    //  HAND_OUTS   owner takes money  — DR Owner's Drawings, CR Cash/Bank
+    //  TRANSFER    between cash/bank  — type = where it goes: BANK = cash deposited
+    //              (DR Bank, CR Cash), CASH = withdrawn (DR Cash, CR Bank)
+    if (dto.category === 'INVESTMENT') {
+      const [money, capital] = await Promise.all([sys(paymentAccountName, 'ASSET'), sys("Owner's Capital", 'EQUITY')]);
+      return { debitAccountId: money.id, creditAccountId: capital.id };
+    }
+    if (dto.category === 'HAND_OUTS') {
+      const [drawings, money] = await Promise.all([sys("Owner's Drawings", 'EQUITY'), sys(paymentAccountName, 'ASSET')]);
+      return { debitAccountId: drawings.id, creditAccountId: money.id };
+    }
+    if (dto.category === 'TRANSFER') {
+      const [cash, bank] = await Promise.all([sys('Cash in Hand', 'ASSET'), sys('Bank Account', 'ASSET')]);
+      return dto.type === 'BANK'
+        ? { debitAccountId: bank.id, creditAccountId: cash.id }
+        : { debitAccountId: cash.id, creditAccountId: bank.id };
+    }
 
-    const salesRevenueAccount = await this.ledgerPosting.getOrCreateSystemAccount(
-      dto.companyId,
-      'Sales Revenue',
-      'INCOME',
-    );
-
-    const purchaseExpenseAccount = await this.ledgerPosting.getOrCreateSystemAccount(
-      dto.companyId,
-      'Purchase Expenses',
-      'EXPENSE',
-    );
-
-    const accountsReceivable = await this.ledgerPosting.getOrCreateSystemAccount(
-      dto.companyId,
-      'Accounts Receivable',
-      'ASSET',
-    );
-
-    const accountsPayable = await this.ledgerPosting.getOrCreateSystemAccount(
-      dto.companyId,
-      'Accounts Payable',
-      'LIABILITY',
-    );
+    // Income / expense from Transactions are never sales / purchases (those
+    // come from bills, with VAT and stock): with no account chosen they land
+    // in Other Income / General Expenses.
+    const isIncome = dto.category === 'INCOME';
+    const [cashOrBankAccount, otherIncome, generalExpenses, accountsReceivable, accountsPayable] = await Promise.all([
+      sys(paymentAccountName, 'ASSET'),
+      sys(OTHER_INCOME, 'INCOME'),
+      sys(GENERAL_EXPENSES, 'EXPENSE'),
+      sys('Accounts Receivable', 'ASSET'),
+      sys('Accounts Payable', 'LIABILITY'),
+    ]);
 
     let defaultDebitId: string;
     let defaultCreditId: string;
     if (isIncome) {
       defaultDebitId = isCredit ? accountsReceivable.id : cashOrBankAccount.id;
-      defaultCreditId = salesRevenueAccount.id;
+      defaultCreditId = otherIncome.id;
     } else {
-      // Expense path
-      defaultDebitId = purchaseExpenseAccount.id;
+      defaultDebitId = generalExpenses.id;
       defaultCreditId = isCredit ? accountsPayable.id : cashOrBankAccount.id;
     }
 
@@ -216,6 +234,7 @@ export class TransactionServiceImpl {
     return this.prisma.$transaction(async (tx) => {
       const record = await tx.transaction.findFirst({ where: { id, companyId } });
       if (!record) throw new NotFoundException('Transaction not found');
+      if (dto.status) assertKindRules(dto.category ?? record.category, dto.type ?? record.type, dto.status);
 
       const updated = await tx.transaction.update({ where: { id }, data: dto as any });
 

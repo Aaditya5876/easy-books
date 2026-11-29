@@ -31,18 +31,27 @@ import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import FloatingBankBrowser from '../components/FloatingBankBrowser';
 
-const ACCOUNT_TYPES = [
-  { v: 'purchase', color: 'border-blue-400 text-blue-700', active: 'bg-blue-50 border-blue-500' },
-  { v: 'sales',    color: 'border-green-400 text-green-700', active: 'bg-green-50 border-green-500' },
-  { v: 'expense',  color: 'border-red-400 text-red-700',  active: 'bg-red-50 border-red-500' },
+// Transactions = money with no bill (so no VAT / TDS). Buying and selling go
+// through Purchase / Sales, which handle VAT, TDS and stock.
+//   expense     rent, electricity, tea, repairs…   DR expense account / CR Cash|Bank (or Payable if later)
+//   income      interest, commission…              DR Cash|Bank (or Receivable) / CR income account
+//   investment  owner adds money                   DR Cash|Bank / CR Owner's Capital
+//   hand-outs   owner takes money                  DR Owner's Drawings / CR Cash|Bank
+//   transfer    cash <-> bank                      to bank: DR Bank / CR Cash; to cash: the reverse
+const KINDS = [
+  { v: 'expense',    color: 'border-red-400 text-red-700',         active: 'bg-red-50 border-red-500' },
+  { v: 'income',     color: 'border-green-400 text-green-700',     active: 'bg-green-50 border-green-500' },
+  { v: 'investment', color: 'border-blue-400 text-blue-700',       active: 'bg-blue-50 border-blue-500' },
+  { v: 'hand-outs',  color: 'border-amber-400 text-amber-700',     active: 'bg-amber-50 border-amber-500' },
+  { v: 'transfer',   color: 'border-slate-400 text-slate-700',     active: 'bg-slate-100 border-slate-500' },
 ];
+const FLOW_KINDS = ['expense', 'income']; // the only kinds that can be "pay later"
 
 const PAY_METHODS = [
   { id: 'cash',   emoji: '💵' },
   { id: 'bank',   emoji: '🏦' },
   { id: 'cheque', emoji: '📋' },
   { id: 'wallet', emoji: '📱' },
-  { id: 'credit', emoji: '🧾' },
 ];
 
 // The backend's Prisma/Zod enums are SCREAMING_SNAKE_CASE (CASH, INCOME, HAND_OUTS…)
@@ -51,11 +60,20 @@ const PAY_METHODS = [
 const toApiEnum = (v) => (v || '').toUpperCase().replace(/-/g, '_');
 const fromApiEnum = (v) => (v || '').toLowerCase().replace(/_/g, '-');
 
-// Cheques and credit entries aren't settled yet when recorded — default them to
-// Pending so they don't move Cash/Bank balances until marked Completed later.
+// A cheque isn't settled yet when recorded — default it to Pending so it
+// doesn't move Cash/Bank until marked done (the cheque clears).
 function defaultStatusForMethod(payMethod) {
-  return (payMethod === 'cheque' || payMethod === 'credit') ? 'pending' : 'completed';
+  return payMethod === 'cheque' ? 'pending' : 'completed';
 }
+
+const EMPTY_TXN = () => ({
+  kind: 'expense', status: 'completed', amount: '', description: '',
+  account_name: '', // expense / income account (e.g. Shop Rent); blank = General Expenses / Other Income
+  party_name: '', // paid to / received from — just a name
+  transfer_to: 'bank', // transfer: where the money goes
+  bank_name: '', bank_account_number: '', cheque_number: '', cheque_date: '', cheque_issue_date: '',
+  date_ad: new Date().toISOString().split('T')[0], reference_number: '', cash_bank_note: '',
+});
 
 export default function Transactions() {
   const { t } = useTranslation();
@@ -72,7 +90,6 @@ export default function Transactions() {
   const [colFilters, setColFilters] = useState({ description: '', party_name: '', category: '', status: '' });
   const setCol = (key, val) => setColFilters(f => ({ ...f, [key]: val }));
   const [showNew, setShowNew] = useState(false);
-  const [showPartySuggestions, setShowPartySuggestions] = useState(false);
   const [payMethod, setPayMethod] = useState('cash');
   const [activeBankId, setActiveBankId] = useState(null);
   const [showAddBank, setShowAddBank] = useState(false);
@@ -85,12 +102,7 @@ export default function Transactions() {
   const [showPassword, setShowPassword] = useState(false);
   const [uploadingQr, setUploadingQr] = useState(false);
   const saveKey = useIdempotencyKey(); // one key per entry; reused if the save is retried
-  const [form, setForm] = useState({
-    account_type: 'purchase', category: 'expense', status: defaultStatusForMethod('cash'), amount: '', description: '',
-    bank_name: '', bank_account_number: '', cheque_number: '', cheque_date: '',
-    cheque_issue_date: '', party_name: '',
-    date_ad: new Date().toISOString().split('T')[0], reference_number: '', cash_bank_note: '',
-  });
+  const [form, setForm] = useState(EMPTY_TXN);
 
   useEffect(() => {
     if (companyId) loadData();
@@ -153,80 +165,59 @@ export default function Transactions() {
 
   async function selectPayMethod(id) {
     setPayMethod(id);
-    setForm(f => ({ ...f, status: defaultStatusForMethod(id) }));
+    setForm(f => ({ ...f, status: FLOW_KINDS.includes(f.kind) ? defaultStatusForMethod(id) : 'completed' }));
   }
 
-  function selectAccountType(v) {
-    const category = v === 'sales' ? 'income' : 'expense';
-    setForm(f => ({ ...f, account_type: v, category }));
+  function selectKind(kind) {
+    setForm(f => ({ ...f, kind, status: FLOW_KINDS.includes(kind) ? defaultStatusForMethod(payMethod) : 'completed', account_name: '' }));
   }
 
   async function createTransaction() {
     const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
     const bsDate = adToBs(new Date(entryDate));
     const amount = Number(form.amount || 0);
-
     const description = form.cash_bank_note ? `${form.description} — ${form.cash_bank_note}` : form.description;
+    const isFlow = FLOW_KINDS.includes(form.kind);
 
-    // Resolve the party's own Ledger account — auto-creating it if this is the
-    // first time this exact name is used — so purchases/sales always land
-    // somewhere findable instead of silently falling back to the hidden generic
-    // system bucket (Purchase Expenses / Sales Revenue).
-    let partyAccount = matchedLedgerAccount;
-    if (!partyAccount && form.party_name.trim()) {
-      const accountTypeMap = { purchase: 'LIABILITY', sales: 'INCOME', expense: 'EXPENSE' };
-      partyAccount = await api.LedgerAccount.create({
-        company_id: companyId,
-        account_name: form.party_name.trim(),
-        account_type: accountTypeMap[form.account_type] || 'EXPENSE',
-        opening_balance: 0,
-      });
-      setLedgerAccounts(accts => [...accts, partyAccount]);
+    // Expense / income: the account it is booked to (e.g. Shop Rent). An
+    // existing one of the right type is reused; a new name creates it. Blank =
+    // General Expenses / Other Income (decided by the server).
+    let debitAccountId;
+    let creditAccountId;
+    const accountName = form.account_name.trim();
+    if (isFlow && accountName) {
+      const wanted = form.kind === 'expense' ? 'EXPENSE' : 'INCOME';
+      let acct = ledgerAccounts.find(a => (a.account_name || '').toLowerCase() === accountName.toLowerCase()
+        && (a.account_type || '').toUpperCase() === wanted);
+      if (!acct) {
+        acct = await api.LedgerAccount.create({ company_id: companyId, account_name: accountName, account_type: wanted, opening_balance: 0 });
+        setLedgerAccounts(accts => [...accts, acct]);
+      }
+      if (form.kind === 'expense') debitAccountId = acct.id; else creditAccountId = acct.id;
     }
 
-    const partyType = (partyAccount?.account_type || partyAccount?.accountType || '').toUpperCase();
-    // An EXPENSE-type party account (Expenses Account tab = a cost category, e.g.
-    // "Electricity Bill") replaces the real debit leg — it's still one balanced
-    // GL account, just a more specific one than generic "Purchase Expenses".
-    // A LIABILITY (vendor) or INCOME (customer) account never replaces the real
-    // Cash/Bank/Payable/Receivable leg — by design those track total spend/income
-    // per party (regardless of payment method) via a separate memo entry instead
-    // (partyAccountId), which only actually posts once the transaction becomes
-    // COMPLETED — see backend TransactionServiceImpl / LedgerPostingService.postPartyMemoEntryTx.
-    const debitAccountId = partyType === 'EXPENSE' ? partyAccount.id : undefined;
-    const partyAccountId = (partyType === 'LIABILITY' || partyType === 'INCOME') ? partyAccount.id : undefined;
-
     const payload = {
-      ...form,
-      description,
-      type: toApiEnum(payMethod),
-      category: toApiEnum(form.category),
-      status: toApiEnum(form.status),
       company_id: companyId,
       date_ad: entryDate,
       date_bs: bsDate.formatted,
+      // A transfer says which way by where the money goes (Cash or Bank).
+      type: toApiEnum(form.kind === 'transfer' ? form.transfer_to : payMethod),
+      category: toApiEnum(form.kind),
+      // Owner money and transfers happen now; only expense / income can wait.
+      status: toApiEnum(isFlow ? form.status : 'completed'),
       amount,
+      description,
+      ...(form.party_name.trim() ? { party_name: form.party_name.trim() } : {}),
       reference: form.reference_number || undefined,
       debit_account_id: debitAccountId,
-      party_account_id: partyAccountId,
+      credit_account_id: creditAccountId,
     };
-    delete payload.cash_bank_note;
-    delete payload.reference_number;
 
     // Same key on a retry of this entry → the server returns the first one.
     await api.Transaction.create(payload, { idempotencyKey: saveKey.key });
     saveKey.renew();
 
-    setForm({
-      account_type: 'purchase',
-      category: 'expense',
-      status: defaultStatusForMethod('cash'),
-      amount: '',
-      description: '',
-      bank_name: '', bank_account_number: '', cheque_number: '', cheque_date: '',
-      cheque_issue_date: '', party_name: '',
-      date_ad: new Date().toISOString().split('T')[0], reference_number: '', cash_bank_note: '',
-    });
+    setForm(EMPTY_TXN());
     setPayMethod('cash');
     setShowNew(false);
     loadData();
@@ -263,8 +254,15 @@ export default function Transactions() {
   // Only Completed transactions have actually moved real cash — a Pending cash
   // transaction now posts to Accounts Receivable/Payable instead (see backend),
   // so it must not count here or this number won't match the real Ledger.
-  const cashBalance = transactions.filter(t => t.type === 'cash' && t.status === 'completed')
-    .reduce((sum, t) => sum + (t.category === 'income' ? (t.amount || 0) : -(t.amount || 0)), 0);
+  // Cash moved by completed entries: money in (income, owner's money, a
+  // transfer to cash) adds; money out (expense, drawings, a deposit to the bank) subtracts.
+  const cashDelta = (t) => {
+    const a = t.amount || 0;
+    if (t.category === 'transfer') return t.type === 'cash' ? a : t.type === 'bank' ? -a : 0;
+    if (t.type !== 'cash') return 0;
+    return ['income', 'investment'].includes(t.category) ? a : -a;
+  };
+  const cashBalance = transactions.filter(t => t.status === 'completed').reduce((sum, t) => sum + cashDelta(t), 0);
   const bankTotal = bankAccounts.reduce((sum, b) => sum + (b.current_balance || 0), 0);
 
   const typeIcons = { cash: Banknote, bank: CreditCard, wallet: QrCode, cheque: FileCheck, credit: Receipt };
@@ -286,78 +284,49 @@ export default function Transactions() {
     wallet: t('transactions.payMethodWallet', { defaultValue: 'Wallet (eSewa / Khalti)' }),
     credit: t('transactions.payMethodCredit', { defaultValue: 'Credit' }),
   };
-  const accountTypeChipLabels = {
-    purchase: t('transactions.purchaseAccount', { defaultValue: 'Purchase Account' }),
-    sales: t('transactions.salesAccount', { defaultValue: 'Sales Account' }),
-    expense: t('transactions.expensesAccount', { defaultValue: 'Expenses Account' }),
-  };
   const categoryLabels = {
-    income: t('transactions.categoryIncome', { defaultValue: 'Income' }),
-    expense: t('transactions.categoryExpense', { defaultValue: 'Expense' }),
+    expense: t('transactions.kindExpense', { defaultValue: 'Expense' }),
+    income: t('transactions.kindIncome', { defaultValue: 'Other income' }),
+    investment: t('transactions.kindInvestment', { defaultValue: 'Owner adds money' }),
+    'hand-outs': t('transactions.kindHandOuts', { defaultValue: 'Owner takes money' }),
+    transfer: t('transactions.kindTransfer', { defaultValue: 'Cash ↔ Bank' }),
   };
   const bankAccountTypeLabels = {
     current: t('transactions.bankTypeCurrent', { defaultValue: 'Current' }),
     savings: t('transactions.bankTypeSavings', { defaultValue: 'Savings' }),
     fixed: t('transactions.bankTypeFixed', { defaultValue: 'Fixed' }),
   };
-  const ledgerAccountTypeLabels = {
-    ASSET: t('transactions.acctTypeAsset', { defaultValue: 'Asset' }),
-    LIABILITY: t('transactions.acctTypeLiability', { defaultValue: 'Liability' }),
-    INCOME: categoryLabels.income,
-    EXPENSE: categoryLabels.expense,
-    EQUITY: t('transactions.acctTypeEquity', { defaultValue: 'Equity' }),
-  };
+  // Same words as bills: Paid / Pay later / Cancelled.
   const statusLabels = {
-    completed: t('transactions.statusCompleted', { defaultValue: 'Completed' }),
-    pending: t('transactions.statusPending', { defaultValue: 'Pending' }),
+    completed: t('transactions.statusPaid', { defaultValue: 'Paid' }),
+    pending: t('transactions.statusPayLater', { defaultValue: 'Pay later' }),
     cancelled: t('transactions.statusCancelled', { defaultValue: 'Cancelled' }),
   };
 
-  // The Ledger Account field now filters by the selected account type (purchase/sales/expense).
-  // The payment method still resolves the counterparty side automatically.
-  const matchedLedgerAccount = form.party_name.trim()
-    ? ledgerAccounts.find(a => (a.account_name || a.accountName || '').toLowerCase() === form.party_name.trim().toLowerCase())
-    : null;
+  // Expense / income accounts to pick from (never the purchase / sales accounts —
+  // those are filled by bills).
+  const accountChoices = ledgerAccounts.filter((a) => {
+    const type = (a.account_type || '').toUpperCase();
+    const name = a.account_name || '';
+    return form.kind === 'expense' ? type === 'EXPENSE' && name !== 'Purchase Expenses'
+      : form.kind === 'income' ? type === 'INCOME' && name !== 'Sales Revenue' : false;
+  });
 
-  // Suggestions for the Party Name autocomplete — accounts whose name starts
-  // with what's typed so far, so "ABC" surfaces an existing "ABC Stationary"
-  // instead of silently creating a duplicate "ABC" account on save.
-  const partyNameQuery = form.party_name.trim().toLowerCase();
-  const partySuggestions = partyNameQuery && !matchedLedgerAccount
-    ? ledgerAccounts
-        .filter(a => (a.account_name || a.accountName || '').toLowerCase().startsWith(partyNameQuery))
-        .slice(0, 6)
-    : [];
-
-  const salesRevenueLabel = t('transactions.salesRevenueLabel', { defaultValue: 'Sales Revenue' });
-  const accountsPayableLabel = t('transactions.accountsPayableLabel', { defaultValue: 'Accounts Payable' });
-  const cashBankAccountLabel = t('transactions.cashBankAccountLabel', { defaultValue: 'Cash/Bank Account' });
-  const purchaseExpensesLabel = t('transactions.purchaseExpensesLabel', { defaultValue: 'Purchase Expenses' });
-
-  const counterLabel = payMethod === 'credit'
-    ? (form.account_type === 'sales' ? salesRevenueLabel : accountsPayableLabel)
-    : cashBankAccountLabel;
-
-  // Mirrors createTransaction()'s real posting logic, for the on-screen preview.
-  const partyLabel = form.party_name.trim() || null;
-  let debitCreditSummary;
-  let partyTrackingNote = null;
-  if (form.account_type === 'expense') {
-    const debitSide = partyLabel || purchaseExpensesLabel;
-    debitCreditSummary = payMethod === 'credit'
-      ? t('transactions.summaryDebitPayable', { debitSide, defaultValue: `${debitSide} is debited, Accounts Payable is credited.` })
-      : t('transactions.summaryDebitCashBank', { debitSide, defaultValue: `${debitSide} is debited, Cash/Bank Account is credited.` });
-  } else if (form.account_type === 'sales') {
-    debitCreditSummary = payMethod === 'credit'
-      ? t('transactions.summaryReceivableSales', { defaultValue: 'Accounts Receivable is debited, Sales Revenue is credited.' })
-      : t('transactions.summaryCashBankSales', { defaultValue: 'Cash/Bank Account is debited, Sales Revenue is credited.' });
-    if (partyLabel) partyTrackingNote = t('transactions.partyTrackingSaleNote', { partyLabel, defaultValue: `"${partyLabel}" account will also track this sale once it's Completed, regardless of payment method.` });
-  } else {
-    debitCreditSummary = payMethod === 'credit'
-      ? t('transactions.summaryPurchasePayable', { defaultValue: 'Purchase Expenses is debited, Accounts Payable is credited.' })
-      : t('transactions.summaryPurchaseCashBank', { defaultValue: 'Purchase Expenses is debited, Cash/Bank Account is credited.' });
-    if (partyLabel) partyTrackingNote = t('transactions.partyTrackingPurchaseNote', { partyLabel, defaultValue: `"${partyLabel}" account will also track this purchase once it's Completed, regardless of payment method.` });
-  }
+  // On-screen Dr/Cr preview — the same rule the server posts with.
+  const moneyAccount = payMethod === 'wallet'
+    ? t('transactions.acctWallet', { defaultValue: 'Digital Wallet' })
+    : payMethod === 'cash' ? t('transactions.acctCash', { defaultValue: 'Cash in Hand' }) : t('transactions.acctBank', { defaultValue: 'Bank Account' });
+  const later = FLOW_KINDS.includes(form.kind) && form.status === 'pending';
+  const acctName = form.account_name.trim();
+  const preview = {
+    expense: [acctName || t('transactions.acctGeneralExpenses', { defaultValue: 'General Expenses' }), later ? t('transactions.acctPayable', { defaultValue: 'Accounts Payable' }) : moneyAccount],
+    income: [later ? t('transactions.acctReceivable', { defaultValue: 'Accounts Receivable' }) : moneyAccount, acctName || t('transactions.acctOtherIncome', { defaultValue: 'Other Income' })],
+    investment: [moneyAccount, t('transactions.acctCapital', { defaultValue: "Owner's Capital" })],
+    'hand-outs': [t('transactions.acctDrawings', { defaultValue: "Owner's Drawings" }), moneyAccount],
+    transfer: form.transfer_to === 'bank'
+      ? [t('transactions.acctBank', { defaultValue: 'Bank Account' }), t('transactions.acctCash', { defaultValue: 'Cash in Hand' })]
+      : [t('transactions.acctCash', { defaultValue: 'Cash in Hand' }), t('transactions.acctBank', { defaultValue: 'Bank Account' })],
+  }[form.kind];
 
   const columns = [
     { key: 'date_ad', label: t('transactions.colDate', { defaultValue: 'Date' }), render: (row) => (
@@ -377,19 +346,16 @@ export default function Transactions() {
     ) : <span className="text-muted-foreground text-xs">-</span> },
     // Same inflow/outflow rule the old single Amount column used (only 'expense' is an
     // outflow) — now split across two columns instead of a +/- prefix on one.
-    { key: 'debit', label: t('transactions.colDebit', { defaultValue: 'Debit' }), render: (row) => (
-      row.type === 'credit' ? (
-        <span className="text-muted-foreground text-xs">—</span>
-      ) : row.category === 'expense' ? (
+    // Money out (expense, drawings, old purchase-type entries) vs money in.
+    { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => (
+      ['expense', 'hand-outs'].includes(row.category) || (row.category === 'transfer' && row.type === 'bank') ? (
         <span className="font-semibold font-mono text-red-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
-    { key: 'credit', label: t('transactions.colCredit', { defaultValue: 'Credit' }), render: (row) => (
-      row.type === 'credit' ? (
+    { key: 'credit', label: t('transactions.colMoneyIn', { defaultValue: 'In' }), render: (row) => (
+      ['income', 'investment'].includes(row.category) || (row.category === 'transfer' && row.type === 'cash') ? (
         <span className="font-semibold font-mono text-green-600">NPR {(row.amount || 0).toLocaleString()}</span>
-      ) : row.category === 'expense' ? (
-        <span className="text-muted-foreground text-xs">—</span>
-      ) : <span className="font-semibold font-mono text-green-600">NPR {(row.amount || 0).toLocaleString()}</span>
+      ) : <span className="text-muted-foreground text-xs">—</span>
     )},
     { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => (
       <select
@@ -812,25 +778,24 @@ export default function Transactions() {
                 </div>
               </div>
 
-              {/* Ledger Account Type */}
+              {/* What is it? */}
               <div>
-                <Label className="text-xs font-medium">{t('transactions.ledgerAccountType', { defaultValue: 'Ledger Account Type' })}</Label>
+                <Label className="text-xs font-medium">{t('transactions.whatIsIt', { defaultValue: 'What is it?' })}</Label>
                 <div className="flex flex-wrap gap-1.5 mt-1">
-                  {ACCOUNT_TYPES.map(c => (
+                  {KINDS.map(c => (
                     <button
                       key={c.v}
                       type="button"
-                      onClick={() => selectAccountType(c.v)}
-                      className={`sel-chip text-xs px-3 py-1.5 rounded-md ${
-                        form.account_type === c.v
-                          ? c.active + ' border-2'
-                          : c.color + ' border opacity-70'
-                      }`}
+                      onClick={() => selectKind(c.v)}
+                      className={`sel-chip text-xs px-3 py-1.5 rounded-md ${form.kind === c.v ? c.active + ' border-2' : c.color + ' border opacity-70'}`}
                     >
-                      {accountTypeChipLabels[c.v]}
+                      {categoryLabels[c.v]}
                     </button>
                   ))}
                 </div>
+                <p className="mt-1.5 rounded-md bg-blue-50 px-2 py-1 text-[11px] text-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
+                  {t('transactions.billHint', { defaultValue: 'Buying or selling goods, or a bill with VAT / TDS? Use Purchase or Sales — they handle tax and stock. This is for money with no bill.' })}
+                </p>
               </div>
 
               {/* Description */}
@@ -840,119 +805,103 @@ export default function Transactions() {
                   <FileText className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
                   <Input
                     className="pl-8 h-9 text-sm"
-                    placeholder={t('transactions.descriptionPlaceholder', { defaultValue: 'What is this transaction for?' })}
+                    placeholder={t('transactions.descriptionPlaceholder', { defaultValue: 'What is this for?' })}
                     value={form.description}
                     onChange={e => setForm({ ...form, description: e.target.value })}
                   />
                 </div>
               </div>
 
-              {/* Party Name */}
-              <div className="relative">
-                <Label className="text-xs font-medium">
-                  {form.account_type === 'expense'
-                    ? t('transactions.expenseCategory', { defaultValue: 'Expense Name (what was it for?)' })
-                    : t('transactions.partyName', { defaultValue: 'Party Name' })}
-                </Label>
-                <div className="relative mt-1">
-                  <User className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+              {/* Expense / income account */}
+              {FLOW_KINDS.includes(form.kind) && (
+                <div>
+                  <Label className="text-xs font-medium">
+                    {form.kind === 'expense'
+                      ? t('transactions.expenseAccount', { defaultValue: 'Expense account (optional)' })
+                      : t('transactions.incomeAccount', { defaultValue: 'Income account (optional)' })}
+                  </Label>
                   <Input
-                    className="pl-8 h-9 text-sm"
-                    placeholder={form.account_type === 'expense'
-                      ? t('transactions.expenseCategoryPlaceholder', { defaultValue: 'e.g. Repairs & Maintenance, Electricity, Rent' })
-                      : t('transactions.partyNamePlaceholder', { defaultValue: 'Vendor, customer, or party (optional)' })}
-                    value={form.party_name}
-                    onChange={e => setForm({ ...form, party_name: e.target.value })}
-                    onFocus={() => setShowPartySuggestions(true)}
-                    onBlur={() => setTimeout(() => setShowPartySuggestions(false), 150)}
+                    className="h-9 text-sm mt-1"
+                    list="txn-accounts"
+                    value={form.account_name}
+                    onChange={e => setForm({ ...form, account_name: e.target.value })}
+                    placeholder={form.kind === 'expense'
+                      ? t('transactions.expenseAccountPlaceholder', { defaultValue: 'e.g. Shop Rent, Electricity, Fuel' })
+                      : t('transactions.incomeAccountPlaceholder', { defaultValue: 'e.g. Interest, Commission' })}
                   />
-                </div>
-                {form.account_type === 'expense' && (
+                  <datalist id="txn-accounts">
+                    {accountChoices.map(a => <option key={a.id} value={a.account_name} />)}
+                  </datalist>
                   <p className="text-[11px] text-muted-foreground mt-1">
-                    {t('transactions.expenseCategoryHint', { defaultValue: "Write the kind of expense, not the person's name — put who you paid in the Description." })}
+                    {form.kind === 'expense'
+                      ? t('transactions.expenseAccountHint', { defaultValue: 'Pick one, or type a new name to create it. Blank = General Expenses.' })
+                      : t('transactions.incomeAccountHint', { defaultValue: 'Pick one, or type a new name to create it. Blank = Other Income.' })}
                   </p>
-                )}
-                {showPartySuggestions && partySuggestions.length > 0 && (
-                  <div className="absolute z-10 mt-1 w-full rounded-md border border-input bg-background shadow-md max-h-48 overflow-y-auto">
-                    {partySuggestions.map(a => {
-                      const acctTypeRaw = (a.account_type || a.accountType || '').toUpperCase();
-                      return (
-                        <button
-                          type="button"
-                          key={a.id}
-                          className="w-full text-left px-3 py-1.5 text-sm hover:bg-muted flex items-center justify-between gap-2"
-                          onMouseDown={e => e.preventDefault()}
-                          onClick={() => {
-                            setForm(f => ({ ...f, party_name: a.account_name || a.accountName }));
-                            setShowPartySuggestions(false);
-                          }}
-                        >
-                          <span>{a.account_name || a.accountName}</span>
-                          <span className="text-xs text-muted-foreground shrink-0">{ledgerAccountTypeLabels[acctTypeRaw] || a.account_type || a.accountType}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              {/* Debit / Credit — every transaction posts a balanced double-entry pair.
-                  The "other side" (Cash/Bank/Wallet, or Sales Revenue/Purchase Expenses
-                  for Credit) is resolved automatically server-side from the Payment
-                  Method — see TransactionServiceImpl.resolveTransactionAccounts on the
-                  backend — so only the category/debt side needs picking here. */}
-              <div className="pt-1 border-t">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground pt-2 pb-1">{t('transactions.debitAndCredit', { defaultValue: 'Debit & Credit' })}</p>
-                <p className="text-xs text-muted-foreground mb-2">{debitCreditSummary}</p>
-                {partyTrackingNote && (
-                  <p className="text-xs text-muted-foreground mb-2">{partyTrackingNote}</p>
-                )}
-                {form.status === 'pending' && (
-                  <p className="text-xs text-amber-600 mb-2">
-                    {t('transactions.pendingNotePrefix', { defaultValue: 'Recorded as' })} <strong>{statusLabels.pending}</strong>{' — '}
-                    {form.category === 'income'
-                      ? t('transactions.pendingNoteIncome', { defaultValue: "Cash/Bank won't move yet. Instead this posts to Accounts Receivable as money expected, until it's marked Completed (e.g. the cheque clears or payment is received)." })
-                      : t('transactions.pendingNoteExpense', { defaultValue: "Cash/Bank won't move yet. The expense is recorded now under its name, and the amount is shown in Accounts Payable as money owed until it's marked Completed (e.g. the cheque clears or payment is made)." })}
-                  </p>
-                )}
-              </div>
-              <div className="rounded-xl border border-border bg-muted/50 p-3">
-                <div className="flex flex-col gap-2">
-                  <div>
-                    <p className="text-xs font-medium">{t('transactions.partyLedgerAccount', { defaultValue: 'Party Ledger Account' })}</p>
-                    {matchedLedgerAccount ? (
-                      <p className="text-xs text-muted-foreground mt-1">{t('transactions.matchedAccount', { name: matchedLedgerAccount.account_name, defaultValue: `Matched: ${matchedLedgerAccount.account_name}` })}</p>
-                    ) : partyLabel ? (
-                      <p className="text-xs text-muted-foreground mt-1">{t('transactions.willCreateNewAccount', { name: partyLabel, defaultValue: `Will create a new "${partyLabel}" account on save.` })}</p>
-                    ) : (
-                      <p className="text-xs text-muted-foreground mt-1">{t('transactions.noPartyNameYet', { defaultValue: 'No Party Name entered yet.' })}</p>
-                    )}
-                  </div>
-                  <div>
-                    <Label className="text-xs font-medium">{t('transactions.status', { defaultValue: 'Status' })}</Label>
-                    <select
-                      className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                      value={form.status}
-                      onChange={e => setForm(f => ({ ...f, status: e.target.value }))}
-                    >
-                      <option value="completed">{statusLabels.completed}</option>
-                      <option value="pending">{statusLabels.pending}</option>
-                      <option value="cancelled">{statusLabels.cancelled}</option>
-                    </select>
+              {/* Paid to / received from */}
+              {form.kind !== 'transfer' && (
+                <div>
+                  <Label className="text-xs font-medium">
+                    {['expense', 'hand-outs'].includes(form.kind)
+                      ? t('transactions.paidTo', { defaultValue: 'Paid to (optional)' })
+                      : t('transactions.receivedFrom', { defaultValue: 'Received from (optional)' })}
+                  </Label>
+                  <div className="relative mt-1">
+                    <User className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+                    <Input
+                      className="pl-8 h-9 text-sm"
+                      placeholder={t('transactions.partyNamePlaceholder', { defaultValue: 'Name of the person or business' })}
+                      value={form.party_name}
+                      onChange={e => setForm({ ...form, party_name: e.target.value })}
+                    />
                   </div>
                 </div>
-              </div>
+              )}
+
+              {/* Paid now / pay later — expense and income only */}
+              {FLOW_KINDS.includes(form.kind) && (
+                <div>
+                  <Label className="text-xs font-medium">{t('transactions.whenPaid', { defaultValue: 'Payment' })}</Label>
+                  <div className="mt-1 grid grid-cols-2 gap-2">
+                    {[['completed', form.kind === 'expense' ? t('transactions.paidNow', { defaultValue: 'Paid now' }) : t('transactions.receivedNow', { defaultValue: 'Received now' })],
+                      ['pending', form.kind === 'expense' ? t('transactions.payLater', { defaultValue: 'Pay later' }) : t('transactions.receiveLater', { defaultValue: 'Receive later' })]].map(([v, label]) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setForm(f => ({ ...f, status: v }))}
+                        className={`rounded-md border px-3 py-2 text-sm ${form.status === v ? 'border-primary bg-primary/10 ring-1 ring-primary' : 'hover:bg-muted'}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {form.status === 'pending' && (
+                    <p className="text-[11px] text-amber-700 mt-1">
+                      {form.kind === 'expense'
+                        ? t('transactions.payLaterHint', { defaultValue: 'Kept in Accounts Payable until you mark it Paid in the list.' })
+                        : t('transactions.receiveLaterHint', { defaultValue: 'Kept in Accounts Receivable until you mark it Paid in the list.' })}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Debit / Credit preview — the same rule the server posts with */}
+              {preview && (
+                <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
+                  <p className="font-semibold uppercase tracking-wide text-muted-foreground">{t('transactions.debitAndCredit', { defaultValue: 'Debit & Credit' })}</p>
+                  <p className="mt-1">Dr <strong>{preview[0]}</strong> · Cr <strong>{preview[1]}</strong></p>
+                </div>
+              )}
               <div>
                 <Label className="text-xs font-medium">{t('transactions.noteOptional', { defaultValue: 'Note (optional)' })}</Label>
                 <Input
                   className="h-9 text-sm mt-1"
-                  placeholder={payMethod === 'credit'
-                    ? t('transactions.notePlaceholderCredit', { defaultValue: 'e.g. terms / party detail' })
-                    : t('transactions.notePlaceholderCashBank', { defaultValue: 'e.g. which bank or cash drawer' })}
+                  placeholder={t('transactions.notePlaceholderCashBank', { defaultValue: 'e.g. which bank or cash drawer' })}
                   value={form.cash_bank_note}
                   onChange={e => setForm({ ...form, cash_bank_note: e.target.value })}
                 />
-                <p className="text-xs text-muted-foreground mt-1">{t('transactions.otherSideResolvedAuto', { counterLabel, defaultValue: `The other side of the entry (${counterLabel}) is resolved automatically — this is just appended to the description.` })}</p>
               </div>
 
               {/* Date */}
@@ -995,7 +944,21 @@ export default function Transactions() {
                 <CreditCard className="w-3.5 h-3.5" /> {t('transactions.paymentMethod', { defaultValue: 'Payment Method' })}
               </p>
 
-              {/* 2×2 Payment method tiles */}
+              {form.kind === 'transfer' ? (
+                <div className="space-y-2">
+                  <Label className="text-xs font-medium">{t('transactions.moneyGoesTo', { defaultValue: 'Money goes' })}</Label>
+                  {[['bank', t('transactions.cashToBank', { defaultValue: 'Cash → Bank (deposit)' })], ['cash', t('transactions.bankToCash', { defaultValue: 'Bank → Cash (withdraw)' })]].map(([v, label]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => setForm(f => ({ ...f, transfer_to: v }))}
+                      className={`w-full rounded-lg border px-3 py-3 text-left text-sm ${form.transfer_to === v ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted'}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
               <div className="grid grid-cols-2 gap-2 mt-1">
                 {PAY_METHODS.map(m => (
                   <button
@@ -1014,8 +977,10 @@ export default function Transactions() {
                 ))}
               </div>
 
+              )}
+
               {/* Conditional fields */}
-              {(payMethod === 'bank' || payMethod === 'wallet') && (
+              {form.kind !== 'transfer' && (payMethod === 'bank' || payMethod === 'wallet') && (
                 <div className="space-y-3 pt-1">
                   {bankAccounts.length > 0 && (
                     <div>
@@ -1057,7 +1022,7 @@ export default function Transactions() {
                 </div>
               )}
 
-              {payMethod === 'cheque' && (
+              {form.kind !== 'transfer' && payMethod === 'cheque' && (
                 <div className="space-y-3 pt-1">
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -1080,7 +1045,7 @@ export default function Transactions() {
                 </div>
               )}
 
-              {/* cash / credit: nothing extra */}
+              {/* cash: nothing extra */}
             </motion.div>
           </div>
 
@@ -1088,7 +1053,7 @@ export default function Transactions() {
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('transactions.cancel', { defaultValue: 'Cancel' })}</Button>
             <Button
               onClick={createTransaction}
-              disabled={!form.amount || !form.description || !form.party_name}
+              disabled={!form.amount || !form.description}
             >
               {t('transactions.save', { defaultValue: 'Save' })}
             </Button>
