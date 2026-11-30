@@ -1,5 +1,7 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { LedgerPostingService } from './ledger-posting.service';
+import { recordOpeningStockTx } from '../../../core/utils/stock-moves';
 
 export interface BulkResult {
   created: number;
@@ -29,7 +31,10 @@ const str = (v: any): string | undefined => {
 
 @Injectable()
 export class BulkImportService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ledgerPosting: LedgerPostingService,
+  ) {}
 
   async import(entity: string, companyId: string, rows: any[]): Promise<BulkResult> {
     if (!companyId) throw new BadRequestException('companyId is required');
@@ -263,7 +268,13 @@ export class BulkImportService {
       });
     });
 
-    const result = await this.prisma.inventoryItem.createMany({ data });
-    return { created: result.count, skipped };
+    // One by one so each item's opening stock gets its Log line and ledger entry.
+    await this.prisma.$transaction(async (tx) => {
+      for (const row of data) {
+        const item = await tx.inventoryItem.create({ data: row });
+        await recordOpeningStockTx(tx, this.ledgerPosting, item);
+      }
+    }, { timeout: 120000 });
+    return { created: data.length, skipped };
   }
 }

@@ -2,6 +2,8 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
+import { NotificationServiceImpl } from './notification.service.impl';
+import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { adToBs, billTds } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
@@ -60,6 +62,7 @@ export class PurchaseServiceImpl {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
+    private readonly notifications: NotificationServiceImpl,
   ) {}
 
   async findAll(companyId: string, filters?: { status?: string; vendorId?: string }) {
@@ -137,7 +140,8 @@ export class PurchaseServiceImpl {
 
     const orderNumber = await this.generateOrderNumber(companyId);
 
-    return this.prisma.$transaction(async (tx) => {
+    const moves: (StockMove | null)[] = [];
+    const saved = await this.prisma.$transaction(async (tx) => {
       const vendor = await resolveVendorTx(tx, companyId, {
         id: rest.vendorId, name: rest.vendorName, contact: rest.vendorContact, address: rest.vendorAddress, panVat: rest.vendorPanVat,
       });
@@ -184,16 +188,13 @@ export class PurchaseServiceImpl {
         include: { items: true },
       });
 
-      // Increase stock + update last purchase price
+      // Increase stock + update last purchase price (logged on the item).
       for (const item of computedItems) {
         if (item.inventoryItemId) {
-          await tx.inventoryItem.update({
-            where: { id: item.inventoryItemId },
-            data: {
-              quantity: { increment: item.quantity },
-              unitPurchasePrice: item.unitPrice,
-            },
-          });
+          moves.push(await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: item.quantity, label: item.description,
+            reason: `Purchase #${orderNumber} — ${vendor.name}`, date: dateAd, purchasePrice: item.unitPrice,
+          }));
         }
       }
 
@@ -219,6 +220,8 @@ export class PurchaseServiceImpl {
 
       return tx.purchaseOrder.findUniqueOrThrow({ where: { id: created.id }, include: { items: true, payments: true } });
     }, { timeout: 15000 });
+    await notifyLowStock(this.notifications, companyId, moves);
+    return saved;
   }
 
   async recordPayment(dto: RecordPaymentInput) {
@@ -329,19 +332,22 @@ export class PurchaseServiceImpl {
       throw new BadRequestException('Cannot delete an order that has payments recorded');
     }
 
-    // Reverse stock, take its ledger entries back out, and soft-delete
+    // Reverse stock, take its ledger entries back out, and soft-delete.
+    // Stock already sold can't be taken back out: the delete is refused.
+    const moves: (StockMove | null)[] = [];
     await this.prisma.$transaction(async (tx) => {
       await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PURCHASE_ORDER', id);
       for (const item of order.items) {
         if (item.inventoryItemId) {
-          await tx.inventoryItem.update({
-            where: { id: item.inventoryItemId },
-            data: { quantity: { decrement: Number(item.quantity) } },
-          });
+          moves.push(await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: -Number(item.quantity), label: item.description,
+            reason: `Purchase #${order.orderNumber} deleted`,
+          }));
         }
       }
       await tx.purchaseOrder.update({ where: { id }, data: { deletedAt: new Date() } });
     });
+    await notifyLowStock(this.notifications, companyId, moves);
   }
 
   private async generateOrderNumber(companyId: string): Promise<string> {
@@ -368,10 +374,12 @@ export class PurchaseServiceImpl {
       });
     }, { isolationLevel: 'Serializable' });
 
-    const abbr = (updated.abbreviation ?? 'PO').toUpperCase();
+    // JBL/PO/2083-84/0001, or PO/2083-84/0001 when the company has no
+    // abbreviation (it used to come out as PO/PO/…).
+    const abbr = updated.abbreviation?.trim().toUpperCase();
     const seq = String(updated.purchaseSequence).padStart(4, '0');
 
-    return `${abbr}/PO/${currentFiscalYear}/${seq}`;
+    return `${abbr ? `${abbr}/` : ''}PO/${currentFiscalYear}/${seq}`;
   }
 
   private computeItems(items: OrderItem[]) {

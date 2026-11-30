@@ -31,6 +31,8 @@ const SYSTEM_ACCOUNTS = {
   BANK_GUARANTEE_LIABILITY: 'Bank Guarantee — Contingent Liability',
   FEE_RECEIVABLE: 'Fee Receivable',
   OPENING_BALANCE_EQUITY: 'Opening Balance Equity',
+  // Goods already on the shelf when an item is added (qty × purchase price).
+  OPENING_STOCK: 'Opening Stock',
 };
 
 @Injectable()
@@ -921,6 +923,25 @@ export class LedgerPostingService {
       const delta = acc ? this.ledgerDelta(acc.accountType, Number(s.debit), Number(s.credit)) : 0;
       await tx.ledgerAccount.update({ where: { id: s.accountId }, data: { currentBalance: { decrement: delta } } });
     }
+  }
+
+  // ─── Opening stock ────────────────────────────────────────────────────────────
+  // Stock typed in when an item is first added (it was bought before the books
+  // started): DR Opening Stock / CR Opening Balance Equity, at qty × purchase
+  // price. Stock bought later comes in through a Purchase bill instead.
+  // Re-posting replaces the old entry; 0 just removes it.
+  async postOpeningStockTx(tx: Tx, companyId: string, p: { itemId: string; itemName: string; amount: number; date: Date }) {
+    await this.reverseEntriesTx(tx, companyId, 'OPENING_STOCK', p.itemId);
+    const amount = Math.round(Number(p.amount) * 100) / 100;
+    if (!(amount > 0)) return;
+    await this.postLines(tx, companyId, {
+      date: p.date, description: `Opening stock — ${p.itemName}`,
+      referenceType: 'OPENING_STOCK', referenceId: p.itemId,
+      lines: [
+        { account: SYSTEM_ACCOUNTS.OPENING_STOCK, type: 'ASSET', debit: amount },
+        { account: SYSTEM_ACCOUNTS.OPENING_BALANCE_EQUITY, type: 'EQUITY', credit: amount },
+      ],
+    });
   }
 
   // ─── Vendor / Client Opening Balance ─────────────────────────────────────────

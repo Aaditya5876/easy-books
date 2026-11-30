@@ -761,13 +761,13 @@ export default function Inventory() {
                       'bg-blue-100 text-blue-700'
                     }`}>
                       {entry.adjustmentType === 'ADDITION' ? '+' : entry.adjustmentType === 'SUBTRACTION' ? '−' : '⟳'}
-                      {entry.quantity}
+                      {Math.abs(Number(entry.quantityChange ?? 0))}
                     </span>
                     <div className="flex-1 min-w-0">
-                      <p className="text-xs text-muted-foreground truncate">{entry.reason}</p>
+                      <p className="text-xs font-medium text-foreground break-words">{entry.reason}</p>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        {t('inventory.beforeAfter', { before: entry.quantityBefore, after: entry.quantityAfter, defaultValue: 'Before: {{before}} → After: {{after}}' })}
-                        {entry.createdAt && ` · ${new Date(entry.createdAt).toLocaleDateString()}`}
+                        {t('inventory.beforeAfter', { before: Number(entry.quantityBefore), after: Number(entry.quantityAfter), defaultValue: 'Before: {{before}} → After: {{after}}' })}
+                        {entry.createdAt && ` · ${new Date(entry.createdAt).toLocaleDateString('en-CA')}`}
                       </p>
                     </div>
                   </div>
@@ -948,6 +948,9 @@ export default function Inventory() {
                       placeholder="0"
                     />
                   </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {t('inventory.openingStockHint', { defaultValue: 'Only stock already on the shelf. It goes into the books as Opening Stock (qty × purchase price). New stock: add it with a Purchase bill.' })}
+                  </p>
                 </div>
 
                 {/* Unit */}

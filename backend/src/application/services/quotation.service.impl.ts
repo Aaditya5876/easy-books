@@ -4,6 +4,8 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { resolveClientTx } from '../../../core/utils/bill-party';
 import { LedgerPostingService } from './ledger-posting.service';
+import { NotificationServiceImpl } from './notification.service.impl';
+import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds } from '@easy-books/shared';
 import { parseDueDate } from '../../../core/utils/bill-details';
 import { parseTdsRate } from '../../../core/utils/tax-input';
@@ -15,6 +17,7 @@ export class QuotationServiceImpl {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
+    private readonly notifications: NotificationServiceImpl,
   ) {}
 
   async findAll(companyId: string) {
@@ -187,6 +190,7 @@ export class QuotationServiceImpl {
     const dateAd = new Date();
     const dateBs = adToBs(dateAd);
 
+    const moves: (StockMove | null)[] = [];
     const salesOrder = await this.prisma.$transaction(async (tx) => {
       // The sale is udharo (nothing paid yet), so the client must be a tracked
       // record: the quotation's client if it still exists, else the typed name
@@ -239,14 +243,13 @@ export class QuotationServiceImpl {
       });
       if (claimed.count === 0) throw new BadRequestException('Quotation already converted');
 
-      // Deduct stock (never below zero).
+      // Deduct stock (never below zero), logged on each item.
       for (const item of computedItems) {
         if (item.inventoryItemId) {
-          const taken = await tx.inventoryItem.updateMany({
-            where: { id: item.inventoryItemId, companyId, quantity: { gte: item.quantity } },
-            data: { quantity: { decrement: item.quantity } },
-          });
-          if (taken.count === 0) throw new BadRequestException(`Not enough stock for "${item.description}"`);
+          moves.push(await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: -item.quantity, label: item.description,
+            reason: `Sale #${invoiceNumber} — ${client.name} (from Quotation #${quotation.quotationNumber})`, date: dateAd,
+          }));
         }
       }
 
@@ -255,6 +258,7 @@ export class QuotationServiceImpl {
       return order;
     });
 
+    await notifyLowStock(this.notifications, companyId, moves);
     return salesOrder;
   }
 

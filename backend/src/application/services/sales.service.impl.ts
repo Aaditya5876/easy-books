@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
+import { NotificationServiceImpl } from './notification.service.impl';
+import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { adToBs, billTds } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
@@ -57,6 +59,7 @@ export class SalesServiceImpl {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
+    private readonly notifications: NotificationServiceImpl,
   ) {}
 
   async findAll(companyId: string, filters?: { status?: string; clientId?: string }) {
@@ -114,6 +117,7 @@ export class SalesServiceImpl {
     const invoiceNumber = await this.generateInvoiceNumber(companyId);
 
     // ── Create order + items in one transaction ────────────────────────────────
+    const moves: (StockMove | null)[] = [];
     const order = await this.prisma.$transaction(async (tx) => {
       // Anyone who still owes us must be a tracked client; a fully paid
       // walk-in sale doesn't create one.
@@ -165,11 +169,10 @@ export class SalesServiceImpl {
       // pass the earlier check and drive stock negative.
       for (const item of computedItems) {
         if (item.inventoryItemId) {
-          const taken = await tx.inventoryItem.updateMany({
-            where: { id: item.inventoryItemId, companyId, quantity: { gte: item.quantity } },
-            data: { quantity: { decrement: item.quantity } },
-          });
-          if (taken.count === 0) throw new BadRequestException(`Not enough stock for "${item.description}"`);
+          moves.push(await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: -item.quantity, label: item.description,
+            reason: `Sale #${invoiceNumber} — ${client.name}`, date: dateAd,
+          }));
         }
       }
 
@@ -198,6 +201,7 @@ export class SalesServiceImpl {
       return tx.salesOrder.findUniqueOrThrow({ where: { id: created.id }, include: { items: true, payments: true } });
     }, { timeout: 15000 });
 
+    await notifyLowStock(this.notifications, companyId, moves);
     return order;
   }
 
@@ -327,9 +331,9 @@ export class SalesServiceImpl {
       await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'SALES_ORDER', id);
       for (const item of order.items) {
         if (item.inventoryItemId) {
-          await tx.inventoryItem.update({
-            where: { id: item.inventoryItemId },
-            data: { quantity: { increment: Number(item.quantity) } },
+          await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: Number(item.quantity), label: item.description,
+            reason: `Sale #${order.invoiceNumber} deleted — stock put back`,
           });
         }
       }

@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { CreateInventoryItemDTO, UpdateInventoryItemDTO, adToBs, checkCustomFields, ItemFieldDef } from '@easy-books/shared';
 import { NotificationServiceImpl } from './notification.service.impl';
+import { LedgerPostingService } from './ledger-posting.service';
+import { recordOpeningStockTx } from '../../../core/utils/stock-moves';
 
 type Tx = Prisma.TransactionClient;
 
@@ -18,6 +20,7 @@ export class InventoryServiceImpl {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationServiceImpl,
+    private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
   private async maybeNotifyLowStock(
@@ -72,9 +75,15 @@ export class InventoryServiceImpl {
     return data;
   }
 
+  // The quantity typed when adding an item is stock already on the shelf: it
+  // goes into the books as Opening Stock (qty × purchase price) and the Log.
   async create(dto: CreateInventoryItemDTO) {
     const data = await this.prepare(dto.companyId, dto, true);
-    return this.prisma.inventoryItem.create({ data: data as any });
+    return this.prisma.$transaction(async (tx) => {
+      const item = await tx.inventoryItem.create({ data: data as any });
+      await recordOpeningStockTx(tx, this.ledgerPosting, item);
+      return item;
+    });
   }
 
   async update(id: string, companyId: string, dto: UpdateInventoryItemDTO) {
@@ -91,7 +100,11 @@ export class InventoryServiceImpl {
   async remove(id: string, companyId: string) {
     const item = await this.prisma.inventoryItem.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!item) throw new NotFoundException('Inventory item not found');
-    return this.prisma.inventoryItem.update({ where: { id }, data: { deletedAt: new Date() } });
+    // Deleting an item added by mistake also takes its opening stock back out of the books.
+    return this.prisma.$transaction(async (tx) => {
+      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'OPENING_STOCK', id);
+      return tx.inventoryItem.update({ where: { id }, data: { deletedAt: new Date() } });
+    });
   }
 
   async adjust(id: string, companyId: string, dto: AdjustInventoryInput) {
