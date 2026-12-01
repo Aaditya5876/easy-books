@@ -37,6 +37,7 @@ const SYSTEM_ACCOUNTS = {
   BG_CLAIMS_INCOME: 'Guarantee Claims Received',
   FEE_RECEIVABLE: 'Fee Receivable',
   OPENING_BALANCE_EQUITY: 'Opening Balance Equity',
+  FIXED_ASSETS: 'Fixed Assets',
   // Goods already on the shelf when an item is added (qty × purchase price).
   OPENING_STOCK: 'Opening Stock',
 };
@@ -159,8 +160,11 @@ export class LedgerPostingService {
     // Net taxable base = subtotal − discounts + labor charges
     const netTaxable = Number(order.subtotal) - Number(order.discountTotal) + Number(order.laborCharges);
 
+    // A fixed asset bill: the cost is an asset (spread later by depreciation), not an expense.
     const [purchaseAccount, apAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.PURCHASE_EXPENSE, 'EXPENSE', tx),
+      order.isFixedAsset
+        ? this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.FIXED_ASSETS, 'ASSET', tx)
+        : this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.PURCHASE_EXPENSE, 'EXPENSE', tx),
       this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, 'LIABILITY', tx),
     ]);
 
@@ -171,7 +175,7 @@ export class LedgerPostingService {
         accountId: purchaseAccount.id,
         dateAd: date,
         dateBs,
-        description: `Purchase #${order.orderNumber} — ${order.vendorName}`,
+        description: order.isFixedAsset ? `Fixed asset — Purchase #${order.orderNumber} — ${order.vendorName}` : `Purchase #${order.orderNumber} — ${order.vendorName}`,
         debit: netTaxable,
         credit: 0,
         balance: Number(purchaseAccount.currentBalance) + netTaxable,
@@ -332,7 +336,7 @@ export class LedgerPostingService {
   // Posts balanced lines (debits = credits, checked) in one go; zero lines are
   // skipped. Accounts are system accounts, created on first use. Lines on the
   // same account are applied in order, so each entry's running balance is right.
-  private async postLines(
+  async postLines(
     tx: Tx | undefined,
     companyId: string,
     entry: {

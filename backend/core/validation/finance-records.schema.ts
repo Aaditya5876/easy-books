@@ -67,15 +67,42 @@ export const CreateChequeSchema = z.object({
   notes: optionalText(),
 });
 
+// A fixed asset is bought through a purchase bill: who sold it, VAT, and how
+// it was paid (udharo / paid now — the same `payment` as a Purchase bill).
 export const CreateFixedAssetSchema = z.object({
-  companyId: z.string().uuid(),
+  companyId: z.string().uuid().optional(),
   assetName: text(),
   assetCode: optionalText(40),
   category: optionalText(80),
   purchaseDateAd: date,
-  cost: money,
-  usefulLifeYears: z.coerce.number().int().positive(),
+  cost: money, // before VAT
+  isVat: z.boolean().optional(),
+  usefulLifeYears: z.coerce.number().int().positive().max(100),
   salvageValue: z.coerce.number().finite().min(0).optional(),
+  vendorName: text(),
+  vendorId: z.string().uuid().optional().nullable(),
+  vendorBillNumber: optionalText(60),
+  payment: z.unknown().optional(),
+  // Older screens: CASH / BANK = paid now, CREDIT = udharo.
   paymentMethod: z.enum(['CASH', 'BANK', 'CREDIT']).optional(),
   notes: optionalText(),
-}).refine((d) => (d.salvageValue ?? 0) <= d.cost, { message: "can't be more than the cost", path: ['salvageValue'] });
+}).refine((d) => (d.salvageValue ?? 0) < d.cost, { message: 'must be less than the cost', path: ['salvageValue'] });
+
+export const UpdateFixedAssetSchema = z.object({
+  assetName: text().optional(),
+  assetCode: optionalText(40),
+  category: optionalText(80),
+  notes: optionalText(),
+  usefulLifeYears: z.coerce.number().int().positive().max(100).optional(),
+  salvageValue: z.coerce.number().finite().min(0).optional(),
+}); // anything else (cost, date, company…) is dropped
+
+export const RunDepreciationSchema = z.object({ asOfDateAd: date });
+
+export const DisposeFixedAssetSchema = z.object({
+  disposalDateAd: date,
+  disposalAmount: z.coerce.number().finite().min(0), // 0 = scrapped / written off
+  isVat: z.boolean().optional(), // sold with VAT (13% on top)
+  paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'QR', 'BANK']).optional(),
+  bankAccountId: z.string().uuid().optional().nullable(),
+});

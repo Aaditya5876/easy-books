@@ -102,6 +102,7 @@ export class BillReturnService {
       if (!found) throw new NotFoundException(kind === 'CREDIT' ? 'Sales bill not found' : 'Purchase bill not found');
       const order = await (tx[c.order] as any).update({ where: { id: found.id }, data: { updatedAt: new Date() }, include: { items: true } }) as Order & Record<string, any>;
       if (order.status === 'CANCELLED') throw new BadRequestException('This bill is cancelled');
+      if (order.isFixedAsset) throw new BadRequestException('This bill is for a fixed asset — sell or scrap it from Fixed Assets (Dispose)');
 
       // ── What is returned, before VAT ──
       let lines: ReturnLineSaved[] = [];

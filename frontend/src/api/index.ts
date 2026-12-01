@@ -228,6 +228,21 @@ export const memoApi = {
 };
 
 // Bank Accounts
+// Fixed assets: bought through a purchase bill, depreciated by "Run depreciation", sold / scrapped by Dispose.
+export const fixedAssetApi = {
+  list: () => apiClient.get('/api/v1/fixed-assets', { params: { companyId: companyId() } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/fixed-assets', data, { ...config, params: { companyId: companyId() } }),
+  update: (id: string, data: object) => apiClient.patch(`/api/v1/fixed-assets/${id}`, data, { params: { companyId: companyId() } }),
+  remove: (id: string) => apiClient.delete(`/api/v1/fixed-assets/${id}`, { params: { companyId: companyId() } }),
+  previewDepreciation: (asOfDateAd: string) =>
+    apiClient.get('/api/v1/fixed-assets/depreciation/preview', { params: { companyId: companyId(), asOfDateAd } }),
+  runDepreciation: (asOfDateAd: string) =>
+    apiClient.post('/api/v1/fixed-assets/run-depreciation', { asOfDateAd }, { params: { companyId: companyId() } }),
+  runs: () => apiClient.get('/api/v1/fixed-assets/depreciation/runs', { params: { companyId: companyId() } }),
+  undoLastRun: () => apiClient.post('/api/v1/fixed-assets/depreciation/undo-last', {}, { params: { companyId: companyId() } }),
+  dispose: (id: string, data: object) => apiClient.post(`/api/v1/fixed-assets/${id}/dispose`, data, { params: { companyId: companyId() } }),
+};
+
 // Bank guarantees given (our bank, margin + commission) and received (a vendor's bank).
 export const bankGuaranteeApi = {
   list: (params: { direction?: string; status?: string } = {}) =>

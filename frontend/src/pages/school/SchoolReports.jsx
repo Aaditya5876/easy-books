@@ -10,6 +10,12 @@ import { ledgerApi, schoolAnalyticsApi, transactionApi, schoolDashboardApi, repo
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { getCurrentFiscalYear, formatBsYearMonth } from '@/lib/nepaliDate';
 import { useRole } from '@/lib/useRole';
+
+// Earlier years are not stored yet: the previous-year column used to show
+// made-up numbers (this year × 0.9 …); it now says so instead.
+const NO_PREVIOUS = '—';
+// The Fixed Assets page's own ledger accounts.
+const FIXED_ASSET_ACCOUNTS = ['Fixed Assets', 'Accumulated Depreciation'];
 import { BarChart2, CalendarCheck2, DollarSign, Trophy, Boxes, Phone, ShieldCheck, Printer } from 'lucide-react';
 
 const fmtRs = (n) => `Rs. ${Number(n ?? 0).toLocaleString('en-NP')}`;
@@ -600,7 +606,7 @@ function AuditTab({ auditStartDate, auditEndDate }) {
     queryFn: () => ledgerApi.entries.list().then(r => r.data ?? []),
     enabled: !!companyId,
   });
-  // Unlike the rest of this tab (fabricated previous-year comparisons, name-regex
+  // Unlike the rest of this tab (name-regex
   // account classification), Trial Balance is real: computed server-side directly
   // from LedgerEntry rows (see ReportsService.getTrialBalance), excluding only
   // single-sided vendor/customer memo entries — so it always actually balances.
@@ -626,10 +632,16 @@ function AuditTab({ auditStartDate, auditEndDate }) {
     const cashInHand = sumBy(systemAccounts, a => /cash/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
     const cashAtBank = sumBy(systemAccounts, a => /bank/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
     const fixedDeposits = sumBy(systemAccounts, a => /fixed deposit|fd|deposit/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const currentAssets = cashInHand + cashAtBank + fixedDeposits + sumBy(systemAccounts, a => /receivable|advance|asset|deposit/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
+    const currentAssets = cashInHand + cashAtBank + fixedDeposits + sumBy(systemAccounts, a => /receivable|advance|asset|deposit/i.test(a.account_name || '') && !FIXED_ASSET_ACCOUNTS.includes(a.account_name) ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
     const currentLiabilities = sumBy(systemAccounts, a => /payable|creditor|tax|tds|pf|loan|liability/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
     const netCurrentAssets = currentAssets - currentLiabilities;
-    const fixedAssets = sumBy(systemAccounts, a => /building|furniture|equipment|book|bus|vehicle|sports|solar|hostel|kitchen|asset/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
+    // Fixed assets from the Fixed Assets page's own accounts (cost less depreciation), not guessed from names.
+    const accountBalance = (name) => sumBy(systemAccounts, a => a.account_name === name ? (a.current_balance ?? 0) : 0);
+    const fixedAssetsGross = accountBalance('Fixed Assets');
+    const depreciationToDate = -accountBalance('Accumulated Depreciation');
+    const fixedAssets = fixedAssetsGross - depreciationToDate;
+    const depreciationBooked = accountBalance('Depreciation Expense');
+    const disposalGainLoss = accountBalance('Gain/Loss on Disposal of Assets');
     const ownerCapital = sumBy(systemAccounts, a => /capital|owner|equity|reserve/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
     const borrowedFunds = sumBy(systemAccounts, a => /loan|borrow|overdraft|director/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
     const totalSources = ownerCapital + borrowedFunds;
@@ -650,6 +662,10 @@ function AuditTab({ auditStartDate, auditEndDate }) {
       fixedDeposits,
       totalCash: cashInHand + cashAtBank + fixedDeposits,
       fixedAssets,
+      fixedAssetsGross,
+      depreciationToDate,
+      depreciationBooked,
+      disposalGainLoss,
       currentAssets,
       currentLiabilities,
       netCurrentAssets,
@@ -665,100 +681,100 @@ function AuditTab({ auditStartDate, auditEndDate }) {
       title: 'Profit & Loss Account',
       description: 'Live revenue, expenditure and net profit totals from transactions.',
       rows: [
-        { label: 'Total Revenue', previousValue: fmtRs(Math.max(0, liveSummary.revenue * 0.88)), currentValue: fmtRs(liveSummary.revenue) },
-        { label: 'Total Expenditure', previousValue: fmtRs(Math.max(0, liveSummary.expense * 0.9)), currentValue: fmtRs(liveSummary.expense) },
-        { label: 'Net Profit Before Tax', previousValue: fmtRs(Math.max(0, liveSummary.netBeforeTax * 0.85)), currentValue: fmtRs(liveSummary.netBeforeTax) },
-        { label: 'Net Profit After Tax', previousValue: fmtRs(Math.max(0, liveSummary.netAfterTax * 0.83)), currentValue: fmtRs(liveSummary.netAfterTax) },
+        { label: 'Total Revenue', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.revenue) },
+        { label: 'Total Expenditure', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.expense) },
+        { label: 'Net Profit Before Tax', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netBeforeTax) },
+        { label: 'Net Profit After Tax', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netAfterTax) },
       ],
     },
     {
       title: 'Balance Sheet',
       description: 'Live fund sources and application values from ledger balances.',
       rows: [
-        { label: 'Total Sources of Fund', previousValue: fmtRs(Math.max(0, liveSummary.totalSources * 0.9)), currentValue: fmtRs(liveSummary.totalSources) },
-        { label: 'Net Fixed Assets', previousValue: fmtRs(Math.max(0, liveSummary.fixedAssets * 0.92)), currentValue: fmtRs(liveSummary.fixedAssets) },
-        { label: 'Net Current Assets', previousValue: fmtRs(Math.max(0, liveSummary.netCurrentAssets * 0.88)), currentValue: fmtRs(liveSummary.netCurrentAssets) },
-        { label: 'Total Application of Fund', previousValue: fmtRs(Math.max(0, liveSummary.totalApplication * 0.9)), currentValue: fmtRs(liveSummary.totalApplication) },
+        { label: 'Total Sources of Fund', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources) },
+        { label: 'Net Fixed Assets', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedAssets) },
+        { label: 'Net Current Assets', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netCurrentAssets) },
+        { label: 'Total Application of Fund', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalApplication) },
       ],
     },
     {
       title: 'Cash Flow Statement',
       description: 'Live cash movement information from transactions and ledger balances.',
       rows: [
-        { label: 'Net Cash from Operating Activities', previousValue: fmtRs(Math.max(0, liveSummary.netBeforeTax * 0.8)), currentValue: fmtRs(liveSummary.netBeforeTax) },
-        { label: 'Net Cash from Investing Activities', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Net Cash from Financing Activities', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Closing Cash Balance', previousValue: fmtRs(Math.max(0, liveSummary.totalCash * 0.86)), currentValue: fmtRs(liveSummary.totalCash) },
+        { label: 'Net Cash from Operating Activities', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netBeforeTax) },
+        { label: 'Net Cash from Investing Activities', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'Net Cash from Financing Activities', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'Closing Cash Balance', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalCash) },
       ],
     },
     {
       title: 'Statement of Changes in Equity',
       description: 'Live opening balance, capital and retained profit from ledger accounts.',
       rows: [
-        { label: 'Opening Balance', previousValue: fmtRs(Math.max(0, liveSummary.totalSources * 0.88)), currentValue: fmtRs(liveSummary.totalSources) },
-        { label: 'Capital Introduced', previousValue: fmtRs(Math.max(0, liveSummary.totalSources * 0.75)), currentValue: fmtRs(liveSummary.totalSources) },
-        { label: 'Net Profit for the Year', previousValue: fmtRs(Math.max(0, liveSummary.netAfterTax * 0.78)), currentValue: fmtRs(liveSummary.netAfterTax) },
-        { label: 'Closing Balance', previousValue: fmtRs(Math.max(0, (liveSummary.totalSources + liveSummary.netAfterTax) * 0.86)), currentValue: fmtRs(liveSummary.totalSources + liveSummary.netAfterTax) },
+        { label: 'Opening Balance', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources) },
+        { label: 'Capital Introduced', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources) },
+        { label: 'Net Profit for the Year', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netAfterTax) },
+        { label: 'Closing Balance', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources + liveSummary.netAfterTax) },
       ],
     },
     {
       title: 'Fee Collection & Receivables Schedule',
       description: 'Live fee-related transaction totals and receivable balance.',
       rows: [
-        { label: 'Fee Billed', previousValue: fmtRs(Math.max(0, liveSummary.feeBilled * 0.9)), currentValue: fmtRs(liveSummary.feeBilled) },
-        { label: 'Fee Collected', previousValue: fmtRs(Math.max(0, liveSummary.feeCollected * 0.87)), currentValue: fmtRs(liveSummary.feeCollected) },
-        { label: 'Concessions Granted', previousValue: fmtRs(Math.max(0, liveSummary.concessions * 0.8)), currentValue: fmtRs(liveSummary.concessions) },
-        { label: 'Closing Receivable', previousValue: fmtRs(Math.max(0, liveSummary.closingReceivable * 0.84)), currentValue: fmtRs(liveSummary.closingReceivable) },
+        { label: 'Fee Billed', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.feeBilled) },
+        { label: 'Fee Collected', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.feeCollected) },
+        { label: 'Concessions Granted', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.concessions) },
+        { label: 'Closing Receivable', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.closingReceivable) },
       ],
     },
     {
       title: 'Fixed Assets & Depreciation Chart',
-      description: 'Live asset account balances from the ledger.',
+      description: 'From Fixed Assets: cost, depreciation booked and disposals.',
       rows: [
-        { label: 'Opening Gross Value', previousValue: fmtRs(Math.max(0, liveSummary.fixedAssets * 0.9)), currentValue: fmtRs(liveSummary.fixedAssets) },
-        { label: 'Current Year Depreciation', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Closing Net Value', previousValue: fmtRs(Math.max(0, liveSummary.fixedAssets * 0.88)), currentValue: fmtRs(liveSummary.fixedAssets) },
-        { label: 'Disposals / Gains', previousValue: fmtRs(0), currentValue: fmtRs(0) },
+        { label: 'Gross Value (cost)', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedAssetsGross) },
+        { label: 'Depreciation to Date', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.depreciationToDate) },
+        { label: 'Closing Net Value', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedAssets) },
+        { label: 'Disposals — Gain / (Loss)', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.disposalGainLoss) },
       ],
     },
     {
       title: 'Fee Receivable & Sundry Creditors',
       description: 'Live receivable and creditor balances from ledger accounts.',
       rows: [
-        { label: 'Fee Receivable', previousValue: fmtRs(Math.max(0, liveSummary.closingReceivable * 0.82)), currentValue: fmtRs(liveSummary.closingReceivable) },
-        { label: 'Current Year Dues', previousValue: fmtRs(Math.max(0, liveSummary.closingReceivable * 0.8)), currentValue: fmtRs(liveSummary.closingReceivable) },
-        { label: '90+ Days Dues', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Sundry Creditors', previousValue: fmtRs(Math.max(0, liveSummary.currentLiabilities * 0.9)), currentValue: fmtRs(liveSummary.currentLiabilities) },
+        { label: 'Fee Receivable', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.closingReceivable) },
+        { label: 'Current Year Dues', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.closingReceivable) },
+        { label: '90+ Days Dues', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'Sundry Creditors', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.currentLiabilities) },
       ],
     },
     {
       title: 'Other Receivables & Other Payables',
       description: 'Live balances for receivable and payable-style ledger accounts.',
       rows: [
-        { label: 'Other Receivables', previousValue: fmtRs(Math.max(0, (liveSummary.currentAssets - liveSummary.totalCash) * 0.85)), currentValue: fmtRs(liveSummary.currentAssets - liveSummary.totalCash) },
-        { label: 'PF Payable', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'TDS Payable', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Other Payables', previousValue: fmtRs(Math.max(0, liveSummary.currentLiabilities * 0.88)), currentValue: fmtRs(liveSummary.currentLiabilities) },
+        { label: 'Other Receivables', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.currentAssets - liveSummary.totalCash) },
+        { label: 'PF Payable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'TDS Payable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'Other Payables', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.currentLiabilities) },
       ],
     },
     {
       title: 'Income Tax & TDS Schedule',
       description: 'Live tax-related ledger balances whenever they are present.',
       rows: [
-        { label: 'Advance Tax Paid', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Provision for Income Tax', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'TDS Recoverable', previousValue: fmtRs(0), currentValue: fmtRs(0) },
-        { label: 'Net Tax Payable', previousValue: fmtRs(0), currentValue: fmtRs(0) },
+        { label: 'Advance Tax Paid', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'Provision for Income Tax', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'TDS Recoverable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
+        { label: 'Net Tax Payable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
       ],
     },
     {
       title: 'Cash & Bank Balance Schedule',
       description: 'Live cash, bank and fixed deposit balances from the ledger.',
       rows: [
-        { label: 'Cash in Hand', previousValue: fmtRs(Math.max(0, liveSummary.cashInHand * 0.84)), currentValue: fmtRs(liveSummary.cashInHand) },
-        { label: 'Cash at Bank', previousValue: fmtRs(Math.max(0, liveSummary.cashAtBank * 0.86)), currentValue: fmtRs(liveSummary.cashAtBank) },
-        { label: 'Fixed Deposits', previousValue: fmtRs(Math.max(0, liveSummary.fixedDeposits * 0.9)), currentValue: fmtRs(liveSummary.fixedDeposits) },
-        { label: 'Total Cash & Bank', previousValue: fmtRs(Math.max(0, liveSummary.totalCash * 0.85)), currentValue: fmtRs(liveSummary.totalCash) },
+        { label: 'Cash in Hand', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.cashInHand) },
+        { label: 'Cash at Bank', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.cashAtBank) },
+        { label: 'Fixed Deposits', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedDeposits) },
+        { label: 'Total Cash & Bank', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalCash) },
       ],
     },
   ];

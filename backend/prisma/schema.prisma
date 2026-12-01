@@ -389,6 +389,7 @@ model Company {
   fiscalYearCloses     FiscalYearClose[]
   spaces               Space[]
   spaceSessions        SpaceSession[]
+  depreciationRuns     DepreciationRun[]
 
   @@map("companies")
 }
@@ -778,10 +779,30 @@ model FixedAsset {
   disposalDateAd          DateTime?
   disposalAmount          Decimal?         @db.Decimal(14, 2)
   notes                   String?
+  // Bought through a purchase bill (vendor, VAT, udharo / paid, Record Payment);
+  // that bill's cost goes to "Fixed Assets" instead of "Purchase Expenses".
+  purchaseOrderId         String?          @unique
+  purchaseOrder           PurchaseOrder?   @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  disposalVat             Decimal          @default(0) @db.Decimal(14, 2)
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
 
   @@map("fixed_assets")
+}
+
+// One "Run depreciation": what each asset got, so the latest run can be undone.
+model DepreciationRun {
+  id        String    @id @default(uuid())
+  companyId String
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  asOfDate  DateTime
+  total     Decimal   @db.Decimal(14, 2)
+  // [{ assetId, amount, prevAccumulated, prevLastDate }]
+  lines     Json
+  undoneAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  @@map("depreciation_runs")
 }
 
 model LedgerAccount {
@@ -1046,6 +1067,9 @@ model PurchaseOrder {
   tdsRate                  Decimal       @default(0) @db.Decimal(5, 2)
   tdsAmount                Decimal       @default(0) @db.Decimal(12, 2)
   tdsWithheld              Decimal       @default(0) @db.Decimal(12, 2)
+  // A bill for a fixed asset (computer, furniture, vehicle…): booked to Fixed Assets.
+  isFixedAsset             Boolean       @default(false)
+  fixedAsset               FixedAsset?
   // Taken off the bill by credit / debit notes (incl. VAT) and the VAT part of it.
   returnedAmount           Decimal       @default(0) @db.Decimal(14, 2)
   returnedVat              Decimal       @default(0) @db.Decimal(14, 2)

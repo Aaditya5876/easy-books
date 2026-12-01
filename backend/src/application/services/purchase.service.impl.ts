@@ -51,6 +51,8 @@ interface CreatePurchaseOrderInput {
   dueDate?: unknown;
   vendorBillNumber?: unknown;
   orderedBy?: unknown;
+  // A bill for a fixed asset (see FixedAssetServiceImpl): booked to Fixed Assets.
+  isFixedAsset?: boolean;
 }
 
 interface RecordPaymentInput extends Record<string, unknown> {
@@ -105,8 +107,10 @@ export class PurchaseServiceImpl {
     return order;
   }
 
-  async create(dto: CreatePurchaseOrderInput) {
-    const { companyId, items, isVat, laborCharges = 0, ...rest } = dto;
+  // `inTx` runs inside the same transaction once the bill is saved (a fixed
+  // asset is created with its bill — all or nothing).
+  async create(dto: CreatePurchaseOrderInput, inTx?: (tx: Prisma.TransactionClient, order: { id: string; totalAmount: unknown; vatAmount: unknown }) => Promise<unknown>) {
+    const { companyId, items, isVat, laborCharges = 0, isFixedAsset, ...rest } = dto;
 
     if (!items || items.length === 0) throw new BadRequestException('Order must have at least one item');
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
@@ -179,6 +183,7 @@ export class PurchaseServiceImpl {
           taskId,
           vendorId: vendor.id,
           vendorName: vendor.name,
+          isFixedAsset: !!isFixedAsset,
           vendorContact: rest.vendorContact,
           vendorAddress: rest.vendorAddress,
           vendorPanVat: rest.vendorPanVat,
@@ -219,6 +224,8 @@ export class PurchaseServiceImpl {
           bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate,
         });
       }
+
+      if (inTx) await inTx(tx, created);
 
       return tx.purchaseOrder.findUniqueOrThrow({ where: { id: created.id }, include: { items: true, payments: true } });
     }, { timeout: 15000 });
@@ -341,6 +348,7 @@ export class PurchaseServiceImpl {
       include: { items: true },
     });
     if (!order) throw new NotFoundException('Purchase order not found');
+    if (order.isFixedAsset) throw new BadRequestException('This bill is for a fixed asset — delete it from Fixed Assets');
     if (['COMPLETED', 'PARTIALLY_PAID'].includes(order.status)) {
       throw new BadRequestException('Cannot delete an order that has payments recorded');
     }

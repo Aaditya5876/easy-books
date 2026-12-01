@@ -311,7 +311,8 @@ export default function Purchase() {
             {t('bills.recordPayment', { defaultValue: 'Record Payment' })}
           </Button>
         )}
-        {canReturn && billStatusKey(row) !== 'CANCELLED' && (
+        {/* A fixed asset's bill is sold / scrapped from Fixed Assets, not returned here. */}
+        {canReturn && billStatusKey(row) !== 'CANCELLED' && !row.is_fixed_asset && (
           <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setReturnBillId(row.id); }}>
             {t('returns.returnButton', { defaultValue: 'Return' })}
           </Button>
