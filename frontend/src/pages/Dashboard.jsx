@@ -533,6 +533,11 @@ function Overview() {
                             {t('bizDashboard.markCleared', { defaultValue: 'Mark cleared' })}
                           </button>
                         )}
+                        {c.source === 'cheque' && (
+                          <Link to="/cheques" className="rounded-md border border-border px-2 py-1 text-[10px] font-medium hover:bg-muted">
+                            {t('bizDashboard.openCheques', { defaultValue: 'Open' })}
+                          </Link>
+                        )}
                       </td>
                     </tr>
                   ))}

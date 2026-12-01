@@ -18,9 +18,6 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
 } from "@/components/ui/dialog";
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
-} from "@/components/ui/select";
-import {
   Banknote, CreditCard, QrCode, FileCheck, Plus, X, Building2,
   Eye, EyeOff, ExternalLink, FileText, User, Calendar, Hash,
   Landmark, Globe, Lock, ArrowLeftRight, Receipt,
@@ -30,6 +27,7 @@ import { motion } from 'framer-motion';
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import FloatingBankBrowser from '../components/FloatingBankBrowser';
+import { BankAccountSelect } from '../components/shared/BankAccountSelect';
 
 // Transactions = money with no bill (so no VAT / TDS). Buying and selling go
 // through Purchase / Sales, which handle VAT, TDS and stock.
@@ -71,7 +69,7 @@ const EMPTY_TXN = () => ({
   account_name: '', // expense / income account (e.g. Shop Rent); blank = General Expenses / Other Income
   party_name: '', // paid to / received from — just a name
   transfer_to: 'bank', // transfer: where the money goes
-  bank_name: '', bank_account_number: '', cheque_number: '', cheque_date: '', cheque_issue_date: '',
+  bank_name: '', bank_account_number: '', bank_account_id: '', cheque_number: '', cheque_date: '', cheque_issue_date: '',
   date_ad: new Date().toISOString().split('T')[0], reference_number: '', cash_bank_note: '',
 });
 
@@ -209,12 +207,28 @@ export default function Transactions() {
       description,
       ...(form.party_name.trim() ? { party_name: form.party_name.trim() } : {}),
       reference: form.reference_number || undefined,
+      // Which company bank (the server uses the only one when this is empty).
+      ...((payMethod !== 'cash' || form.kind === 'transfer') && form.bank_account_id ? { bank_account_id: form.bank_account_id } : {}),
+      ...(form.kind !== 'transfer' && payMethod === 'cheque' ? {
+        cheque_number: form.cheque_number.trim() || undefined,
+        ...(form.cheque_date ? { cheque_date: form.cheque_date } : {}),
+      } : {}),
       debit_account_id: debitAccountId,
       credit_account_id: creditAccountId,
     };
 
+    if (form.kind !== 'transfer' && payMethod === 'cheque' && !form.cheque_number.trim()) {
+      toast.error(t('transactions.chequeNumberRequired', { defaultValue: 'Write the cheque number.' }));
+      return;
+    }
     // Same key on a retry of this entry → the server returns the first one.
-    await api.Transaction.create(payload, { idempotencyKey: saveKey.key });
+    try {
+      await api.Transaction.create(payload, { idempotencyKey: saveKey.key });
+    } catch (err) {
+      const m = err?.response?.data?.message;
+      toast.error(typeof m === 'string' ? m : t('transactions.saveFailed', { defaultValue: 'Could not save the transaction.' }));
+      return;
+    }
     saveKey.renew();
 
     setForm(EMPTY_TXN());
@@ -481,7 +495,7 @@ export default function Transactions() {
                   <p className="text-muted-foreground">{t('transactions.noBankAccountsYet', { defaultValue: 'No bank accounts yet. Click "Add Account" to create one.' })}</p>
                 </div>
               );
-              const bankTxns = filtered.filter(t => t.bank_account_number === acct.account_number || t.bank_name === acct.bank_name);
+              const bankTxns = filtered.filter(t => t.bank_account_id === acct.id);
               return (
                 <div className="space-y-4">
                   <div className="bg-card border rounded-xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -979,69 +993,33 @@ export default function Transactions() {
 
               )}
 
-              {/* Conditional fields */}
-              {form.kind !== 'transfer' && (payMethod === 'bank' || payMethod === 'wallet') && (
+              {/* Which bank (bank, wallet, cheque, and cash <-> bank transfers) */}
+              {(payMethod !== 'cash' || form.kind === 'transfer') && (
                 <div className="space-y-3 pt-1">
-                  {bankAccounts.length > 0 && (
-                    <div>
-                      <Label className="text-xs font-medium">{t('transactions.selectBankAccount', { defaultValue: 'Select Bank Account' })}</Label>
-                      <Select
-                        value={form.bank_account_number}
-                        onValueChange={v => {
-                          const acct = bankAccounts.find(b => b.account_number === v);
-                          setForm({ ...form, bank_name: acct?.bank_name || '', bank_account_number: v });
-                        }}
-                      >
-                        <SelectTrigger className="h-9 text-sm mt-1"><SelectValue placeholder={t('transactions.chooseAccountEllipsis', { defaultValue: 'Choose account...' })} /></SelectTrigger>
-                        <SelectContent>
-                          {bankAccounts.map(b => (
-                            <SelectItem key={b.id} value={b.account_number}>
-                              {b.bank_name} — {b.account_number} ({bankAccountTypeLabels[b.account_type] || b.account_type})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <p className="text-xs text-muted-foreground mt-1">{t('transactions.orEnterManually', { defaultValue: 'Or enter manually below' })}</p>
-                    </div>
-                  )}
-                  <div>
-                    <Label className="text-xs font-medium">{t('transactions.bankName', { defaultValue: 'Bank Name' })}</Label>
-                    <Input className="h-9 text-sm mt-1" value={form.bank_name} onChange={e => setForm({ ...form, bank_name: e.target.value })} />
-                  </div>
-                  <div>
-                    <Label className="text-xs font-medium">{t('transactions.accountNo', { defaultValue: 'Account No.' })}</Label>
-                    <Input className="h-9 text-sm mt-1" value={form.bank_account_number} onChange={e => setForm({ ...form, bank_account_number: e.target.value })} />
-                  </div>
-                  {bankAccounts.length === 0 && (
-                    <p className="text-xs text-muted-foreground">
-                      {t('transactions.noBankAccountsSavedPrefix', { defaultValue: 'No bank accounts saved. Go to' })}{' '}
-                      <a href="/settings" className="underline text-primary">{t('transactions.settingsLinkLabel', { defaultValue: 'Settings' })}</a>{' '}
-                      {t('transactions.toAddBankAccountsSuffix', { defaultValue: 'to add bank accounts.' })}
-                    </p>
-                  )}
+                  <BankAccountSelect
+                    banks={bankAccounts.map((b) => ({ id: b.id, bankName: b.bank_name, accountNumber: b.account_number }))}
+                    value={form.bank_account_id}
+                    onChange={(id) => setForm((f) => ({ ...f, bank_account_id: id }))}
+                    label={form.kind === 'transfer'
+                      ? t('transactions.whichBank', { defaultValue: 'Which bank' })
+                      : t('transactions.selectBankAccount', { defaultValue: 'Bank account' })}
+                  />
                 </div>
               )}
 
               {form.kind !== 'transfer' && payMethod === 'cheque' && (
-                <div className="space-y-3 pt-1">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label className="text-xs font-medium">{t('transactions.chequeNumber', { defaultValue: 'Cheque Number' })}</Label>
-                      <Input className="h-9 text-sm mt-1" value={form.cheque_number} onChange={e => setForm({ ...form, cheque_number: e.target.value })} />
-                    </div>
-                    <div>
-                      <Label className="text-xs font-medium">{t('transactions.chequeDate', { defaultValue: 'Cheque Date' })}</Label>
-                      <Input type="date" className="h-9 text-sm mt-1" value={form.cheque_date} onChange={e => setForm({ ...form, cheque_date: e.target.value })} />
-                    </div>
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <Label className="text-xs font-medium">{t('transactions.chequeNumber', { defaultValue: 'Cheque Number' })} *</Label>
+                    <Input className="h-9 text-sm mt-1" value={form.cheque_number} onChange={e => setForm({ ...form, cheque_number: e.target.value })} />
                   </div>
                   <div>
-                    <Label className="text-xs font-medium">{t('transactions.issueDate', { defaultValue: 'Issue Date' })}</Label>
-                    <Input type="date" className="h-9 text-sm mt-1" value={form.cheque_issue_date} onChange={e => setForm({ ...form, cheque_issue_date: e.target.value })} />
+                    <Label className="text-xs font-medium">{t('transactions.chequeDate', { defaultValue: 'Cheque Date' })}</Label>
+                    <Input type="date" className="h-9 text-sm mt-1" value={form.cheque_date} onChange={e => setForm({ ...form, cheque_date: e.target.value })} />
                   </div>
-                  <div>
-                    <Label className="text-xs font-medium">{t('transactions.bankName', { defaultValue: 'Bank Name' })}</Label>
-                    <Input className="h-9 text-sm mt-1" value={form.bank_name} onChange={e => setForm({ ...form, bank_name: e.target.value })} />
-                  </div>
+                  <p className="col-span-2 text-[11px] text-muted-foreground">
+                    {t('transactions.chequeHint', { defaultValue: 'Tracked on Accounts → Cheques. It counts as done when you mark it cleared there.' })}
+                  </p>
                 </div>
               )}
 

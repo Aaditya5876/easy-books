@@ -66,6 +66,7 @@ export function billStatusKey(row) {
 export function validatePayNow(payNow, total) {
   if (!payNow || payNow.mode === 'CREDIT') return null;
   if (!payNow.method) return 'methodRequired';
+  if (payNow.method === 'CHEQUE' && !String(payNow.reference || '').trim()) return 'chequeNumberRequired';
   if (payNow.mode === 'PARTIAL') {
     const amount = Number(payNow.amount);
     if (payNow.amount === '' || !Number.isFinite(amount) || amount <= 0) return 'amountRequired';
@@ -82,6 +83,8 @@ export function buildPayNow(payNow) {
     ...(payNow.mode === 'PARTIAL' ? { amount: round2(payNow.amount) } : {}),
     paymentMethod: payNow.method,
     ...(reference ? { referenceNumber: reference } : {}),
+    ...(payNow.method !== 'CASH' && payNow.bank_account_id ? { bankAccountId: payNow.bank_account_id } : {}),
+    ...(payNow.method === 'CHEQUE' && payNow.cheque_date ? { chequeDate: payNow.cheque_date } : {}),
   };
 }
 
@@ -92,6 +95,7 @@ export function validatePayment(payment, due) {
   if (amount > round2(due) + 0.005) return 'amountTooHigh';
   if (!payment?.method) return 'methodRequired';
   if (!payment?.date) return 'dateRequired';
+  if (payment.method === 'CHEQUE' && !String(payment.reference || '').trim()) return 'chequeNumberRequired';
   return null;
 }
 

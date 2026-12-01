@@ -16,6 +16,7 @@ import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import Ledger from './pages/Ledger';
 import TdsReport from './pages/TdsReport';
+import Cheques from './pages/Cheques';
 import Transactions from './pages/Transactions';
 import Vendors from './pages/Vendors';
 import Clients from './pages/Clients';
@@ -102,6 +103,7 @@ const schoolRoutes = [
   { path: '/payroll', page: Payroll },
   { path: '/ledger', page: Ledger },
   { path: '/tds', page: TdsReport },
+  { path: '/cheques', page: Cheques },
   { path: '/transactions', page: Transactions },
   { path: '/reports', page: SchoolReports, roles: ['TEACHER'] },
   { path: '/settings', page: Settings },
@@ -170,6 +172,7 @@ const AuthenticatedApp = () => {
             <Route path="/my-leave" element={<MyLeave />} />
             <Route path="/ledger" element={<Ledger />} />
             <Route path="/tds" element={<TdsReport />} />
+            <Route path="/cheques" element={<Cheques />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/vendors" element={<Vendors />} />
             <Route path="/clients" element={<Clients />} />

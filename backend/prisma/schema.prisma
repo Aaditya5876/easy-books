@@ -626,9 +626,16 @@ model BankAccount {
   createdAt      DateTime               @default(now())
   updatedAt      DateTime               @updatedAt
 
-  transactions Transaction[]
-  cheques      Cheque[]
-  feePayments  FeePayment[]
+  // Its own ledger account ("Nabil Bank (001)") — every payment / cheque / transfer through
+  // this bank posts there, so its balance is the ledger balance. openingBalance = money already
+  // in it when added (DR this bank / CR Opening Balance Equity).
+  ledgerAccountId String?        @unique
+  ledgerAccount   LedgerAccount? @relation(fields: [ledgerAccountId], references: [id])
+  openingBalance  Decimal        @default(0) @db.Decimal(14, 2)
+  payments        Payment[]
+  transactions    Transaction[]
+  cheques         Cheque[]
+  feePayments     FeePayment[]
 
   @@map("bank_accounts")
 }
@@ -694,6 +701,12 @@ model Cheque {
   referenceId   String?
   notes         String?
   clearedAt     DateTime?
+  // A bill payment made by cheque: the payment it settles (undone if the cheque bounces).
+  paymentId     String?      @unique
+  payment       Payment?     @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  // Day it was handed over (dateAd = the date written on the cheque; later = post-dated).
+  issueDate     DateTime?
+  bouncedAt     DateTime?
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
@@ -794,6 +807,7 @@ model LedgerAccount {
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
+  bankAccount        BankAccount?
   entries            LedgerEntry[]
   debitTransactions  Transaction[] @relation("TransactionDebitAccount")
   creditTransactions Transaction[] @relation("TransactionCreditAccount")
@@ -1096,6 +1110,10 @@ model Payment {
   tdsAmount       Decimal        @default(0) @db.Decimal(12, 2)
   paymentMethod   PaymentMethod
   referenceNumber String?
+  // Which of the company's bank / wallet accounts (bank transfer, QR, cheque).
+  bankAccountId   String?
+  bankAccount     BankAccount?   @relation(fields: [bankAccountId], references: [id])
+  cheque          Cheque?
   dateAd          DateTime
   dateBs          String?
   notes           String?

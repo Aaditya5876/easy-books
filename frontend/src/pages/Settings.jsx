@@ -484,7 +484,7 @@ export default function Settings() {
         accountNumber: bankForm.accountNumber.trim(),
         accountType: bankForm.accountType.trim() || undefined,
         branch: bankForm.branch.trim() || undefined,
-        currentBalance: bankForm.currentBalance ? Number(bankForm.currentBalance) : 0,
+        openingBalance: bankForm.currentBalance ? Number(bankForm.currentBalance) : 0,
         paymentType: bankForm.paymentType,
       });
       setShowAddBank(false);
@@ -2466,6 +2466,10 @@ export default function Settings() {
                           </span>
                         </p>
                         <p className="text-xs text-muted-foreground">{b.accountNumber}</p>
+                        {/* Balance from the books: opening balance + everything in and out through this account */}
+                        <p className={`text-xs font-mono font-semibold ${Number(b.currentBalance) < 0 ? 'text-red-600' : ''}`}>
+                          {t('settings.bankBalance', { defaultValue: 'Balance' })}: NPR {Number(b.currentBalance || 0).toLocaleString('en-IN')}
+                        </p>
                       </div>
                     </div>
                     <label className="cursor-pointer">
@@ -2731,6 +2735,7 @@ export default function Settings() {
             <div className="space-y-1.5">
               <Label>{t('settings.openingBalanceLabel', { defaultValue: 'Opening Balance' })}</Label>
               <Input type="number" step="0.01" placeholder="0.00" value={bankForm.currentBalance} onChange={e => setBankForm(f => ({ ...f, currentBalance: e.target.value }))} />
+              <p className="text-[11px] text-muted-foreground">{t('settings.openingBalanceHint', { defaultValue: 'Money already in this account today. After this the balance moves by itself with every payment through it.' })}</p>
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setShowAddBank(false)}>{t('settings.cancel', { defaultValue: 'Cancel' })}</Button>

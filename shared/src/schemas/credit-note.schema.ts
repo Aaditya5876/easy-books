@@ -14,6 +14,7 @@ const ReturnLine = z.object({
 const Refund = z.object({
   amount: z.coerce.number().positive().finite(),
   paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'QR']),
+  bankAccountId: z.string().uuid().optional(), // which company bank, when not cash
 });
 const returnNote = {
   dateAd: z.string().min(1),

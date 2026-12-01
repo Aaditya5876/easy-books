@@ -228,6 +228,15 @@ export const memoApi = {
 };
 
 // Bank Accounts
+// Cheques from bill payments and transactions: In hand / Issued → Deposited → Cleared, or Bounced / Cancelled.
+export const chequeApi = {
+  list: (params: { isReceivable?: boolean; status?: string; bankAccountId?: string } = {}) =>
+    apiClient.get('/api/v1/cheques', { params: { companyId: companyId(), ...params } }),
+  // status: DEPOSITED | CLEARED | BOUNCED | CANCELLED; bankAccountId for deposit / clear.
+  setStatus: (id: string, data: { status: string; bankAccountId?: string; notes?: string }) =>
+    apiClient.patch(`/api/v1/cheques/${id}/status`, data, { params: { companyId: companyId() } }),
+};
+
 export const bankAccountApi = {
   list: () => apiClient.get('/api/v1/bank-accounts', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/bank-accounts/${id}`, { params: { companyId: companyId() } }),

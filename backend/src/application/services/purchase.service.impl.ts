@@ -14,6 +14,7 @@ import { dueDateFromTerms, parseDueDate, parseOrderedBy, parseVendorBillNumber }
 import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
+import { recordPaymentChequeTx } from '../../../core/utils/cheques';
 
 interface OrderItem {
   inventoryItemId?: string;
@@ -215,6 +216,7 @@ export class PurchaseServiceImpl {
       if (payNow.type !== 'CREDIT' && paidNow > 0) {
         await this.applyPaymentTx(tx, companyId, created.id, {
           amount: paidNow, paymentMethod: payNow.paymentMethod, dateAd, referenceNumber: payNow.referenceNumber,
+          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate,
         });
       }
 
@@ -246,7 +248,7 @@ export class PurchaseServiceImpl {
     const bill = await tx.purchaseOrder.update({
       where: { id: purchaseOrderId },
       data: { updatedAt: new Date() },
-      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true },
+      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true, vendorName: true, orderNumber: true },
     });
     const { tds, settles } = tdsForBillPayment(bill, payment.amount);
     const paid = round2(Number(bill.paidAmount) + settles);
@@ -255,6 +257,8 @@ export class PurchaseServiceImpl {
       data: { paidAmount: paid, tdsWithheld: { increment: tds }, status: billStatus(paid, netOfReturns(bill).totalAmount) },
     });
 
+    // Which of the company's banks (the only one is picked when not chosen).
+    const bankAccountId = await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, payment.bankAccountId, payment.paymentMethod);
     const p = await tx.payment.create({
       data: {
         companyId,
@@ -263,12 +267,21 @@ export class PurchaseServiceImpl {
         tdsAmount: tds,
         paymentMethod: payment.paymentMethod,
         referenceNumber: payment.referenceNumber,
+        bankAccountId,
         dateAd: payment.dateAd,
         dateBs: adToBs(payment.dateAd),
         notes: payment.notes,
       },
     });
 
+    // Paid by cheque: tracked until it clears (Cheques page); a bounce undoes this payment.
+    if (payment.paymentMethod === 'CHEQUE') {
+      await recordPaymentChequeTx(tx, companyId, {
+        paymentId: p.id, received: false, chequeNumber: payment.referenceNumber!, partyName: bill.vendorName,
+        amount: payment.amount, chequeDate: payment.chequeDate ?? payment.dateAd, issueDate: payment.dateAd, bankAccountId,
+        referenceType: 'PURCHASE_ORDER', referenceId: purchaseOrderId, billNumber: bill.orderNumber,
+      });
+    }
     await this.ledgerPosting.postPaymentMade(companyId, p.id, tx);
     return p;
   }

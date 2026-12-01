@@ -2,8 +2,6 @@ import { Controller, Get, Post, Patch, Body, Param, Query } from '@nestjs/common
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ChequeServiceImpl } from '../../../../application/services/cheque.service.impl';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
-import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
-import { CreateChequeSchema } from '../../../../../core/validation/finance-records.schema';
 import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 
 @ApiTags('Cheques')
@@ -19,14 +17,17 @@ export class ChequeController {
   @ApiQuery({ name: 'companyId', required: true })
   @ApiQuery({ name: 'status', required: false })
   @ApiQuery({ name: 'isReceivable', required: false, type: Boolean })
+  @ApiQuery({ name: 'bankAccountId', required: false })
   findAll(
     @Query('companyId') companyId: string,
     @Query('status') status?: string,
     @Query('isReceivable') isReceivable?: string,
+    @Query('bankAccountId') bankAccountId?: string,
   ) {
     return this.service.findAll(companyId, {
       status,
       isReceivable: isReceivable !== undefined ? isReceivable === 'true' : undefined,
+      bankAccountId: bankAccountId || undefined,
     });
   }
 
@@ -37,11 +38,11 @@ export class ChequeController {
     return this.service.findById(id, companyId);
   }
 
+  // Cheques are made by paying a bill (or a Transaction) by cheque; this answers with how.
   @Post()
-  @ApiOperation({ summary: 'Record a cheque' })
-  @ApiQuery({ name: 'companyId', required: true })
-  create(@Query('companyId') companyId: string, @Body(new ZodValidationPipe(CreateChequeSchema)) body: any) {
-    return this.service.create(companyId, body);
+  @ApiOperation({ summary: 'Not used: cheques come from bill payments and transactions' })
+  create() {
+    return this.service.create();
   }
 
   @Patch(':id/status')
@@ -50,8 +51,8 @@ export class ChequeController {
   updateStatus(
     @Param('id') id: string,
     @Query('companyId') companyId: string,
-    @Body() body: { status: string; notes?: string },
+    @Body() body: { status: string; notes?: string; bankAccountId?: string },
   ) {
-    return this.service.updateStatus(id, companyId, body.status, body.notes);
+    return this.service.updateStatus(id, companyId, body?.status, { notes: body?.notes, bankAccountId: body?.bankAccountId });
   }
 }

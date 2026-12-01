@@ -10,15 +10,17 @@ export interface BillPayment {
   amount: number;
   paymentMethod: BillPaymentMethod;
   dateAd: Date;
-  referenceNumber?: string;
+  referenceNumber?: string; // cheque no. for a cheque
   notes?: string;
+  bankAccountId?: string; // which company bank / wallet (bank transfer, QR, cheque)
+  chequeDate?: Date; // date written on a cheque (later than today = post-dated)
 }
 
 // What the bill form chose: udharo (nothing paid yet), paid in full, or part paid.
 export type PayNow =
   | { type: 'CREDIT' }
-  | { type: 'FULL'; paymentMethod: BillPaymentMethod; referenceNumber?: string }
-  | { type: 'PARTIAL'; amount: number; paymentMethod: BillPaymentMethod; referenceNumber?: string };
+  | { type: 'FULL'; paymentMethod: BillPaymentMethod; referenceNumber?: string; bankAccountId?: string; chequeDate?: Date }
+  | { type: 'PARTIAL'; amount: number; paymentMethod: BillPaymentMethod; referenceNumber?: string; bankAccountId?: string; chequeDate?: Date };
 
 const EPSILON = 0.005;
 export const round2 = (v: number) => Math.round(v * 100) / 100;
@@ -43,15 +45,28 @@ export function parseDate(raw: unknown, label = 'Payment date'): Date {
 }
 
 const optionalText = (raw: unknown) => (typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined);
+const optionalDate = (raw: unknown, label: string) => (raw === undefined || raw === null || raw === '' ? undefined : parseDate(raw, label));
+
+// Bank and cheque details of a payment. A cheque needs its number.
+function moneyDetails(method: BillPaymentMethod, p: Record<string, unknown>) {
+  const referenceNumber = optionalText(p.referenceNumber);
+  if (method === 'CHEQUE' && !referenceNumber) throw new BadRequestException('Cheque number is required');
+  return {
+    referenceNumber,
+    bankAccountId: method === 'CASH' ? undefined : optionalText(p.bankAccountId),
+    chequeDate: method === 'CHEQUE' ? optionalDate(p.chequeDate, 'Cheque date') : undefined,
+  };
+}
 
 // Body of POST /purchases/:id/payment and /sales/:id/payment.
 export function parseBillPayment(dto: Record<string, unknown>): BillPayment {
+  const paymentMethod = parseMethod(dto.paymentMethod);
   return {
     amount: parseAmount(dto.amount),
-    paymentMethod: parseMethod(dto.paymentMethod),
+    paymentMethod,
     dateAd: parseDate(dto.dateAd),
-    referenceNumber: optionalText(dto.referenceNumber),
     notes: optionalText(dto.notes),
+    ...moneyDetails(paymentMethod, dto),
   };
 }
 
@@ -60,14 +75,17 @@ export function parsePayNow(raw: unknown): PayNow {
   if (raw === undefined || raw === null) return { type: 'CREDIT' };
   if (typeof raw !== 'object') throw new BadRequestException('Invalid payment choice');
   const p = raw as Record<string, unknown>;
-  const referenceNumber = optionalText(p.referenceNumber);
   switch (p.type) {
     case 'CREDIT':
       return { type: 'CREDIT' };
-    case 'FULL':
-      return { type: 'FULL', paymentMethod: parseMethod(p.paymentMethod), referenceNumber };
-    case 'PARTIAL':
-      return { type: 'PARTIAL', amount: parseAmount(p.amount), paymentMethod: parseMethod(p.paymentMethod), referenceNumber };
+    case 'FULL': {
+      const paymentMethod = parseMethod(p.paymentMethod);
+      return { type: 'FULL', paymentMethod, ...moneyDetails(paymentMethod, p) };
+    }
+    case 'PARTIAL': {
+      const paymentMethod = parseMethod(p.paymentMethod);
+      return { type: 'PARTIAL', amount: parseAmount(p.amount), paymentMethod, ...moneyDetails(paymentMethod, p) };
+    }
     default:
       throw new BadRequestException('Payment must be CREDIT (udharo), FULL or PARTIAL');
   }

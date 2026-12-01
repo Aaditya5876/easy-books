@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { PAYMENT_METHODS, apiErrorMessage, round2, returnTotals } from '@/lib/bills';
 import { paymentMethodLabel } from './PayNowSection';
+import { BankAccountSelect, useBankAccounts } from './BankAccountSelect';
 
 const localToday = () => new Date().toLocaleDateString('en-CA');
 const npr = (n) => `NPR ${round2(n).toLocaleString('en-IN')}`;
@@ -36,6 +37,8 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
   const [date, setDate] = useState(localToday());
   const [refundMode, setRefundMode] = useState('refund');
   const [refundMethod, setRefundMethod] = useState('CASH');
+  const [refundBank, setRefundBank] = useState('');
+  const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -99,7 +102,7 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
         ...(mode === 'lines'
           ? { lines: items.filter((it) => Number(qty[it.id]) > 0).map((it) => ({ orderItemId: it.id, quantity: Number(qty[it.id]) })) }
           : { amount: net }),
-        ...(refund > 0 ? { refund: { amount: refund, paymentMethod: refundMethod } } : {}),
+        ...(refund > 0 ? { refund: { amount: refund, paymentMethod: refundMethod, ...(refundMethod !== 'CASH' && refundBank ? { bankAccountId: refundBank } : {}) } } : {}),
       };
       const res = await noteApi.create(body, { idempotencyKey: saveKey.key });
       saveKey.renew();
@@ -275,6 +278,9 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
                           <SelectTrigger className="h-7 w-40 text-xs"><SelectValue /></SelectTrigger>
                           <SelectContent>{PAYMENT_METHODS.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(t, m)}</SelectItem>)}</SelectContent>
                         </Select>
+                        {refundMethod !== 'CASH' && (
+                          <BankAccountSelect className="w-48" banks={banks} value={refundBank} onChange={setRefundBank} label={t('banks.bank', { defaultValue: 'Bank' })} />
+                        )}
                       </div>
                     )}
                   </div>

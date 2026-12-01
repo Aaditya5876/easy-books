@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { Prisma } from '@prisma/client';
-import { CreateTransactionDTO, UpdateTransactionDTO } from '@easy-books/shared';
+import { CreateTransactionDTO, UpdateTransactionDTO, adToBs } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 
 // Where an income / expense from Transactions lands when no account is chosen.
@@ -49,7 +49,10 @@ export class TransactionServiceImpl {
     assertKindRules(dto.category, dto.type, dto.status);
     const dateAd = new Date(dto.dateAd);
     return this.prisma.$transaction(async (tx) => {
-      const { debitAccountId, creditAccountId } = await this.resolveTransactionAccounts(dto);
+      // The company bank this money went through (a transfer always involves one).
+      const bankAccountId = await this.ledgerPosting.resolveBankAccountIdTx(tx, dto.companyId, dto.bankAccountId, dto.category === 'TRANSFER' ? 'BANK' : dto.type);
+      const bankLedgerId = bankAccountId ? await this.ledgerPosting.ensureBankLedgerTx(tx, dto.companyId, bankAccountId) : null;
+      const { debitAccountId, creditAccountId } = await this.resolveTransactionAccounts(dto, bankLedgerId);
 
       const transaction = await tx.transaction.create({
         data: {
@@ -66,8 +69,32 @@ export class TransactionServiceImpl {
           debitAccountId,
           creditAccountId,
           partyAccountId: dto.partyAccountId,
+          bankAccountId,
         },
       });
+
+      // By cheque: tracked on the Cheques page; clearing it there completes this transaction.
+      if (dto.type === 'CHEQUE') {
+        const chequeDate = dto.chequeDate ? new Date(dto.chequeDate) : dateAd;
+        await tx.cheque.create({
+          data: {
+            companyId: dto.companyId,
+            chequeNumber: (dto.chequeNumber || dto.reference || '').trim(),
+            partyName: dto.partyName || dto.description || '—',
+            amount: dto.amount,
+            dateAd: chequeDate,
+            dateBs: adToBs(chequeDate),
+            issueDate: new Date(),
+            isReceivable: dto.category === 'INCOME' || dto.category === 'INVESTMENT',
+            bankAccountId,
+            referenceType: 'TRANSACTION',
+            referenceId: transaction.id,
+            notes: dto.description,
+            status: dto.status === 'COMPLETED' ? 'CLEARED' : dto.status === 'CANCELLED' ? 'CANCELLED' : 'ISSUED',
+            ...(dto.status === 'COMPLETED' ? { clearedAt: new Date() } : {}),
+          },
+        });
+      }
 
       if (dto.status === 'COMPLETED') {
         await this.ledgerPosting.postManualJournalEntryTx(tx, dto.companyId, {
@@ -143,7 +170,7 @@ export class TransactionServiceImpl {
   // dto.debitAccountId/creditAccountId are resolved independently — either side can be
   // explicitly supplied (e.g. a specific party's ledger account from the Ledger page)
   // while the other side still falls back to the default system account below.
-  private async resolveTransactionAccounts(dto: CreateTransactionDTO) {
+  private async resolveTransactionAccounts(dto: CreateTransactionDTO, bankLedgerId: string | null) {
     if (dto.debitAccountId && dto.creditAccountId) {
       return { debitAccountId: dto.debitAccountId, creditAccountId: dto.creditAccountId };
     }
@@ -161,21 +188,26 @@ export class TransactionServiceImpl {
           ? 'Bank Account'
           : 'Cash in Hand';
 
+    // The company's own bank / wallet account when there is one.
+    const usesBank = dto.type === 'BANK' || dto.type === 'CHEQUE' || dto.type === 'WALLET';
+    const moneyAccount = () => (bankLedgerId && usesBank ? Promise.resolve({ id: bankLedgerId }) : sys(paymentAccountName, 'ASSET'));
+    const bankAccount = () => (bankLedgerId ? Promise.resolve({ id: bankLedgerId }) : sys('Bank Account', 'ASSET'));
+
     // Money that isn't income or expense:
     //  INVESTMENT  owner adds money   — DR Cash/Bank, CR Owner's Capital
     //  HAND_OUTS   owner takes money  — DR Owner's Drawings, CR Cash/Bank
     //  TRANSFER    between cash/bank  — type = where it goes: BANK = cash deposited
     //              (DR Bank, CR Cash), CASH = withdrawn (DR Cash, CR Bank)
     if (dto.category === 'INVESTMENT') {
-      const [money, capital] = await Promise.all([sys(paymentAccountName, 'ASSET'), sys("Owner's Capital", 'EQUITY')]);
+      const [money, capital] = await Promise.all([moneyAccount(), sys("Owner's Capital", 'EQUITY')]);
       return { debitAccountId: money.id, creditAccountId: capital.id };
     }
     if (dto.category === 'HAND_OUTS') {
-      const [drawings, money] = await Promise.all([sys("Owner's Drawings", 'EQUITY'), sys(paymentAccountName, 'ASSET')]);
+      const [drawings, money] = await Promise.all([sys("Owner's Drawings", 'EQUITY'), moneyAccount()]);
       return { debitAccountId: drawings.id, creditAccountId: money.id };
     }
     if (dto.category === 'TRANSFER') {
-      const [cash, bank] = await Promise.all([sys('Cash in Hand', 'ASSET'), sys('Bank Account', 'ASSET')]);
+      const [cash, bank] = await Promise.all([sys('Cash in Hand', 'ASSET'), bankAccount()]);
       return dto.type === 'BANK'
         ? { debitAccountId: bank.id, creditAccountId: cash.id }
         : { debitAccountId: cash.id, creditAccountId: bank.id };
@@ -186,7 +218,7 @@ export class TransactionServiceImpl {
     // in Other Income / General Expenses.
     const isIncome = dto.category === 'INCOME';
     const [cashOrBankAccount, otherIncome, generalExpenses, accountsReceivable, accountsPayable] = await Promise.all([
-      sys(paymentAccountName, 'ASSET'),
+      moneyAccount(),
       sys(OTHER_INCOME, 'INCOME'),
       sys(GENERAL_EXPENSES, 'EXPENSE'),
       sys('Accounts Receivable', 'ASSET'),
@@ -236,11 +268,21 @@ export class TransactionServiceImpl {
       if (!record) throw new NotFoundException('Transaction not found');
       if (dto.status) assertKindRules(dto.category ?? record.category, dto.type ?? record.type, dto.status);
 
-      const updated = await tx.transaction.update({ where: { id }, data: dto as any });
+      // Bank and cheque details are fixed when the entry is made (its accounts were chosen from them).
+      const { bankAccountId: _bank, chequeNumber: _no, chequeDate: _date, ...changes } = dto;
+      const updated = await tx.transaction.update({ where: { id }, data: changes as any });
 
       const statusChanged = !!dto.status && dto.status !== record.status;
       const amountChanged = dto.amount !== undefined && Number(dto.amount) !== Number(record.amount);
       const effectiveStatus = dto.status ?? record.status;
+
+      // A cheque transaction marked done / cancelled (e.g. from the Dashboard): its cheque follows.
+      if (statusChanged && record.type === 'CHEQUE' && (effectiveStatus === 'COMPLETED' || effectiveStatus === 'CANCELLED')) {
+        await tx.cheque.updateMany({
+          where: { companyId: record.companyId, referenceType: 'TRANSACTION', referenceId: record.id, status: { in: ['ISSUED', 'DEPOSITED'] } },
+          data: effectiveStatus === 'COMPLETED' ? { status: 'CLEARED', clearedAt: new Date() } : { status: 'CANCELLED' },
+        });
+      }
 
       if ((statusChanged || amountChanged) && record.debitAccountId && record.creditAccountId) {
         await this.ledgerPosting.reverseEntriesTx(tx, record.companyId, 'TRANSACTION', record.id);

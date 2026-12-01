@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, BookOpen, ArrowLeftRight, Users, UserCheck, Layers,
   Package, ShoppingCart, Receipt, FileText, MessageSquare,
-  FileSpreadsheet, CalendarCheck, Banknote,
+  FileSpreadsheet, CalendarCheck, Banknote, FileCheck,
   ChevronLeft, ChevronRight, ChevronDown, ClipboardList, BarChart2,
   Kanban, BedDouble, UserCircle, Settings, Shield,
   GraduationCap, School, BookMarked, DollarSign, Trophy,
@@ -40,6 +40,7 @@ const navSections = [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', module: 'FINANCE_TRANSACTIONS' },
       { icon: Percent, label: 'TDS & Tax', path: '/tds', module: 'FINANCE_LEDGER' },
+      { icon: FileCheck, label: 'Cheques', path: '/cheques', module: 'FINANCE_TRANSACTIONS' },
     ]
   },
   {
@@ -171,6 +172,7 @@ const schoolNavSections = [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
       { icon: Percent, label: 'TDS & Tax', path: '/tds', minRole: 'accountant', module: 'FINANCE_LEDGER' },
+      { icon: FileCheck, label: 'Cheques', path: '/cheques', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
     ]
   },
   {

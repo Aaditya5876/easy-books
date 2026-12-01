@@ -5,8 +5,16 @@ import { SmartNumberInput } from '@/components/ui/smart-number-input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { PAYMENT_METHODS, round2, validatePayNow } from '@/lib/bills';
+import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
 
-export const EMPTY_PAY_NOW = { mode: 'CREDIT', method: 'CASH', amount: '', reference: '' };
+export const EMPTY_PAY_NOW = { mode: 'CREDIT', method: 'CASH', amount: '', reference: '', bank_account_id: '', cheque_date: '' };
+
+// "Cheque no." (needed) for a cheque, otherwise an optional reference.
+export function ReferenceLabel({ t, cheque }) {
+  return cheque
+    ? <Label className="text-xs">{t('bills.chequeNumber', { defaultValue: 'Cheque no.' })} *</Label>
+    : <Label className="text-xs">{t('bills.reference', { defaultValue: 'Reference no.' })} <span className="text-muted-foreground">({t('bills.optional', { defaultValue: 'optional' })})</span></Label>;
+}
 
 export function paymentMethodLabel(t, method) {
   const fallback = { CASH: 'Cash', BANK_TRANSFER: 'Bank transfer', CHEQUE: 'Cheque', QR: 'QR / Wallet', CREDIT: 'Udharo' }[method] || method;
@@ -22,6 +30,7 @@ export function payErrorText(t, code, { forDue = false } = {}) {
       : t('bills.errAmountAboveTotal', { defaultValue: 'Amount is more than the bill total' }),
     methodRequired: t('bills.errMethodRequired', { defaultValue: 'Choose how it was paid' }),
     dateRequired: t('bills.errDateRequired', { defaultValue: 'Choose the payment date' }),
+    chequeNumberRequired: t('bills.errChequeNumber', { defaultValue: 'Write the cheque number' }),
   };
   return texts[code] || '';
 }
@@ -33,6 +42,7 @@ export default function PayNowSection({ kind, value, onChange, total }) {
   const { t } = useTranslation();
   const isSale = kind === 'sales';
   const set = (patch) => onChange({ ...value, ...patch });
+  const banks = useBankAccounts();
   const error = validatePayNow(value, total);
   const paidNow = value.mode === 'FULL' ? round2(total) : value.mode === 'PARTIAL' ? round2(value.amount) : 0;
   const stillDue = Math.max(0, round2(total - paidNow));
@@ -84,16 +94,17 @@ export default function PayNowSection({ kind, value, onChange, total }) {
             </div>
           ) : (
             <div>
-              <Label className="text-xs">{t('bills.reference', { defaultValue: 'Reference no.' })} <span className="text-muted-foreground">({t('bills.optional', { defaultValue: 'optional' })})</span></Label>
+              <ReferenceLabel t={t} cheque={value.method === 'CHEQUE'} />
               <Input className="h-8 text-sm" value={value.reference} onChange={(e) => set({ reference: e.target.value })} placeholder={t('bills.referencePlaceholder', { defaultValue: 'Cheque / transaction no.' })} />
             </div>
           )}
           {value.mode === 'PARTIAL' && (
             <div className="col-span-2">
-              <Label className="text-xs">{t('bills.reference', { defaultValue: 'Reference no.' })} <span className="text-muted-foreground">({t('bills.optional', { defaultValue: 'optional' })})</span></Label>
+              <ReferenceLabel t={t} cheque={value.method === 'CHEQUE'} />
               <Input className="h-8 text-sm" value={value.reference} onChange={(e) => set({ reference: e.target.value })} placeholder={t('bills.referencePlaceholder', { defaultValue: 'Cheque / transaction no.' })} />
             </div>
           )}
+          <MoneyDetails kind={kind} value={value} onChange={set} banks={banks} />
         </div>
       )}
 

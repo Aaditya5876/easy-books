@@ -27,6 +27,9 @@ const SYSTEM_ACCOUNTS = {
   PAYROLL_DEDUCTIONS: 'Other Payroll Deductions',
   CASH_IN_HAND: 'Cash in Hand',
   BANK: 'Bank Account',
+  // A customer's cheque not cleared yet (asset) / our cheque a vendor has not cashed yet (liability).
+  CHEQUES_IN_HAND: 'Cheques in Hand',
+  CHEQUES_ISSUED: 'Cheques Issued (not cleared)',
   BANK_GUARANTEE_ASSET: 'Bank Guarantee — Contingent Asset',
   BANK_GUARANTEE_LIABILITY: 'Bank Guarantee — Contingent Liability',
   FEE_RECEIVABLE: 'Fee Receivable',
@@ -34,6 +37,9 @@ const SYSTEM_ACCOUNTS = {
   // Goods already on the shelf when an item is added (qty × purchase price).
   OPENING_STOCK: 'Opening Stock',
 };
+
+// Ledger name of a company bank account: "Nabil Bank (0012345)".
+export const bankLedgerName = (b: { bankName: string; accountNumber: string }) => `${b.bankName} (${b.accountNumber})`;
 
 @Injectable()
 export class LedgerPostingService {
@@ -263,7 +269,7 @@ export class LedgerPostingService {
     await this.postLines(tx, companyId, {
       date: new Date(payment.dateAd), description: `Payment received for Invoice #${invoice}`, referenceType: 'PAYMENT', referenceId: paymentId,
       lines: [
-        { account: payment.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', debit: cash },
+        { ...(await this.moneyLineTx(tx, companyId, payment.paymentMethod, payment.bankAccountId, 'IN')), debit: cash },
         { account: SYSTEM_ACCOUNTS.TDS_RECEIVABLE, type: 'ASSET', debit: tds, description: `TDS kept back by customer — Invoice #${invoice}` },
         { account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', credit: cash + tds },
       ],
@@ -291,7 +297,7 @@ export class LedgerPostingService {
       date: new Date(payment.dateAd), description: `Payment to vendor for PO #${po}`, referenceType: 'PAYMENT', referenceId: paymentId,
       lines: [
         { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', debit: cash + tds },
-        { account: payment.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', credit: cash },
+        { ...(await this.moneyLineTx(tx, companyId, payment.paymentMethod, payment.bankAccountId, 'OUT')), credit: cash },
         { account: SYSTEM_ACCOUNTS.TDS_PAYABLE, type: 'LIABILITY', credit: tds, description: `TDS kept back — PO #${po}` },
       ],
     });
@@ -328,7 +334,8 @@ export class LedgerPostingService {
     companyId: string,
     entry: {
       date: Date; description: string; referenceType: string; referenceId: string;
-      lines: { account: string; type: string; debit?: number; credit?: number; description?: string }[];
+      // accountId: post to that exact account (a company bank's own ledger account).
+      lines: { account: string; type: string; accountId?: string; debit?: number; credit?: number; description?: string }[];
     },
   ): Promise<void> {
     const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -342,7 +349,7 @@ export class LedgerPostingService {
     const run = async (d: Tx) => {
       const dateBs = adToBs(entry.date);
       for (const l of lines) {
-        const account = await this.getOrCreateSystemAccount(companyId, l.account, l.type, d);
+        const account = l.accountId ? { id: l.accountId } : await this.getOrCreateSystemAccount(companyId, l.account, l.type, d);
         const fresh = await d.ledgerAccount.findUniqueOrThrow({ where: { id: account.id }, select: { currentBalance: true, accountType: true } });
         const delta = this.ledgerDelta(fresh.accountType, l.debit, l.credit);
         await d.ledgerEntry.create({
@@ -846,7 +853,7 @@ export class LedgerPostingService {
   async postReturnNoteTx(
     tx: Tx,
     companyId: string,
-    note: { kind: 'CREDIT' | 'DEBIT'; id: string; number: string; reason: string; partyName: string; date: Date; net: number; vat: number; refund: number; refundMethod: string | null },
+    note: { kind: 'CREDIT' | 'DEBIT'; id: string; number: string; reason: string; partyName: string; date: Date; net: number; vat: number; refund: number; refundMethod: string | null; refundBankAccountId?: string | null },
   ) {
     const referenceType = note.kind === 'CREDIT' ? 'CREDIT_NOTE' : 'DEBIT_NOTE';
     const label = note.kind === 'CREDIT' ? 'Credit Note' : 'Debit Note';
@@ -867,16 +874,99 @@ export class LedgerPostingService {
       referenceType, referenceId: note.id, lines,
     });
     if (note.refund > 0) {
-      const money = note.refundMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK;
+      // A refund by cheque is treated as bank money straight away.
+      const money = await this.moneyLineTx(tx, companyId, note.refundMethod === 'CHEQUE' ? 'BANK_TRANSFER' : (note.refundMethod ?? 'CASH'), note.refundBankAccountId ?? null, 'IN');
       await this.postLines(tx, companyId, {
         date: note.date,
         description: note.kind === 'CREDIT' ? `Refund to ${note.partyName} — ${label} #${note.number}` : `Refund from ${note.partyName} — ${label} #${note.number}`,
         referenceType, referenceId: note.id,
         lines: note.kind === 'CREDIT'
-          ? [{ account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', debit: note.refund }, { account: money, type: 'ASSET', credit: note.refund }]
-          : [{ account: money, type: 'ASSET', debit: note.refund }, { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', credit: note.refund }],
+          ? [{ account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', debit: note.refund }, { ...money, credit: note.refund }]
+          : [{ ...money, debit: note.refund }, { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', credit: note.refund }],
       });
     }
+  }
+
+  // ─── Company bank accounts ─────────────────────────────────────────────────────
+  // Each bank / wallet account the company adds has its own ledger account, so
+  // "Nabil Bank" and "NIC Asia" each show their real balance. Created on first
+  // use; the money already in it (openingBalance) is posted then:
+  //   DR <the bank> / CR Opening Balance Equity.
+  async ensureBankLedgerTx(tx: Tx, companyId: string, bankAccountId: string): Promise<string> {
+    const bank = await tx.bankAccount.findFirst({ where: { id: bankAccountId, companyId } });
+    if (!bank) throw new BadRequestException('Bank account not found');
+    if (bank.ledgerAccountId) return bank.ledgerAccountId;
+    const ledger = await tx.ledgerAccount.create({
+      data: { companyId, accountName: bankLedgerName(bank), accountType: 'ASSET', openingBalance: 0, currentBalance: 0, isSystem: true },
+    });
+    await tx.bankAccount.update({ where: { id: bank.id }, data: { ledgerAccountId: ledger.id } });
+    await this.postBankOpeningTx(tx, companyId, { id: bank.id, ledgerAccountId: ledger.id, name: bankLedgerName(bank), openingBalance: Number(bank.openingBalance), date: bank.createdAt });
+    return ledger.id;
+  }
+
+  // Replaces the bank's opening-balance entry (editing it never doubles it).
+  async postBankOpeningTx(tx: Tx, companyId: string, b: { id: string; ledgerAccountId: string; name: string; openingBalance: number; date: Date }) {
+    await this.reverseEntriesTx(tx, companyId, 'BANK_OPENING', b.id);
+    const amount = Math.round(Number(b.openingBalance) * 100) / 100;
+    if (!amount) return;
+    // A negative opening balance = overdraft.
+    await this.postLines(tx, companyId, {
+      date: b.date, description: `Opening balance — ${b.name}`, referenceType: 'BANK_OPENING', referenceId: b.id,
+      lines: amount > 0
+        ? [{ account: b.name, type: 'ASSET', accountId: b.ledgerAccountId, debit: amount }, { account: SYSTEM_ACCOUNTS.OPENING_BALANCE_EQUITY, type: 'EQUITY', credit: amount }]
+        : [{ account: SYSTEM_ACCOUNTS.OPENING_BALANCE_EQUITY, type: 'EQUITY', debit: -amount }, { account: b.name, type: 'ASSET', accountId: b.ledgerAccountId, credit: -amount }],
+    });
+  }
+
+  // Which bank account money goes through. Given one: it must be this
+  // company's. None given: the only bank (or, for QR / wallet money, the only
+  // account of any kind) is used; with none saved the shared "Bank Account"
+  // (null); with several the user has to choose.
+  async resolveBankAccountIdTx(tx: Tx, companyId: string, bankAccountId: string | null | undefined, method: string): Promise<string | null> {
+    if (bankAccountId) {
+      const bank = await tx.bankAccount.findFirst({ where: { id: bankAccountId, companyId }, select: { id: true } });
+      if (!bank) throw new BadRequestException('Bank account not found');
+      return bank.id;
+    }
+    if (method === 'CASH' || method === 'CREDIT') return null;
+    const wallet = method === 'QR' || method === 'WALLET';
+    const banks = await tx.bankAccount.findMany({ where: { companyId, ...(wallet ? {} : { paymentType: 'BANK' }) }, select: { id: true } });
+    if (banks.length === 1) return banks[0].id;
+    if (banks.length > 1) throw new BadRequestException(wallet ? 'Choose which bank / wallet account' : 'Choose which bank account');
+    return null;
+  }
+
+  // The money side of a payment: Cash in Hand, Cheques in Hand / Issued for a
+  // cheque not cleared yet, or the bank (its own account, else "Bank Account").
+  async moneyLineTx(tx: Tx | undefined, companyId: string, method: string, bankAccountId: string | null | undefined, direction: 'IN' | 'OUT') {
+    if (method === 'CASH') return { account: SYSTEM_ACCOUNTS.CASH_IN_HAND, type: 'ASSET' };
+    if (method === 'CHEQUE') {
+      return direction === 'IN'
+        ? { account: SYSTEM_ACCOUNTS.CHEQUES_IN_HAND, type: 'ASSET' }
+        : { account: SYSTEM_ACCOUNTS.CHEQUES_ISSUED, type: 'LIABILITY' };
+    }
+    return this.bankLineTx(tx, companyId, bankAccountId);
+  }
+
+  async bankLineTx(tx: Tx | undefined, companyId: string, bankAccountId: string | null | undefined): Promise<{ account: string; type: string; accountId?: string }> {
+    if (!bankAccountId) return { account: SYSTEM_ACCOUNTS.BANK, type: 'ASSET' };
+    const run = (d: Tx) => this.ensureBankLedgerTx(d, companyId, bankAccountId);
+    const accountId = tx ? await run(tx) : await this.prisma.$transaction(run);
+    return { account: 'bank', type: 'ASSET', accountId };
+  }
+
+  // A cheque clears: the money really moves.
+  //   received: DR the bank / CR Cheques in Hand       issued: DR Cheques Issued / CR the bank
+  async postChequeClearTx(tx: Tx, companyId: string, c: { id: string; number: string; partyName: string; amount: number; received: boolean; bankAccountId: string | null; date: Date }) {
+    const bank = await this.bankLineTx(tx, companyId, c.bankAccountId);
+    await this.postLines(tx, companyId, {
+      date: c.date,
+      description: c.received ? `Cheque ${c.number} from ${c.partyName} cleared` : `Cheque ${c.number} to ${c.partyName} cleared`,
+      referenceType: 'CHEQUE', referenceId: c.id,
+      lines: c.received
+        ? [{ ...bank, debit: c.amount }, { account: SYSTEM_ACCOUNTS.CHEQUES_IN_HAND, type: 'ASSET', credit: c.amount }]
+        : [{ account: SYSTEM_ACCOUNTS.CHEQUES_ISSUED, type: 'LIABILITY', debit: c.amount }, { ...bank, credit: c.amount }],
+    });
   }
 
   // ─── Opening stock ────────────────────────────────────────────────────────────

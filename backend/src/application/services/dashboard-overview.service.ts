@@ -47,7 +47,17 @@ export class DashboardOverviewService {
         where: { companyId, accountType: { in: ['INCOME', 'EXPENSE', 'ASSET'] } },
         select: { id: true, accountName: true, accountType: true, costBehavior: true, contactId: true, currentBalance: true },
       }),
-      this.prisma.bankAccount.findMany({ where: { companyId }, select: { id: true, bankName: true, accountNumber: true, paymentType: true, currentBalance: true }, orderBy: { bankName: 'asc' } }),
+      // Each bank's balance is its ledger account's (money in and out through it).
+      this.prisma.bankAccount.findMany({ where: { companyId }, select: { id: true, bankName: true, accountNumber: true, paymentType: true, currentBalance: true, ledgerAccount: { select: { currentBalance: true } } }, orderBy: { bankName: 'asc' } })
+        .then(async (rows) => {
+          const list = rows.map(({ ledgerAccount, ...b }) => ({ ...b, currentBalance: ledgerAccount ? ledgerAccount.currentBalance : b.currentBalance }));
+          // Bank money not tied to a saved account (before banks were added, or with none saved).
+          const shared = await this.prisma.ledgerAccount.findFirst({ where: { companyId, accountName: 'Bank Account', isSystem: true }, select: { id: true, currentBalance: true } });
+          if (shared && Math.abs(Number(shared.currentBalance)) > 0.005) {
+            list.push({ id: shared.id, bankName: 'Bank (no account chosen)', accountNumber: '', paymentType: 'BANK', currentBalance: shared.currentBalance });
+          }
+          return list;
+        }),
       this.prisma.inventoryItem.findMany({
         where: { companyId, deletedAt: null },
         select: { id: true, itemName: true, partNumber: true, quantity: true, unit: true, unitPurchasePrice: true, unitSellingPrice: true, lowStockThreshold: true, createdAt: true, batchNo: true, expiryDate: true, expiryAlertDays: true },
@@ -69,14 +79,15 @@ export class DashboardOverviewService {
         },
       }),
       this.prisma.transaction.findMany({ where: { companyId, status: 'COMPLETED', dateAd: fy }, select: { dateAd: true, category: true, amount: true } }),
+      // Pay-later transactions, and cheque ones made before cheques were tracked on their own.
       this.prisma.transaction.findMany({
-        where: { companyId, status: 'PENDING', type: { in: ['CHEQUE', 'CREDIT'] } },
+        where: { companyId, status: 'PENDING', type: { in: ['CHEQUE', 'CREDIT'] }, NOT: { id: { in: (await this.prisma.cheque.findMany({ where: { companyId, referenceType: 'TRANSACTION' }, select: { referenceId: true } })).map((c) => c.referenceId!).filter(Boolean) } } },
         select: { id: true, type: true, category: true, amount: true, partyName: true, reference: true, description: true, dateAd: true, createdAt: true, bankAccount: { select: { bankName: true } } },
         orderBy: { dateAd: 'asc' },
       }),
       this.prisma.cheque.findMany({
         where: { companyId, status: { in: ['ISSUED', 'DEPOSITED'] } },
-        select: { id: true, chequeNumber: true, partyName: true, amount: true, dateAd: true, createdAt: true, isReceivable: true, status: true, notes: true, bankAccount: { select: { bankName: true } } },
+        select: { id: true, chequeNumber: true, partyName: true, amount: true, dateAd: true, issueDate: true, createdAt: true, isReceivable: true, status: true, notes: true, bankAccount: { select: { bankName: true } } },
         orderBy: { dateAd: 'asc' },
       }),
       isSchool
@@ -246,7 +257,7 @@ export class DashboardOverviewService {
         receivable: c.isReceivable,
         row: reminder({
           id: c.id, source: 'cheque', kind: 'CHEQUE', receivable: c.isReceivable, partyName: c.partyName,
-          chequeNumber: c.chequeNumber, amount: c.amount, chequeDate: c.dateAd, issuedDate: c.createdAt,
+          chequeNumber: c.chequeNumber, amount: c.amount, chequeDate: c.dateAd, issuedDate: c.issueDate ?? c.createdAt,
           bankName: c.bankAccount?.bankName ?? null, description: c.notes,
         }),
       })),

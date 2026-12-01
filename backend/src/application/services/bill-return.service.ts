@@ -24,7 +24,7 @@ export interface ReturnInput {
   reason: string;
   lines?: { orderItemId: string; quantity: number }[];
   amount?: number; // before VAT, when no lines
-  refund?: { amount: number; paymentMethod: string } | null;
+  refund?: { amount: number; paymentMethod: string; bankAccountId?: string } | null;
   notes?: string;
 }
 
@@ -154,10 +154,12 @@ export class BillReturnService {
       const overpaid = r2(Math.max(0, -before.due));
       let refund = 0;
       let refundMethod: string | null = null;
+      let refundBankAccountId: string | null = null;
       if (input.refund && Number(input.refund.amount) > 0) {
         refund = r2(Number(input.refund.amount));
         refundMethod = input.refund.paymentMethod;
         if (!['CASH', 'BANK_TRANSFER', 'CHEQUE', 'QR'].includes(refundMethod)) throw new BadRequestException('Refund method must be CASH, BANK_TRANSFER, CHEQUE or QR');
+        refundBankAccountId = await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, input.refund.bankAccountId, refundMethod === 'CHEQUE' ? 'BANK_TRANSFER' : refundMethod);
         if (refund > overpaid + EPS) {
           throw new BadRequestException(overpaid <= EPS ? 'Nothing to refund: the bill was not paid more than what is left' : `Refund is more than was paid in excess (NPR ${overpaid})`);
         }
@@ -199,7 +201,7 @@ export class BillReturnService {
       }
 
       await this.ledgerPosting.postReturnNoteTx(tx, companyId, {
-        kind, id: note.id, number, reason, partyName, date, net, vat, refund, refundMethod,
+        kind, id: note.id, number, reason, partyName, date, net, vat, refund, refundMethod, refundBankAccountId,
       });
       return note;
     }, { timeout: 15000 });

@@ -12,7 +12,8 @@ import { formatDate } from '@/lib/utils';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validatePayment } from '@/lib/bills';
 import BillStatusBadge from './BillStatusBadge';
-import { paymentMethodLabel, payErrorText } from './PayNowSection';
+import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
+import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
 
 const localToday = () => new Date().toLocaleDateString('en-CA');
 const asRow = (b) => ({
@@ -31,7 +32,8 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
   const api = isSale ? salesApi : purchaseApi;
   const saveKey = useIdempotencyKey();
   const [bill, setBill] = useState(null);
-  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '' });
+  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '' });
+  const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -46,7 +48,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
     setBill(null);
     setTouched(false);
     load()
-      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '' }))
+      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '' }))
       .catch((err) => toast.error(apiErrorMessage(err, t('bills.loadFailed', { defaultValue: 'Could not load this bill' }))));
   }, [open, billId]);
 
@@ -68,6 +70,8 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
         paymentMethod: form.method,
         dateAd: form.date,
         ...(form.reference.trim() ? { referenceNumber: form.reference.trim() } : {}),
+        ...(form.method !== 'CASH' && form.bank_account_id ? { bankAccountId: form.bank_account_id } : {}),
+        ...(form.method === 'CHEQUE' && form.cheque_date ? { chequeDate: form.cheque_date } : {}),
       }, { idempotencyKey: saveKey.key });
       saveKey.renew();
       toast.success(isSale ? t('bills.receivedToast', { defaultValue: 'Payment received' }) : t('bills.paidToast', { defaultValue: 'Payment recorded' }));
@@ -167,10 +171,18 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                     </Select>
                   </div>
                   <div>
-                    <Label className="text-xs">{t('bills.reference', { defaultValue: 'Reference no.' })}</Label>
+                    <ReferenceLabel t={t} cheque={form.method === 'CHEQUE'} />
                     <Input className="h-8 text-sm" value={form.reference} onChange={(e) => setForm({ ...form, reference: e.target.value })} placeholder={t('bills.referencePlaceholder', { defaultValue: 'Cheque / transaction no.' })} />
                   </div>
+                  <MoneyDetails kind={kind} value={form} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} banks={banks} />
                 </div>
+                {form.method === 'CHEQUE' && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {isSale
+                      ? t('bills.chequeReceivedHint', { defaultValue: 'The bill is settled now; the money reaches the bank when the cheque clears (Accounts → Cheques). If it bounces, the bill is owed again.' })
+                      : t('bills.chequeIssuedHint', { defaultValue: 'The bill is settled now; the bank goes down when the vendor cashes the cheque (Accounts → Cheques).' })}
+                  </p>
+                )}
                 {preview && preview.tds > 0 && (
                   <p className="text-xs text-muted-foreground">
                     {t('bills.tdsOnPayment', { tds: npr(preview.tds), settles: npr(preview.settles), defaultValue: 'TDS kept back on this payment: {{tds}} — clears {{settles}} of the bill.' })}

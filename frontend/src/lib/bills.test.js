@@ -165,3 +165,20 @@ describe('returns (credit / debit notes)', () => {
     expect(tdsPreview(row, 6690)).toEqual({ tds: 90, settles: 6780 });
   });
 });
+
+describe('bank and cheque on a payment', () => {
+  it('sends which bank, and for a cheque its date; never a bank for cash', () => {
+    expect(buildPayNow({ mode: 'FULL', method: 'BANK_TRANSFER', reference: '', bank_account_id: 'b1' }))
+      .toEqual({ type: 'FULL', paymentMethod: 'BANK_TRANSFER', bankAccountId: 'b1' });
+    expect(buildPayNow({ mode: 'FULL', method: 'CHEQUE', reference: '0012', bank_account_id: 'b1', cheque_date: '2026-12-20' }))
+      .toEqual({ type: 'FULL', paymentMethod: 'CHEQUE', referenceNumber: '0012', bankAccountId: 'b1', chequeDate: '2026-12-20' });
+    expect(buildPayNow({ mode: 'FULL', method: 'CASH', reference: '', bank_account_id: 'b1' }))
+      .toEqual({ type: 'FULL', paymentMethod: 'CASH' });
+  });
+
+  it('a cheque needs its number', () => {
+    expect(validatePayNow({ mode: 'FULL', method: 'CHEQUE', reference: ' ' }, 100)).toBe('chequeNumberRequired');
+    expect(validatePayment({ amount: '100', method: 'CHEQUE', date: '2026-12-01', reference: '' }, 100)).toBe('chequeNumberRequired');
+    expect(validatePayment({ amount: '100', method: 'CHEQUE', date: '2026-12-01', reference: 'C1' }, 100)).toBeNull();
+  });
+});
