@@ -486,6 +486,10 @@ model Employee {
   // MALE | FEMALE | OTHER — women get the 10% income-tax rebate on salary.
   gender                String?
   dateOfJoining         DateTime?
+  // Last day worked (left / leaving): salary that month is for the days up to it.
+  lastWorkingDate       DateTime?
+  // In SSF? null = follow the company's payroll setting.
+  ssfEnrolled           Boolean?
   basicSalary           Decimal        @default(0) @db.Decimal(12, 2)
   allowances            Json? // { "transport": 2000, "food": 1500, ... }
   bankName              String?
@@ -609,6 +613,15 @@ model Payroll {
   otherDeductions          Decimal       @default(0) @db.Decimal(12, 2)
   netSalary                Decimal       @db.Decimal(12, 2)
   isDashainBonus           Boolean       @default(false)
+  // Dashain bonus paid this month (one month's basic, in proportion when served under a year).
+  bonusAmount              Decimal       @default(0) @db.Decimal(12, 2)
+  // Joined / left during the month: salary is for payableDays of monthDays.
+  payableDays              Int?
+  monthDays                Int?
+  // How the net salary was paid: CASH or a bank method, and which bank.
+  paymentMethod            String?
+  bankAccountId            String?
+  bankAccount              BankAccount?  @relation(fields: [bankAccountId], references: [id])
   isOnHold                 Boolean       @default(false)
   holdReason               String?
   status                   PayrollStatus @default(PENDING)
@@ -643,6 +656,7 @@ model BankAccount {
   ledgerAccount   LedgerAccount?  @relation(fields: [ledgerAccountId], references: [id])
   openingBalance  Decimal         @default(0) @db.Decimal(14, 2)
   bankGuarantees  BankGuarantee[]
+  payrolls        Payroll[]
   payments        Payment[]
   transactions    Transaction[]
   cheques         Cheque[]

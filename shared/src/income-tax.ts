@@ -61,3 +61,29 @@ export function monthlySalaryTax(input: {
   const tax = annualIncomeTax(annualIncome - deduction, { sstWaived: !!input.ssfContributor, female: !!input.female });
   return round2(tax / 12);
 }
+
+// Extra tax for one-off pay in a month (Dashain bonus, overtime — or less pay
+// for absent days, as a negative amount). The regular salary is projected
+// over the year as in monthlySalaryTax; the one-off amount is added ONCE to
+// that year (not × 12), so it is taxed at the band it really falls in.
+// Returns the tax on the extra (negative when the extra is negative).
+export function salaryTaxOnExtra(input: {
+  monthlyGross: number;
+  employeeRetirement?: number;
+  employerRetirement?: number;
+  ssfContributor?: boolean;
+  female?: boolean;
+}, extra: number): number {
+  const amount = Number(extra) || 0;
+  if (!amount) return 0;
+  const gross = Math.max(0, Number(input.monthlyGross) || 0);
+  const employee = Math.max(0, Number(input.employeeRetirement) || 0);
+  const employer = Math.max(0, Number(input.employerRetirement) || 0);
+  const opts = { sstWaived: !!input.ssfContributor, female: !!input.female };
+  const taxable = (income: number) => {
+    const deduction = Math.min((employee + employer) * 12, Math.max(0, income) * RETIREMENT_DEDUCTION_SHARE, RETIREMENT_DEDUCTION_CAP);
+    return Math.max(0, income - deduction);
+  };
+  const annualIncome = (gross + employer) * 12;
+  return round2(annualIncomeTax(taxable(annualIncome + amount), opts) - annualIncomeTax(taxable(annualIncome), opts));
+}

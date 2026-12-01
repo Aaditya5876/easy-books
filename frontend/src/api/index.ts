@@ -152,7 +152,10 @@ export const payrollApi = {
   calculate: (employeeId: string, month: string) =>
     apiClient.post('/api/v1/payroll/calculate', { companyId: companyId(), employeeId, month }),
   process: (month: string) => apiClient.post('/api/v1/payroll/process', { companyId: companyId(), month }),
-  markPaid: (id: string) => apiClient.patch(`/api/v1/payroll/${id}/mark-paid`, {}, { params: { companyId: companyId() } }),
+  // pay: { paymentMethod: CASH | BANK_TRANSFER | QR, bankAccountId? }
+  markPaid: (id: string, pay: object = {}) => apiClient.patch(`/api/v1/payroll/${id}/mark-paid`, pay, { params: { companyId: companyId() } }),
+  // "Pay all": every worked-out, not-on-hold payslip of the month.
+  payMonth: (month: string, pay: object = {}) => apiClient.post('/api/v1/payroll/pay-month', { month, ...pay }, { params: { companyId: companyId() } }),
   setHold: (id: string, isOnHold: boolean, holdReason?: string) =>
     apiClient.patch(`/api/v1/payroll/${id}/hold`, { isOnHold, holdReason }, { params: { companyId: companyId() } }),
   adjust: (id: string, otherDeductions: number) =>

@@ -1,4 +1,4 @@
-import { annualIncomeTax, monthlySalaryTax, INCOME_TAX_FY } from '@easy-books/shared';
+import { annualIncomeTax, monthlySalaryTax, salaryTaxOnExtra, INCOME_TAX_FY } from '@easy-books/shared';
 
 // Nepal personal income tax, FY 2083/84 (Finance Act 2083): one table for
 // everyone (the married/couple table was removed): 1% (Social Security Tax)
@@ -69,5 +69,28 @@ describe('Income tax FY 2083/84', () => {
     it('female rebate on the payslip', () => {
       expect(monthlySalaryTax({ monthlyGross: 150_000, female: true })).toBe(9_000);
     });
+  });
+});
+
+// One-off pay (Dashain bonus, overtime) is added once to the projected year and
+// taxed at the band it falls in — worked by hand from the FY 2083/84 table.
+describe('salaryTaxOnExtra — bonus / overtime / absences in one month', () => {
+  it('Rs 1,50,000 a month (year 18 lakh, in the 20% band): a 1,50,000 bonus costs 30,000', () => {
+    expect(salaryTaxOnExtra({ monthlyGross: 150_000 }, 150_000)).toBe(30_000);
+  });
+  it('a bonus crossing a band: 80,000 a month + 80,000 bonus → 40,000 at 1% + 40,000 at 10% = 4,400', () => {
+    expect(salaryTaxOnExtra({ monthlyGross: 80_000 }, 80_000)).toBe(4_400);
+  });
+  it('absent days reduce it: −10,000 at 20% = −2,000', () => {
+    expect(salaryTaxOnExtra({ monthlyGross: 150_000 }, -10_000)).toBe(-2_000);
+  });
+  it('women get the 10% rebate on it too', () => {
+    expect(salaryTaxOnExtra({ monthlyGross: 150_000, female: true }, 150_000)).toBe(27_000);
+  });
+  it('SSF contributor: taxable 10.68 lakh → 11.68 lakh, all in the 10% band (1% waived) = 10,000', () => {
+    expect(salaryTaxOnExtra({ monthlyGross: 100_000, employeeRetirement: 11_000, employerRetirement: 20_000, ssfContributor: true }, 100_000)).toBe(10_000);
+  });
+  it('nothing extra, nothing to add', () => {
+    expect(salaryTaxOnExtra({ monthlyGross: 150_000 }, 0)).toBe(0);
   });
 });

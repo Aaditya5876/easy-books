@@ -18,9 +18,14 @@ const employeeBaseFields = {
   phone: z.string().optional(),
   email: optionalEmail(), // blank = no email
   address: z.string().optional(),
-  panNumber: z.string().optional(),
+  // Nepal PAN: 9 digits (blank = none).
+  panNumber: z.string().trim().regex(/^(\d{9})?$/, 'PAN must be 9 digits').optional().nullable(),
   gender: EmployeeGenderEnum.optional().nullable(),
-  dateOfJoining: z.string().optional(),
+  dateOfJoining: z.string().optional().nullable(),
+  // Last day worked (left / leaving); salary that month is for the days up to it.
+  lastWorkingDate: z.string().optional().nullable(),
+  // In SSF? null = follow the company's payroll setting.
+  ssfEnrolled: z.boolean().optional().nullable(),
   basicSalary: z.number().nonnegative().default(0),
   allowances: z.record(z.string(), z.number()).optional(),
   bankName: z.string().optional(),
@@ -36,7 +41,10 @@ const employeeBaseFields = {
 // PART_TIME without contractedHoursPerDay would leave attendance-based salary
 // deduction with no basis to compute their shortfall — reject it here instead
 // of silently falling back to the full-time standard (wrong for a part-timer).
-const requiresContractedHoursForPartTime = (data: { employmentType?: string; contractedHoursPerDay?: number }, ctx: z.RefinementCtx) => {
+const requiresContractedHoursForPartTime = (data: { employmentType?: string; contractedHoursPerDay?: number; dateOfJoining?: string | null; lastWorkingDate?: string | null }, ctx: z.RefinementCtx) => {
+  if (data.dateOfJoining && data.lastWorkingDate && data.lastWorkingDate.slice(0, 10) < data.dateOfJoining.slice(0, 10)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Last working day can't be before the joining date", path: ['lastWorkingDate'] });
+  }
   if (data.employmentType === 'PART_TIME' && data.contractedHoursPerDay == null) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

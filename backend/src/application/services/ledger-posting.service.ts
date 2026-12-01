@@ -2,7 +2,7 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
-import { adToBs, bsFiscalYearOfAd } from '@easy-books/shared';
+import { adToBs, bsFiscalYearOfAd, bsToAd } from '@easy-books/shared';
 
 type Tx = Prisma.TransactionClient;
 
@@ -471,99 +471,31 @@ export class LedgerPostingService {
     });
     if (!payroll) return;
 
-    const date = new Date();
-    const dateBs = adToBs(date);
-
-    // Effective gross = gross - absent/short-hours deductions + overtime + dashain bonus
-    const dashainBonus = payroll.isDashainBonus ? Number(payroll.basicSalary) : 0;
+    // Booked in the month it is for: its last day (or today, while the month is still running).
+    const date = payrollDate(payroll.month);
+    // Salary earned = gross − absent / short-hours deductions + overtime + Dashain bonus.
+    const bonus = Number(payroll.bonusAmount);
     const effectiveGross = Number(payroll.grossSalary) - Number(payroll.absentDeduction) - Number(payroll.hoursShortfallDeduction)
-      + Number(payroll.overtimeAmount) + dashainBonus;
-    // Withheld from the employee (advance recovery, fines...) — owed elsewhere,
-    // not to the employee, so it gets its own credit line and the entry balances.
-    const otherDeductions = Number(payroll.otherDeductions ?? 0);
-
-    const [salaryExpense, ssfExpense, ssfPayable, taxPayable, salaryPayable] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.SALARY_EXPENSE, 'EXPENSE'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.SSF_EXPENSE, 'EXPENSE'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.SSF_PAYABLE, 'LIABILITY'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.TAX_PAYABLE, 'LIABILITY'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.SALARY_PAYABLE, 'LIABILITY'),
-    ]);
-
-    const totalSsf = Number(payroll.ssfEmployee) + Number(payroll.ssfEmployer);
-    const desc = `Payroll ${payroll.month} — ${payroll.employee.name}`;
-
-    // DR Salary Expense — effective gross paid (incl. dashain bonus, excl. absent deductions)
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: salaryExpense.id, dateAd: date, dateBs,
-        description: desc,
-        debit: effectiveGross, credit: 0,
-        balance: Number(salaryExpense.currentBalance) + effectiveGross,
-        referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId, isAutoPosted: true,
-      },
+      + Number(payroll.overtimeAmount) + bonus;
+    const ssfEmployer = Number(payroll.ssfEmployer);
+    const totalSsf = Number(payroll.ssfEmployee) + ssfEmployer;
+    const who = `${payroll.month} — ${payroll.employee.name}`;
+    // DR Salary Expense (earned) + DR SSF Expense (employer's share)
+    //   / CR SSF Payable (both shares) + CR Tax Payable (salary tax) + CR Salary Payable (net)
+    //   + CR Other Payroll Deductions (advance recovery, fines… withheld for someone else)
+    await this.postLines(tx, companyId, {
+      date, description: `Payroll ${who}`, referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId,
+      lines: [
+        { account: SYSTEM_ACCOUNTS.SALARY_EXPENSE, type: 'EXPENSE', debit: effectiveGross },
+        { account: SYSTEM_ACCOUNTS.SSF_EXPENSE, type: 'EXPENSE', debit: ssfEmployer, description: `SSF Employer Contribution ${who}` },
+        { account: SYSTEM_ACCOUNTS.SSF_PAYABLE, type: 'LIABILITY', credit: totalSsf, description: `SSF Payable ${who}` },
+        { account: SYSTEM_ACCOUNTS.TAX_PAYABLE, type: 'LIABILITY', credit: Number(payroll.pit), description: `PIT Withheld ${who}` },
+        { account: SYSTEM_ACCOUNTS.SALARY_PAYABLE, type: 'LIABILITY', credit: Number(payroll.netSalary), description: `Net Salary Payable ${who}` },
+        { account: SYSTEM_ACCOUNTS.PAYROLL_DEDUCTIONS, type: 'LIABILITY', credit: Number(payroll.otherDeductions ?? 0), description: `Other Deductions ${who}` },
+      ],
     });
-    // DR SSF Expense — employer's contribution (additional cost to company)
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: ssfExpense.id, dateAd: date, dateBs,
-        description: `SSF Employer Contribution ${payroll.month} — ${payroll.employee.name}`,
-        debit: Number(payroll.ssfEmployer), credit: 0,
-        balance: Number(ssfExpense.currentBalance) + Number(payroll.ssfEmployer),
-        referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId, isAutoPosted: true,
-      },
-    });
-    // CR SSF Payable — total SSF (employee + employer) owed to SSF board
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: ssfPayable.id, dateAd: date, dateBs,
-        description: `SSF Payable ${payroll.month} — ${payroll.employee.name}`,
-        debit: 0, credit: totalSsf,
-        balance: Number(ssfPayable.currentBalance) + totalSsf,
-        referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId, isAutoPosted: true,
-      },
-    });
-    // CR Tax Payable — PIT withheld from employee
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: taxPayable.id, dateAd: date, dateBs,
-        description: `PIT Withheld ${payroll.month} — ${payroll.employee.name}`,
-        debit: 0, credit: Number(payroll.pit),
-        balance: Number(taxPayable.currentBalance) + Number(payroll.pit),
-        referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId, isAutoPosted: true,
-      },
-    });
-    // CR Salary Payable — net salary now owed to the employee (not yet disbursed)
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: salaryPayable.id, dateAd: date, dateBs,
-        description: `Net Salary Payable ${payroll.month} — ${payroll.employee.name}`,
-        debit: 0, credit: Number(payroll.netSalary),
-        balance: Number(salaryPayable.currentBalance) + Number(payroll.netSalary),
-        referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId, isAutoPosted: true,
-      },
-    });
-
-    await tx.ledgerAccount.update({ where: { id: salaryExpense.id }, data: { currentBalance: { increment: effectiveGross } } });
-    await tx.ledgerAccount.update({ where: { id: ssfExpense.id }, data: { currentBalance: { increment: Number(payroll.ssfEmployer) } } });
-    await tx.ledgerAccount.update({ where: { id: ssfPayable.id }, data: { currentBalance: { increment: totalSsf } } });
-    await tx.ledgerAccount.update({ where: { id: taxPayable.id }, data: { currentBalance: { increment: Number(payroll.pit) } } });
-    await tx.ledgerAccount.update({ where: { id: salaryPayable.id }, data: { currentBalance: { increment: Number(payroll.netSalary) } } });
-
-    if (otherDeductions > 0) {
-      const deductions = await this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.PAYROLL_DEDUCTIONS, 'LIABILITY');
-      await tx.ledgerEntry.create({
-        data: {
-          companyId, accountId: deductions.id, dateAd: date, dateBs,
-          description: `Other Deductions ${payroll.month} — ${payroll.employee.name}`,
-          debit: 0, credit: otherDeductions,
-          balance: Number(deductions.currentBalance) + otherDeductions,
-          referenceType: 'PAYROLL_ACCRUAL', referenceId: payrollId, isAutoPosted: true,
-        },
-      });
-      await tx.ledgerAccount.update({ where: { id: deductions.id }, data: { currentBalance: { increment: otherDeductions } } });
-    }
   }
+
 
   // Reverses the accrual for a payroll row (used when recalculating a not-yet-paid
   // payroll — attendance/adjustments changed the numbers, so the old accrual must
@@ -576,7 +508,7 @@ export class LedgerPostingService {
     return this.prisma.$transaction((tx) => this.postPayrollSettlementTx(tx, companyId, payrollId));
   }
 
-  // DR Salary Payable, CR Cash — clears the liability the accrual created,
+  // DR Salary Payable, CR Cash / bank — clears the liability the accrual created,
   // via the actual disbursement. Called from markAsPaid(), still a manual,
   // per-employee action.
   async postPayrollSettlementTx(tx: Tx, companyId: string, payrollId: string): Promise<void> {
@@ -585,35 +517,17 @@ export class LedgerPostingService {
       include: { employee: { select: { name: true } } },
     });
     if (!payroll) return;
-
-    const date = new Date();
-    const dateBs = adToBs(date);
+    // DR Salary Payable / CR Cash in Hand or the bank it was paid from — on the day it is paid.
+    const money = await this.moneyLineTx(tx, companyId, payroll.paymentMethod ?? 'CASH', payroll.bankAccountId, 'OUT');
     const amount = Number(payroll.netSalary);
-
-    const [salaryPayable, cashAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.SALARY_PAYABLE, 'LIABILITY'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.CASH_IN_HAND, 'ASSET'),
-    ]);
-    const desc = `Net Salary Paid ${payroll.month} — ${payroll.employee.name}`;
-
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: salaryPayable.id, dateAd: date, dateBs, description: desc,
-        debit: amount, credit: 0,
-        balance: Number(salaryPayable.currentBalance) - amount,
-        referenceType: 'PAYROLL', referenceId: payrollId, isAutoPosted: true,
-      },
+    await this.postLines(tx, companyId, {
+      date: new Date(), description: `Net Salary Paid ${payroll.month} — ${payroll.employee.name}`,
+      referenceType: 'PAYROLL', referenceId: payrollId,
+      lines: [
+        { account: SYSTEM_ACCOUNTS.SALARY_PAYABLE, type: 'LIABILITY', debit: amount },
+        { ...money, credit: amount },
+      ],
     });
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: cashAccount.id, dateAd: date, dateBs, description: desc,
-        debit: 0, credit: amount,
-        balance: Number(cashAccount.currentBalance) - amount,
-        referenceType: 'PAYROLL', referenceId: payrollId, isAutoPosted: true,
-      },
-    });
-    await tx.ledgerAccount.update({ where: { id: salaryPayable.id }, data: { currentBalance: { decrement: amount } } });
-    await tx.ledgerAccount.update({ where: { id: cashAccount.id }, data: { currentBalance: { decrement: amount } } });
   }
 
   // ─── Bank Guarantee ───────────────────────────────────────────────────────────
@@ -1076,4 +990,14 @@ export class LedgerPostingService {
       },
     });
   }
+}
+
+// A payslip is booked on its BS month's last day, or today while that month is still running.
+function payrollDate(month: string): Date {
+  const [y, m] = month.split('-').map(Number);
+  const next = bsToAd(`${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01`);
+  // bsToAd gives local midnight: read its local calendar day, then step back one day.
+  const lastDay = new Date(Date.UTC(next.getFullYear(), next.getMonth(), next.getDate() - 1));
+  const today = new Date(`${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date())}T00:00:00Z`);
+  return lastDay < today ? lastDay : today;
 }

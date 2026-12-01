@@ -1,5 +1,5 @@
 import { createWithEmployeeId } from './self-service-employee.util';
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { CreateEmployeeDTO, UpdateEmployeeDTO } from '@easy-books/shared';
@@ -66,14 +66,15 @@ export class EmployeeServiceImpl {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     const name = dto.name?.trim();
     const typed = dto.employeeId?.trim();
-    const dateOfJoining = dto.dateOfJoining ? new Date(dto.dateOfJoining) : undefined;
+    const dates = employeeDates(dto);
+    const panNumber = dto.panNumber?.trim() || null;
     if (typed) {
       await this.assertEmployeeIdFree(dto.companyId, typed);
-      return this.prisma.employee.create({ data: { ...dto, name, employeeId: typed, dateOfJoining } as any });
+      return this.prisma.employee.create({ data: { ...dto, name, employeeId: typed, panNumber, ...dates } as any });
     }
     // No ID typed: the next free EMP-number (shared with auto-created records).
     return createWithEmployeeId(this.prisma, dto.companyId, (employeeId) =>
-      this.prisma.employee.create({ data: { ...dto, name, employeeId, dateOfJoining } as any }));
+      this.prisma.employee.create({ data: { ...dto, name, employeeId, panNumber, ...dates } as any }));
   }
 
   async update(id: string, companyId: string, dto: UpdateEmployeeDTO) {
@@ -87,12 +88,35 @@ export class EmployeeServiceImpl {
     }
     const name = dto.name?.trim();
     const { employeeId: _typedId, ...rest } = dto;
-    return this.prisma.employee.update({ where: { id }, data: { ...rest, ...(name !== undefined ? { name } : {}), ...(employeeId !== undefined ? { employeeId } : {}) } as any });
+    const dates = employeeDates(dto);
+    const joining = dates.dateOfJoining !== undefined ? dates.dateOfJoining : existing.dateOfJoining;
+    const last = dates.lastWorkingDate !== undefined ? dates.lastWorkingDate : existing.lastWorkingDate;
+    if (joining && last && last < joining) throw new BadRequestException("Last working day can't be before the joining date");
+    return this.prisma.employee.update({
+      where: { id },
+      data: {
+        ...rest, ...dates,
+        ...(dto.panNumber !== undefined ? { panNumber: dto.panNumber?.trim() || null } : {}),
+        ...(name !== undefined ? { name } : {}), ...(employeeId !== undefined ? { employeeId } : {}),
+      } as any,
+    });
   }
 
   async remove(id: string, companyId: string) {
     const emp = await this.prisma.employee.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!emp) throw new NotFoundException('Employee not found');
+    // Salary worked out but not paid yet would be hidden with them.
+    const unpaid = await this.prisma.payroll.count({ where: { companyId, employeeId: id, status: { in: ['PROCESSED', 'ON_HOLD', 'PENDING'] } } });
+    if (unpaid) throw new BadRequestException(`Can't delete ${emp.name}: ${unpaid} salary month(s) not paid yet — pay them in Payroll first`);
     return this.prisma.employee.update({ where: { id }, data: { deletedAt: new Date() } });
   }
+}
+
+// "2026-12-10" from the form → a date ('' / null clears it; missing keeps it).
+function employeeDates(dto: { dateOfJoining?: string | null; lastWorkingDate?: string | null }) {
+  const one = (v: string | null | undefined) => (v === undefined ? undefined : v ? new Date(`${v.slice(0, 10)}T00:00:00Z`) : null);
+  const out: { dateOfJoining?: Date | null; lastWorkingDate?: Date | null } = {};
+  if (dto.dateOfJoining !== undefined) out.dateOfJoining = one(dto.dateOfJoining);
+  if (dto.lastWorkingDate !== undefined) out.lastWorkingDate = one(dto.lastWorkingDate);
+  return out;
 }

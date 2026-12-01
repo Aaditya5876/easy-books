@@ -3,7 +3,8 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { QUEUE_NAMES } from '../../../core/queue/bull.client';
-import { adToBs, bsToAd, monthlySalaryTax } from '@easy-books/shared';
+import { adToBs, bsToAd, monthlySalaryTax, salaryTaxOnExtra } from '@easy-books/shared';
+import { nepalToday } from '../../../core/utils/bills-due';
 import { LedgerPostingService } from './ledger-posting.service';
 import { NotificationServiceImpl } from './notification.service.impl';
 
@@ -84,9 +85,19 @@ export class PayrollEngineService {
   // Who gets a payslip on "Generate Payroll": active, not deleted, and with
   // something to pay. Deleted employees kept status ACTIVE and were still paid;
   // logins' auto-created employee records (salary 0) got empty NPR 0 payslips.
-  private async payableEmployees(companyId: string) {
+  // Everyone who worked any day of the month: active, or left during / after
+  // it (last working day set), and joined before it ended.
+  private async payableEmployees(companyId: string, month: string) {
+    const { startAd, endAd } = bsMonthRange(month);
     const employees = await this.prisma.employee.findMany({
-      where: { companyId, status: 'ACTIVE', deletedAt: null },
+      where: {
+        companyId, deletedAt: null,
+        OR: [{ status: 'ACTIVE' }, { lastWorkingDate: { gte: startAd } }],
+        AND: [
+          { OR: [{ dateOfJoining: null }, { dateOfJoining: { lt: endAd } }] },
+          { OR: [{ lastWorkingDate: null }, { lastWorkingDate: { gte: startAd } }] },
+        ],
+      },
     });
     const allowanceTotal = (a: unknown) =>
       a && typeof a === 'object' ? Object.values(a as Record<string, unknown>).reduce<number>((s, v) => s + (Number(v) || 0), 0) : 0;
@@ -94,7 +105,8 @@ export class PayrollEngineService {
   }
 
   async processMonthlyPayroll(companyId: string, month: string): Promise<{ queued: number }> {
-    const employees = await this.payableEmployees(companyId);
+    assertMonthStarted(month);
+    const employees = await this.payableEmployees(companyId, month);
 
     if (!this.payrollQueue) {
       await this.calculateAllInline(companyId, employees, month);
@@ -115,7 +127,7 @@ export class PayrollEngineService {
     companyId: string,
     month: string,
   ): Promise<{ queued: number; results: PayrollResult[] }> {
-    const employees = await this.payableEmployees(companyId);
+    const employees = await this.payableEmployees(companyId, month);
 
     if (!this.payrollQueue) {
       return { queued: employees.length, results: await this.calculateAllInline(companyId, employees, month) };
@@ -157,25 +169,32 @@ export class PayrollEngineService {
     ]);
 
     if (!employee) throw new NotFoundException(`Employee ${employeeId} not found`);
+    assertMonthStarted(month);
 
     const workingDaysPerMonth = settings?.workingDaysPerMonth ?? 26;
-    const ssfApplicable = settings?.ssfApplicable ?? true;
+    // In SSF: the employee's own choice, else the company setting.
+    const ssfApplicable = employee.ssfEnrolled ?? settings?.ssfApplicable ?? true;
     const pitApplicable = settings?.pitApplicable ?? true;
     const empRate = Number(settings?.ssfEmployeeRate ?? 11);
     const emplRate = Number(settings?.ssfEmployerRate ?? 20);
 
-    // Parse BS month and convert to AD date range using proper library (not ±57)
-    const [bsYear, bsMonth] = month.split('-').map(Number);
-    const startAd = bsToAd(`${bsYear}-${String(bsMonth).padStart(2, '0')}-01`);
-    const nextBsYear = bsMonth === 12 ? bsYear + 1 : bsYear;
-    const nextBsMonth = bsMonth === 12 ? 1 : bsMonth + 1;
-    const endAd = bsToAd(`${nextBsYear}-${String(nextBsMonth).padStart(2, '0')}-01`);
+    const [, bsMonth] = month.split('-').map(Number);
+    const { startAd, endAd } = bsMonthRange(month);
+
+    // Joined or left during the month: paid for the days they were employed.
+    const monthDays = dayCount(startAd, endAd);
+    const fromAd = employee.dateOfJoining && employee.dateOfJoining > startAd ? dayStart(employee.dateOfJoining) : startAd;
+    const lastDay = employee.lastWorkingDate ? new Date(dayStart(employee.lastWorkingDate).getTime() + DAY) : endAd;
+    const toAd = lastDay < endAd ? lastDay : endAd; // exclusive
+    const payableDays = dayCount(fromAd, toAd);
+    if (payableDays <= 0) throw new BadRequestException(`${employee.name} did not work in ${month} (check the joining / last working day)`);
+    const factor = payableDays / monthDays;
 
     const attendance = await this.prisma.attendance.findMany({
       where: {
         employeeId,
         companyId,
-        date: { gte: startAd, lt: endAd },
+        date: { gte: fromAd, lt: toAd },
       },
     });
 
@@ -195,12 +214,16 @@ export class PayrollEngineService {
     const absentDays = attendance.filter((a) => a.status === 'ABSENT').length + unpaidLeaveDays;
     const halfDays = attendance.filter((a) => a.status === 'HALF_DAY').length;
 
-    const basicSalary = Number(employee.basicSalary);
+    const fullBasic = Number(employee.basicSalary);
     const allowancesJson = (employee.allowances as Record<string, number>) ?? {};
-    const allowances = Object.values(allowancesJson).reduce((sum, v) => sum + Number(v), 0);
-    const grossSalary = basicSalary + allowances;
+    const fullAllowances = Object.values(allowancesJson).reduce((sum, v) => sum + Number(v), 0);
+    const fullGross = fullBasic + fullAllowances;
+    // This month's share (all of it unless they joined / left during it).
+    const basicSalary = round2(fullBasic * factor);
+    const grossSalary = round2(fullGross * factor);
+    const allowances = round2(grossSalary - basicSalary);
 
-    const perDaySalary = grossSalary / workingDaysPerMonth;
+    const perDaySalary = fullGross / workingDaysPerMonth;
     const absentDeduction = Number(((absentDays + halfDays * 0.5) * perDaySalary).toFixed(2));
 
     // Attendance-based salary deduction (opt-in) — for PRESENT days only, not
@@ -237,23 +260,32 @@ export class PayrollEngineService {
     const overtimeAmount = Number((overtimeHoursTotal * overtimeRatePerHour).toFixed(2));
 
     const ssf = ssfApplicable ? calculateSSF(basicSalary, empRate, emplRate) : { employee: 0, employer: 0 };
+
+    // Dashain bonus (festival allowance, Labour Act 2074): one month's basic
+    // salary, in proportion when they have served under a year by this month.
+    const dashainMonthNum = getDashainMonthNumber(settings?.dashainBonusMonth ?? null);
+    const isDashainBonus = !!(settings?.dashainBonusApplicable && dashainMonthNum && bsMonth === dashainMonthNum);
+    const servedShare = employee.dateOfJoining ? Math.min(1, Math.max(0, dayCount(dayStart(employee.dateOfJoining), toAd) / 365)) : 1;
+    const dashainBonus = isDashainBonus ? round2(fullBasic * servedShare) : 0;
+
     // Income tax, FY 2083/84 rules in @easy-books/shared (income-tax.ts): one
     // table for everyone; SSF employer share is income, both shares deductible
     // (capped); SSF contributors skip the 1% band; women get a 10% rebate.
+    // The regular salary is projected over the year (this month's share of
+    // it); one-off pay — bonus, overtime, less absences — is added once to
+    // that year and taxed at the band it falls in.
+    const fullSsf = ssfApplicable ? calculateSSF(fullBasic, empRate, emplRate) : { employee: 0, employer: 0 };
+    const taxInput = {
+      monthlyGross: fullGross,
+      employeeRetirement: fullSsf.employee,
+      employerRetirement: fullSsf.employer,
+      ssfContributor: ssfApplicable,
+      female: employee.gender === 'FEMALE',
+    };
+    const oneOff = dashainBonus + overtimeAmount - absentDeduction - hoursShortfallDeduction;
     const pit = pitApplicable
-      ? monthlySalaryTax({
-        monthlyGross: grossSalary,
-        employeeRetirement: ssf.employee,
-        employerRetirement: ssf.employer,
-        ssfContributor: ssfApplicable,
-        female: employee.gender === 'FEMALE',
-      })
+      ? Math.max(0, round2(monthlySalaryTax(taxInput) * factor + salaryTaxOnExtra(taxInput, oneOff)))
       : 0;
-
-    // Dashain bonus — 1 month basic salary in the configured month
-    const dashainMonthNum = getDashainMonthNumber(settings?.dashainBonusMonth ?? null);
-    const isDashainBonus = !!(settings?.dashainBonusApplicable && dashainMonthNum && bsMonth === dashainMonthNum);
-    const dashainBonus = isDashainBonus ? basicSalary : 0;
 
     const existing = await this.prisma.payroll.findUnique({ where: { employeeId_month: { employeeId, month } } });
     // A manual adjustment and a hold are decisions, not derived numbers — a
@@ -266,7 +298,9 @@ export class PayrollEngineService {
       basicSalary, allowances, grossSalary, absentDays, halfDays, absentDeduction,
       hoursShortfallDeduction, incompleteAttendanceDays,
       overtimeAmount, ssfEmployee: ssf.employee, ssfEmployer: ssf.employer, pit,
-      netSalary, isDashainBonus, status: existing?.isOnHold ? ('ON_HOLD' as const) : ('PROCESSED' as const),
+      netSalary, isDashainBonus, bonusAmount: dashainBonus,
+      payableDays: factor < 1 ? payableDays : null, monthDays: factor < 1 ? monthDays : null,
+      status: existing?.isOnHold ? ('ON_HOLD' as const) : ('PROCESSED' as const),
     };
 
     // A paid payroll is final — the accrual is already settled, so silently
@@ -360,7 +394,7 @@ export class PayrollEngineService {
     }
     const payroll = await this.findPayrollOrThrow(companyId, payrollId);
 
-    const dashainBonus = payroll.isDashainBonus ? Number(payroll.basicSalary) : 0;
+    const dashainBonus = Number(payroll.bonusAmount);
     const netSalary = Number(
       (
         Number(payroll.grossSalary) -
@@ -391,16 +425,31 @@ export class PayrollEngineService {
     });
   }
 
-  async markAsPaid(companyId: string, payrollId: string) {
+  // "Pay all": every worked-out, not-on-hold payslip of the month, from one place.
+  async payMonth(companyId: string, month: string, pay: { paymentMethod?: string; bankAccountId?: string | null } = {}) {
+    const rows = await this.prisma.payroll.findMany({ where: { companyId, month, status: 'PROCESSED', isOnHold: false }, select: { id: true, netSalary: true } });
+    if (!rows.length) throw new BadRequestException(`Nothing to pay for ${month}`);
+    let total = 0;
+    for (const r of rows) {
+      await this.markAsPaid(companyId, r.id, pay);
+      total += Number(r.netSalary);
+    }
+    return { paid: rows.length, total: round2(total) };
+  }
+
+  // Pay one payslip from Cash or a bank (the only bank is used when none is chosen).
+  async markAsPaid(companyId: string, payrollId: string, pay: { paymentMethod?: string; bankAccountId?: string | null } = {}) {
     const existing = await this.findPayrollOrThrow(companyId, payrollId);
+    const method = parsePayMethod(pay.paymentMethod);
     if (existing.isOnHold) throw new BadRequestException('This salary is on hold — release the hold before paying');
 
     // The status flip is conditional so two clicks (or two tabs) can't both
     // pass the check above and post the settlement twice.
     const payroll = await this.prisma.$transaction(async (tx) => {
+      const bankAccountId = method === 'CASH' ? null : await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, pay.bankAccountId, method);
       const claimed = await tx.payroll.updateMany({
         where: { id: payrollId, companyId, status: 'PROCESSED', isOnHold: false },
-        data: { status: 'PAID', paidAt: new Date() },
+        data: { status: 'PAID', paidAt: new Date(), paymentMethod: method, bankAccountId },
       });
       if (claimed.count === 0) throw new BadRequestException('This payslip is already paid or on hold');
       await this.ledgerPosting.postPayrollSettlementTx(tx, companyId, payrollId);
@@ -463,4 +512,42 @@ export class PayrollEngineService {
       gratuityAmount,
     };
   }
+}
+
+const DAY = 86_400_000;
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const dayStart = (d: Date) => new Date(`${d.toISOString().slice(0, 10)}T00:00:00Z`);
+// Whole days from `from` up to (not including) `to`.
+const dayCount = (from: Date, to: Date) => Math.round((dayStart(to).getTime() - dayStart(from).getTime()) / DAY);
+
+// A BS date as its AD calendar day at UTC midnight (how dates are stored).
+// bsToAd gives local midnight, so read the local calendar day — the same on a
+// Nepal-time machine and on a UTC server.
+function bsDay(bs: string) {
+  const d = bsToAd(bs);
+  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+}
+
+// "2083-08" → its AD days: [startAd, endAd) (endAd = the next month's 1st).
+export function bsMonthRange(month: string) {
+  const [bsYear, bsMonth] = month.split('-').map(Number);
+  const nextYear = bsMonth === 12 ? bsYear + 1 : bsYear;
+  const nextMonth = bsMonth === 12 ? 1 : bsMonth + 1;
+  return {
+    startAd: bsDay(`${bsYear}-${String(bsMonth).padStart(2, '0')}-01`),
+    endAd: bsDay(`${nextYear}-${String(nextMonth).padStart(2, '0')}-01`),
+  };
+}
+
+// A month that has not started yet can't be paid.
+function assertMonthStarted(month: string) {
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new BadRequestException('Month must look like 2083-08');
+  const { startAd } = bsMonthRange(month);
+  if (startAd.toISOString().slice(0, 10) > nepalToday()) throw new BadRequestException(`Payroll for ${month} can't be run before the month starts`);
+}
+
+function parsePayMethod(raw: unknown): string {
+  const method = typeof raw === 'string' && raw ? raw : 'CASH';
+  if (!['CASH', 'BANK_TRANSFER', 'CHEQUE', 'QR'].includes(method)) throw new BadRequestException('Pay by CASH, BANK_TRANSFER, CHEQUE or QR');
+  return method === 'CHEQUE' ? 'BANK_TRANSFER' : method; // a salary cheque is taken as bank money
 }

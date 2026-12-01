@@ -49,7 +49,21 @@ const EMPTY_FORM = {
   employment_type: 'FULL_TIME',
   contracted_hours_per_day: '',
   gender: '',
+  pan_number: '',
+  ssf_enrolled: '', // '' = company setting, 'yes' / 'no'
+  last_working_date: '',
 };
+
+// Form value of "In SSF" ↔ the API's true / false / null (company setting).
+const ssfToForm = (v) => (v === true ? 'yes' : v === false ? 'no' : '');
+const ssfFromForm = (v) => (v === 'yes' ? true : v === 'no' ? false : null);
+// Fields the form edits, as the API wants them ('' clears a date / PAN).
+const employeeExtras = (f) => ({
+  pan_number: String(f.pan_number || '').trim() || null,
+  ssf_enrolled: ssfFromForm(f.ssf_enrolled),
+  last_working_date: f.last_working_date || null,
+  date_of_joining: f.date_of_joining || null,
+});
 
 const ROLE_LABELS = { ADMIN: 'Admin', ACCOUNTANT: 'Accountant', STAFF: 'Staff', TEACHER: 'Teacher' };
 const DUTY_LABELS = { HR: 'HR', SALES: 'Sales / Counter', LIBRARY: 'Library', HOSTEL: 'Hostel', TRANSPORT: 'Transport', FRONT_OFFICE: 'Front Office' };
@@ -336,6 +350,34 @@ function EmployeeFormBody({ data, onChange, errors = {}, designations = [], emai
           <p className="text-[11px] text-muted-foreground">{t('employees.genderTaxHint', { defaultValue: 'Women get a 10% rebate on salary income tax.' })}</p>
         </div>
 
+        {/* PAN — on the salary TDS (e-TDS) report */}
+        <div className="space-y-1">
+          <Label className="text-xs">{t('employees.pan', { defaultValue: 'PAN' })}</Label>
+          <Input className="h-9 text-sm" inputMode="numeric" maxLength={9} value={data.pan_number || ''} onChange={e => onChange('pan_number', e.target.value.replace(/\D/g, ''))} placeholder="9 digits" />
+          {errors?.pan_number && <p className="text-[11px] text-destructive">{errors.pan_number}</p>}
+        </div>
+
+        {/* In SSF — per person, defaulting to the company's payroll setting */}
+        <div className="space-y-1">
+          <Label className="text-xs">{t('employees.ssf', { defaultValue: 'In SSF' })}</Label>
+          <Select value={data.ssf_enrolled || 'company'} onValueChange={v => onChange('ssf_enrolled', v === 'company' ? '' : v)}>
+            <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="company">{t('employees.ssfCompany', { defaultValue: 'As company setting' })}</SelectItem>
+              <SelectItem value="yes">{t('employees.ssfYes', { defaultValue: 'Yes — 11% + 20% SSF' })}</SelectItem>
+              <SelectItem value="no">{t('employees.ssfNo', { defaultValue: 'No (intern, not enrolled…)' })}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        {/* Last working day — salary that month is for the days up to it */}
+        <div className="space-y-1">
+          <Label className="text-xs">{t('employees.lastWorkingDay', { defaultValue: 'Last working day' })}</Label>
+          <Input type="date" className="h-9 text-sm" value={data.last_working_date || ''} onChange={e => onChange('last_working_date', e.target.value)} />
+          <p className="text-[11px] text-muted-foreground">{t('employees.lastWorkingDayHint', { defaultValue: 'Only when leaving. Their last month is paid for the days worked.' })}</p>
+          {errors?.last_working_date && <p className="text-[11px] text-destructive">{errors.last_working_date}</p>}
+        </div>
+
         {/* Contracted Hours/Day — part-time only */}
         {data.employment_type === 'PART_TIME' && (
           <div className="space-y-1">
@@ -392,6 +434,12 @@ export default function Employees() {
   function validateEmployee(data) {
     const errs = {};
     if (!data.name?.trim()) errs.name = t('employees.fullNameRequired', { defaultValue: 'Full name is required' });
+    if (data.pan_number && !/^\d{9}$/.test(String(data.pan_number).trim())) {
+      errs.pan_number = t('employees.panInvalid', { defaultValue: 'PAN must be 9 digits' });
+    }
+    if (data.last_working_date && data.date_of_joining && data.last_working_date < String(data.date_of_joining).slice(0, 10)) {
+      errs.last_working_date = t('employees.lastBeforeJoining', { defaultValue: "Last working day can't be before the joining date" });
+    }
     if (data.employment_type === 'PART_TIME' && !(parseFloat(data.contracted_hours_per_day) > 0)) {
       errs.contracted_hours_per_day = t('employees.contractedHoursRequired', { defaultValue: 'Contracted hours/day is required for part-time employees' });
     }
@@ -412,6 +460,7 @@ export default function Employees() {
     try {
       await api.Employee.create({
         ...rest,
+        ...employeeExtras(rest),
         gender: rest.gender || null,
         company_id: companyId,
         basic_salary: parseFloat(salary) || 0,
@@ -439,6 +488,7 @@ export default function Employees() {
     try {
       await api.Employee.update(editEmployee.id, {
         ...rest,
+        ...employeeExtras(rest),
         gender: rest.gender || null,
         basic_salary: parseFloat(salary) || 0,
         ...(rest.employment_type === 'PART_TIME' ? { contracted_hours_per_day: parseFloat(contracted_hours_per_day) } : {}),
@@ -581,7 +631,12 @@ export default function Employees() {
           columns={columns}
           data={filtered}
           emptyMessage={t('employees.noEmployeesMatch', { defaultValue: 'No employees match your search.' })}
-          onRowClick={canEdit ? (row) => setEditEmployee({ ...row, salary: row.basic_salary ?? '' }) : undefined}
+          onRowClick={canEdit ? (row) => setEditEmployee({
+            ...row, salary: row.basic_salary ?? '',
+            date_of_joining: row.date_of_joining ? String(row.date_of_joining).slice(0, 10) : '',
+            last_working_date: row.last_working_date ? String(row.last_working_date).slice(0, 10) : '',
+            pan_number: row.pan_number || '', ssf_enrolled: ssfToForm(row.ssf_enrolled),
+          }) : undefined}
         />
       )}
 

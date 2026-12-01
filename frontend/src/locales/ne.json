@@ -294,7 +294,8 @@
     "status_PRESENT": "उपस्थित",
     "status_ABSENT": "अनुपस्थित",
     "status_LATE": "ढिलो",
-    "status_EXCUSED": "बिदा"
+    "status_EXCUSED": "बिदा",
+    "saveFailed": "हाजिरी सेभ गर्न सकिएन"
   },
   "fees": {
     "feeStructureUpdated": "शुल्क संरचना अद्यावधिक भयो",
@@ -1921,7 +1922,19 @@
     "overtime": "ओभरटाइम",
     "otherDeductions": "अन्य कटौती",
     "saveAdjustments": "समायोजन सुरक्षित गर्नुहोस्",
-    "exportPdf": "पीडीएफ निर्यात गर्नुहोस्"
+    "exportPdf": "पीडीएफ निर्यात गर्नुहोस्",
+    "paidAll": "{{count}} जनाको तलब भुक्तानी भयो — {{amount}}",
+    "daysWorked": "{{of}} मध्ये {{days}} दिन",
+    "payAll": "सबैलाई भुक्तानी ({{count}})",
+    "payAllTitle": "सबै तलब भुक्तानी — {{month}}",
+    "payTitle": "तलब भुक्तानी",
+    "payAmount": "भुक्तानी गर्ने खुद तलब: {{amount}}",
+    "paidFrom": "कहाँबाट",
+    "payCash": "नगद",
+    "payBank": "बैंक ट्रान्सफर",
+    "payQr": "QR / वालेट",
+    "cancel": "रद्द",
+    "confirmPay": "भुक्तानी"
   },
   "employees": {
     "gender": "लिङ्ग",
@@ -2007,7 +2020,16 @@
     "chooseDesignation": "पद छान्नुहोस्",
     "noDesignation": "— तोकिएको छैन —",
     "otherDesignation": "अन्य…",
-    "designationCustomPlaceholder": "पदको नाम लेख्नुहोस्"
+    "designationCustomPlaceholder": "पदको नाम लेख्नुहोस्",
+    "pan": "प्यान",
+    "ssf": "SSF मा",
+    "ssfCompany": "कम्पनी सेटिङ अनुसार",
+    "ssfYes": "हो — ११% + २०% SSF",
+    "ssfNo": "होइन (इन्टर्न, दर्ता नभएको…)",
+    "lastWorkingDay": "अन्तिम कार्य दिन",
+    "lastWorkingDayHint": "छोड्दा मात्र। अन्तिम महिनाको तलब काम गरेका दिनको हुन्छ।",
+    "panInvalid": "प्यान ९ अंकको हुनुपर्छ",
+    "lastBeforeJoining": "अन्तिम कार्य दिन भर्ना मितिअघि हुन सक्दैन"
   },
   "vendors": {
     "vendorName": "विक्रेताको नाम",
