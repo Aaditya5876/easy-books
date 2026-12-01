@@ -103,7 +103,8 @@ describe('Business product', () => {
       expect((await admin.post('/api/v1/credit-notes', { clientId, salesOrderId: saleId, dateAd: today, amount: 0, reason: 'x' })).status).toBe(400);
       const cn = await admin.post('/api/v1/credit-notes', { clientId, salesOrderId: saleId, dateAd: today, amount: 200, reason: 'Damaged item returned' });
       expect(cn.status).toBe(201);
-      expect((await admin.patch(`/api/v1/credit-notes/${cn.body.id}/apply`)).status).toBe(200);
+      // Notes are applied to the bill when made; "apply" is gone, cancel undoes one.
+      expect((await admin.patch(`/api/v1/credit-notes/${cn.body.id}/apply`)).status).toBe(404);
       await balanced();
     });
   });

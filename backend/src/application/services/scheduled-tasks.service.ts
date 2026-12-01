@@ -92,7 +92,7 @@ export class ScheduledTasksService {
 
     for (const { id: companyId } of companies) {
       const where = { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] as ('PENDING' | 'PARTIALLY_PAID')[] }, dueDate: { not: null } };
-      const select = { id: true, dueDate: true, dueReminder: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true };
+      const select = { id: true, dueDate: true, dueReminder: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true, returnedAmount: true };
       const [purchases, sales] = await Promise.all([
         this.prisma.purchaseOrder.findMany({ where, select: { ...select, vendorName: true } }),
         this.prisma.salesOrder.findMany({ where, select: { ...select, clientName: true } }),

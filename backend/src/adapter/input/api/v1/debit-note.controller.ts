@@ -1,49 +1,45 @@
-import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
-import { CreateDebitNoteSchema } from '@easy-books/shared';
 import { Controller, Get, Post, Patch, Body, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
-import { DebitNoteServiceImpl } from '../../../../application/services/debit-note.service.impl';
+import { CreateDebitNoteSchema, CreateDebitNoteDTO } from '@easy-books/shared';
+import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
+import { BillReturnService } from '../../../../application/services/bill-return.service';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
 
+// Debit notes: JBL returns goods to a vendor or was overcharged on a purchase.
 @ApiTags('Debit Notes')
 @ApiBearerAuth()
 @Roles('ACCOUNTANT', 'ADMIN')
 @Controller('api/v1/debit-notes')
 export class DebitNoteController {
-  constructor(private readonly service: DebitNoteServiceImpl) {}
+  constructor(private readonly service: BillReturnService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Get all debit notes' })
+  @ApiOperation({ summary: 'List debit notes (optionally for one bill)' })
   @ApiQuery({ name: 'companyId', required: true })
-  findAll(@Query('companyId') companyId: string) {
-    return this.service.findAll(companyId);
+  @ApiQuery({ name: 'purchaseOrderId', required: false })
+  findAll(@Query('companyId') companyId: string, @Query('purchaseOrderId') orderId?: string) {
+    return this.service.list('DEBIT', companyId, orderId || undefined);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get debit note by id' })
+  @ApiOperation({ summary: 'Get a debit note' })
   @ApiQuery({ name: 'companyId', required: true })
   findById(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.findById(id, companyId);
+    return this.service.findById('DEBIT', companyId, id);
   }
 
   @Post()
-  @ApiOperation({ summary: 'Create a debit note' })
+  @ApiOperation({ summary: 'Create a debit note against a purchase (lines returned, or an amount before VAT)' })
   @ApiQuery({ name: 'companyId', required: true })
-  create(@Query('companyId') companyId: string, @Body(new ZodValidationPipe(CreateDebitNoteSchema)) body: any) {
-    return this.service.create(companyId, body);
+  create(@Query('companyId') companyId: string, @Body(new ZodValidationPipe(CreateDebitNoteSchema)) body: CreateDebitNoteDTO) {
+    const { purchaseOrderId, ...rest } = body;
+    return this.service.create('DEBIT', companyId, { orderId: purchaseOrderId, ...rest });
   }
 
-  @Patch(':id/apply')
-  @ApiOperation({ summary: 'Mark debit note as applied' })
+  @Patch(':id/cancel')
+  @ApiOperation({ summary: 'Cancel a debit note: ledger, stock and the bill go back' })
   @ApiQuery({ name: 'companyId', required: true })
-  apply(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.apply(id, companyId);
-  }
-
-  @Patch(':id/close')
-  @ApiOperation({ summary: 'Close a debit note' })
-  @ApiQuery({ name: 'companyId', required: true })
-  close(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.close(id, companyId);
+  cancel(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.cancel('DEBIT', companyId, id);
   }
 }

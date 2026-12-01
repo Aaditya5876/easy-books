@@ -18,6 +18,7 @@ const localToday = () => new Date().toLocaleDateString('en-CA');
 const asRow = (b) => ({
   total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status,
   vat_amount: b?.vatAmount, tds_rate: b?.tdsRate, tds_amount: b?.tdsAmount, tds_withheld: b?.tdsWithheld,
+  returned_amount: b?.returnedAmount, returned_vat: b?.returnedVat,
 });
 const npr = (n) => `NPR ${round2(n).toLocaleString()}`;
 
@@ -98,15 +99,17 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
           <div className="py-8 text-center text-sm text-muted-foreground">{t('bills.loading', { defaultValue: 'Loading…' })}</div>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-2 text-center">
+            <div className={`grid gap-2 text-center ${Number(bill.returnedAmount) > 0 ? 'grid-cols-4' : 'grid-cols-3'}`}>
               {[
-                [t('bills.total', { defaultValue: 'Total' }), Number(bill.totalAmount)],
-                [t('bills.colPaid', { defaultValue: 'Paid' }), Number(bill.paidAmount)],
-                [t('bills.colDue', { defaultValue: 'Due' }), due],
-              ].map(([label, amount], i) => (
+                [t('bills.total', { defaultValue: 'Total' }), Number(bill.totalAmount), false],
+                // Taken off by credit / debit notes (Return).
+                ...(Number(bill.returnedAmount) > 0 ? [[t('bills.returned', { defaultValue: 'Returned' }), Number(bill.returnedAmount), false]] : []),
+                [t('bills.colPaid', { defaultValue: 'Paid' }), Number(bill.paidAmount), false],
+                [t('bills.colDue', { defaultValue: 'Due' }), due, true],
+              ].map(([label, amount, isDue]) => (
                 <div key={label} className="rounded-md border p-2">
                   <div className="text-[11px] text-muted-foreground">{label}</div>
-                  <div className={`font-mono text-sm font-semibold ${i === 2 && amount > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}>NPR {round2(amount).toLocaleString()}</div>
+                  <div className={`font-mono text-sm font-semibold ${isDue && amount > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`}>NPR {round2(amount).toLocaleString()}</div>
                 </div>
               ))}
             </div>

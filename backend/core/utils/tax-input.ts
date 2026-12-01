@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { TDS_MAX_RATE, tdsForPayment } from '@easy-books/shared';
+import { TDS_MAX_RATE, netOfReturns, tdsForPayment } from '@easy-books/shared';
 import { parseMethod, BillPaymentMethod, round2 } from './bill-payment';
 
 // `tdsRate` on a new bill: a % between 0 and TDS_MAX_RATE. Missing / '' = no TDS.
@@ -41,12 +41,14 @@ export function parseCustoms(raw: unknown): CustomsInput | null {
 // The TDS a payment of `cash` keeps back on a bill (shared rule), with the
 // rule's message as a 400.
 export function tdsForBillPayment(
-  bill: { totalAmount: unknown; vatAmount: unknown; tdsRate: unknown; paidAmount: unknown; tdsWithheld: unknown },
+  bill: { totalAmount: unknown; vatAmount: unknown; tdsRate: unknown; paidAmount: unknown; tdsWithheld: unknown; returnedAmount?: unknown; returnedVat?: unknown },
   cash: number,
 ) {
   try {
+    // What is left of the bill after credit / debit notes.
+    const net = netOfReturns(bill);
     return tdsForPayment({
-      totalAmount: Number(bill.totalAmount), vatAmount: Number(bill.vatAmount), tdsRate: Number(bill.tdsRate),
+      totalAmount: net.totalAmount, vatAmount: net.vatAmount, tdsRate: Number(bill.tdsRate),
       settled: Number(bill.paidAmount), tdsWithheld: Number(bill.tdsWithheld),
     }, cash);
   } catch (e) {

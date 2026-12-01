@@ -359,94 +359,6 @@ export class LedgerPostingService {
     else await this.prisma.$transaction((d) => run(d));
   }
 
-  // ─── Credit Note ──────────────────────────────────────────────────────────────
-
-  // Pass `tx` to post inside the caller's transaction (all-or-nothing with the
-  // document/payment itself); without it the posting is its own transaction.
-  async postCreditNote(companyId: string, creditNoteId: string, tx?: Tx): Promise<void> {
-    const db = tx ?? this.prisma;
-    const cn = await db.creditNote.findFirst({ where: { id: creditNoteId, companyId } });
-    if (!cn) return;
-
-    const date = new Date(cn.dateAd);
-    const dateBs = adToBs(date);
-    const amount = Number(cn.amount);
-
-    const [salesReturnsAccount, arAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.SALES_RETURNS, 'EXPENSE', tx),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, 'ASSET', tx),
-    ]);
-
-    await this.runAll(tx, (d) => [
-      // DR Sales Returns — reversal of revenue
-      d.ledgerEntry.create({
-        data: {
-          companyId, accountId: salesReturnsAccount.id, dateAd: date, dateBs,
-          description: `Credit Note #${cn.creditNoteNumber} — ${cn.reason}`,
-          debit: amount, credit: 0,
-          balance: Number(salesReturnsAccount.currentBalance) + amount,
-          referenceType: 'CREDIT_NOTE', referenceId: creditNoteId, isAutoPosted: true,
-        },
-      }),
-      // CR Accounts Receivable — client owes us less
-      d.ledgerEntry.create({
-        data: {
-          companyId, accountId: arAccount.id, dateAd: date, dateBs,
-          description: `Credit Note #${cn.creditNoteNumber} — ${cn.reason}`,
-          debit: 0, credit: amount,
-          balance: Number(arAccount.currentBalance) - amount,
-          referenceType: 'CREDIT_NOTE', referenceId: creditNoteId, isAutoPosted: true,
-        },
-      }),
-      d.ledgerAccount.update({ where: { id: salesReturnsAccount.id }, data: { currentBalance: { increment: amount } } }),
-      d.ledgerAccount.update({ where: { id: arAccount.id }, data: { currentBalance: { decrement: amount } } }),
-    ]);
-  }
-
-  // ─── Debit Note ───────────────────────────────────────────────────────────────
-
-  // Pass `tx` to post inside the caller's transaction (all-or-nothing with the
-  // document/payment itself); without it the posting is its own transaction.
-  async postDebitNote(companyId: string, debitNoteId: string, tx?: Tx): Promise<void> {
-    const db = tx ?? this.prisma;
-    const dn = await db.debitNote.findFirst({ where: { id: debitNoteId, companyId } });
-    if (!dn) return;
-
-    const date = new Date(dn.dateAd);
-    const dateBs = adToBs(date);
-    const amount = Number(dn.amount);
-
-    const [apAccount, purchaseReturnsAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, 'LIABILITY', tx),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.PURCHASE_RETURNS, 'INCOME', tx),
-    ]);
-
-    await this.runAll(tx, (d) => [
-      // DR Accounts Payable — we owe vendor less
-      d.ledgerEntry.create({
-        data: {
-          companyId, accountId: apAccount.id, dateAd: date, dateBs,
-          description: `Debit Note #${dn.debitNoteNumber} — ${dn.reason}`,
-          debit: amount, credit: 0,
-          balance: Number(apAccount.currentBalance) - amount,
-          referenceType: 'DEBIT_NOTE', referenceId: debitNoteId, isAutoPosted: true,
-        },
-      }),
-      // CR Purchase Returns — expense reduces
-      d.ledgerEntry.create({
-        data: {
-          companyId, accountId: purchaseReturnsAccount.id, dateAd: date, dateBs,
-          description: `Debit Note #${dn.debitNoteNumber} — ${dn.reason}`,
-          debit: 0, credit: amount,
-          balance: Number(purchaseReturnsAccount.currentBalance) + amount,
-          referenceType: 'DEBIT_NOTE', referenceId: debitNoteId, isAutoPosted: true,
-        },
-      }),
-      d.ledgerAccount.update({ where: { id: apAccount.id }, data: { currentBalance: { decrement: amount } } }),
-      d.ledgerAccount.update({ where: { id: purchaseReturnsAccount.id }, data: { currentBalance: { increment: amount } } }),
-    ]);
-  }
-
   // ─── Cheque Cleared ───────────────────────────────────────────────────────────
 
   // Standalone entry point (cheque not linked to a Transaction) — wraps its own transaction.
@@ -922,6 +834,48 @@ export class LedgerPostingService {
       const acc = accountById.get(s.accountId);
       const delta = acc ? this.ledgerDelta(acc.accountType, Number(s.debit), Number(s.credit)) : 0;
       await tx.ledgerAccount.update({ where: { id: s.accountId }, data: { currentBalance: { decrement: delta } } });
+    }
+  }
+
+  // ─── Returns (credit note on a sale / debit note on a purchase) ─────────────
+  // Credit note:  DR Sales Returns (before VAT) + DR VAT Payable (VAT)  /  CR Accounts Receivable (total)
+  //   refund:     DR Accounts Receivable / CR Cash|Bank   (money given back to the customer)
+  // Debit note:   DR Accounts Payable (total)  /  CR Purchase Returns (before VAT) + CR VAT Receivable (VAT)
+  //   refund:     DR Cash|Bank / CR Accounts Payable      (the vendor gives money back)
+  // Everything sits under the note's own reference, so cancelling it is one reverseEntriesTx.
+  async postReturnNoteTx(
+    tx: Tx,
+    companyId: string,
+    note: { kind: 'CREDIT' | 'DEBIT'; id: string; number: string; reason: string; partyName: string; date: Date; net: number; vat: number; refund: number; refundMethod: string | null },
+  ) {
+    const referenceType = note.kind === 'CREDIT' ? 'CREDIT_NOTE' : 'DEBIT_NOTE';
+    const label = note.kind === 'CREDIT' ? 'Credit Note' : 'Debit Note';
+    const total = note.net + note.vat;
+    const lines = note.kind === 'CREDIT'
+      ? [
+          { account: SYSTEM_ACCOUNTS.SALES_RETURNS, type: 'EXPENSE', debit: note.net },
+          { account: SYSTEM_ACCOUNTS.VAT_PAYABLE, type: 'LIABILITY', debit: note.vat, description: `VAT on return — ${label} #${note.number}` },
+          { account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', credit: total },
+        ]
+      : [
+          { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', debit: total },
+          { account: SYSTEM_ACCOUNTS.PURCHASE_RETURNS, type: 'INCOME', credit: note.net },
+          { account: SYSTEM_ACCOUNTS.VAT_RECEIVABLE, type: 'ASSET', credit: note.vat, description: `VAT on return — ${label} #${note.number}` },
+        ];
+    await this.postLines(tx, companyId, {
+      date: note.date, description: `${label} #${note.number} — ${note.partyName}: ${note.reason}`,
+      referenceType, referenceId: note.id, lines,
+    });
+    if (note.refund > 0) {
+      const money = note.refundMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK;
+      await this.postLines(tx, companyId, {
+        date: note.date,
+        description: note.kind === 'CREDIT' ? `Refund to ${note.partyName} — ${label} #${note.number}` : `Refund from ${note.partyName} — ${label} #${note.number}`,
+        referenceType, referenceId: note.id,
+        lines: note.kind === 'CREDIT'
+          ? [{ account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', debit: note.refund }, { account: money, type: 'ASSET', credit: note.refund }]
+          : [{ account: money, type: 'ASSET', debit: note.refund }, { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', credit: note.refund }],
+      });
     }
   }
 

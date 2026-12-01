@@ -1,4 +1,4 @@
-import { billTds as billTdsShared, tdsForPayment, paymentTermsDays } from '@easy-books/shared';
+import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns } from '@easy-books/shared';
 
 // Purchase / sales bill money helpers — shared by the Purchase and Sales
 // pages, the Record Payment dialog and the vendor/client statements.
@@ -16,18 +16,34 @@ export function billTds({ total, vat, rate }) {
 // TDS still to be kept back from future payments.
 const tdsLeft = (row) => Math.max(0, round2(Number(row?.tds_amount || 0) - Number(row?.tds_withheld || 0)));
 
-// What is still to be paid in cash: total − what payments cleared (cash + TDS)
-// − the TDS that will be kept back from the rest. No TDS → total − paid.
+// What is still to be paid in cash: total − returns (credit / debit notes)
+// − what payments cleared (cash + TDS) − the TDS that will be kept back from
+// the rest. No TDS, no returns → total − paid.
 export function billDue(row) {
-  return Math.max(0, round2(Number(row?.total_amount || 0) - Number(row?.paid_amount || 0) - tdsLeft(row)));
+  return Math.max(0, round2(Number(row?.total_amount || 0) - Number(row?.returned_amount || 0) - Number(row?.paid_amount || 0) - tdsLeft(row)));
+}
+
+// Paid more than what is left after returns (money that can be refunded).
+export function billOverpaid(row) {
+  return Math.max(0, round2(Number(row?.paid_amount || 0) + tdsLeft(row) - (Number(row?.total_amount || 0) - Number(row?.returned_amount || 0))));
+}
+
+// A return's amounts the same way the server works them out: before VAT,
+// 13% VAT when the bill is a VAT bill, total.
+export const VAT_RATE = 0.13;
+export function returnTotals(net, isVat) {
+  const n = round2(net);
+  const vat = isVat ? round2(n * VAT_RATE) : 0;
+  return { net: n, vat, total: round2(n + vat) };
 }
 
 // What a payment of `cash` would keep back as TDS and clear on the bill
 // (null when it is more than is due) — the server's own rule.
 export function tdsPreview(row, cash) {
   try {
+    const net = netOfReturns({ totalAmount: row?.total_amount, vatAmount: row?.vat_amount, returnedAmount: row?.returned_amount, returnedVat: row?.returned_vat });
     const { tds, settles } = tdsForPayment({
-      totalAmount: Number(row?.total_amount || 0), vatAmount: Number(row?.vat_amount || 0), tdsRate: Number(row?.tds_rate || 0),
+      totalAmount: net.totalAmount, vatAmount: net.vatAmount, tdsRate: Number(row?.tds_rate || 0),
       settled: Number(row?.paid_amount || 0), tdsWithheld: Number(row?.tds_withheld || 0),
     }, Number(cash) || 0);
     return { tds, settles };
@@ -39,6 +55,8 @@ export function tdsPreview(row, cash) {
 // PENDING (nothing paid) | PARTIAL | PAID | CANCELLED — read from the money.
 export function billStatusKey(row) {
   if (row?.status === 'CANCELLED') return 'CANCELLED';
+  const total = Number(row?.total_amount || 0);
+  if (total > 0 && Number(row?.returned_amount || 0) >= total - 0.005) return 'RETURNED';
   const paid = Number(row?.paid_amount || 0);
   if (paid <= 0.005) return 'PENDING';
   return billDue(row) <= 0.005 ? 'PAID' : 'PARTIAL';

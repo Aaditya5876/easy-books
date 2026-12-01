@@ -5,7 +5,7 @@ import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { adToBs, billTds } from '@easy-books/shared';
+import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
@@ -210,7 +210,7 @@ export class SalesServiceImpl {
   async toCollect(companyId: string) {
     const bills = await this.prisma.salesOrder.findMany({
       where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } },
-      select: { id: true, invoiceNumber: true, clientName: true, clientId: true, dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true },
+      select: { id: true, invoiceNumber: true, clientName: true, clientId: true, dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true, returnedAmount: true },
     });
     const today = nepalToday();
     const rows = withDue(bills, today).map((b) => ({
@@ -242,13 +242,13 @@ export class SalesServiceImpl {
     const bill = await tx.salesOrder.update({
       where: { id: salesOrderId },
       data: { updatedAt: new Date() },
-      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true },
+      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true },
     });
     const { tds, settles } = tdsForBillPayment(bill, payment.amount);
     const paid = round2(Number(bill.paidAmount) + settles);
     await tx.salesOrder.update({
       where: { id: salesOrderId },
-      data: { paidAmount: paid, tdsWithheld: { increment: tds }, status: billStatus(paid, Number(bill.totalAmount)) },
+      data: { paidAmount: paid, tdsWithheld: { increment: tds }, status: billStatus(paid, netOfReturns(bill).totalAmount) },
     });
 
     const p = await tx.payment.create({
@@ -324,6 +324,9 @@ export class SalesServiceImpl {
     if (!order) throw new NotFoundException('Sales order not found');
     if (['COMPLETED', 'PARTIALLY_PAID'].includes(order.status)) {
       throw new BadRequestException('Cannot delete an order that has payments recorded');
+    }
+    if (await this.prisma.creditNote.count({ where: { companyId, salesOrderId: id, status: { not: 'CANCELLED' } } })) {
+      throw new BadRequestException('This bill has credit notes — cancel them first');
     }
 
     // Restore stock, take its ledger entries back out, and soft-delete

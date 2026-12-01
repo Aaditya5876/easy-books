@@ -159,6 +159,7 @@ enum CreditNoteStatus {
   OPEN
   APPLIED
   CLOSED
+  CANCELLED
 }
 
 enum NotificationType {
@@ -933,46 +934,49 @@ model Vendor {
 }
 
 model SalesOrder {
-  id            String        @id @default(uuid())
-  companyId     String
-  company       Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  id             String        @id @default(uuid())
+  companyId      String
+  company        Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   // Workflow job this record was created for (or linked to).
-  taskId        String?
-  task          Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  clientId      String?
-  client        Client?       @relation(fields: [clientId], references: [id])
-  clientName    String
-  clientContact String?
-  clientAddress String?
-  clientPanVat  String?
-  dateAd        DateTime
-  dateBs        String?
-  invoiceNumber String
-  laborCharges  Decimal       @default(0) @db.Decimal(12, 2)
-  discountTotal Decimal       @default(0) @db.Decimal(12, 2)
-  isVat         Boolean       @default(false)
-  subtotal      Decimal       @db.Decimal(14, 2)
-  vatAmount     Decimal       @default(0) @db.Decimal(12, 2)
-  totalAmount   Decimal       @db.Decimal(14, 2)
-  paidAmount    Decimal       @default(0) @db.Decimal(14, 2)
+  taskId         String?
+  task           Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  clientId       String?
+  client         Client?       @relation(fields: [clientId], references: [id])
+  clientName     String
+  clientContact  String?
+  clientAddress  String?
+  clientPanVat   String?
+  dateAd         DateTime
+  dateBs         String?
+  invoiceNumber  String
+  laborCharges   Decimal       @default(0) @db.Decimal(12, 2)
+  discountTotal  Decimal       @default(0) @db.Decimal(12, 2)
+  isVat          Boolean       @default(false)
+  subtotal       Decimal       @db.Decimal(14, 2)
+  vatAmount      Decimal       @default(0) @db.Decimal(12, 2)
+  totalAmount    Decimal       @db.Decimal(14, 2)
+  paidAmount     Decimal       @default(0) @db.Decimal(14, 2)
   // TDS (tax deducted at source) on this bill, % of the amount before VAT.
   // Kept back when the customer pays (they withhold it): tdsAmount = the whole bill's TDS,
   // tdsWithheld = how much of it the payments so far have kept back.
   // paidAmount counts cash + TDS (what the payments cleared).
-  tdsRate       Decimal       @default(0) @db.Decimal(5, 2)
-  tdsAmount     Decimal       @default(0) @db.Decimal(12, 2)
-  tdsWithheld   Decimal       @default(0) @db.Decimal(12, 2)
-  paymentMethod PaymentMethod @default(CASH)
-  status        OrderStatus   @default(PENDING)
-  issuedBy      String? // userId
+  tdsRate        Decimal       @default(0) @db.Decimal(5, 2)
+  tdsAmount      Decimal       @default(0) @db.Decimal(12, 2)
+  tdsWithheld    Decimal       @default(0) @db.Decimal(12, 2)
+  // Taken off the bill by credit / debit notes (incl. VAT) and the VAT part of it.
+  returnedAmount Decimal       @default(0) @db.Decimal(14, 2)
+  returnedVat    Decimal       @default(0) @db.Decimal(14, 2)
+  paymentMethod  PaymentMethod @default(CASH)
+  status         OrderStatus   @default(PENDING)
+  issuedBy       String? // userId
   // When the money still owed is due (udharo / part received); null when received in full.
-  dueDate       DateTime?
+  dueDate        DateTime?
   // Last due-date reminder sent: DUE_SOON / OVERDUE (null = none yet; reset when the due date changes).
-  dueReminder   String?
-  notes         String?
-  deletedAt     DateTime?
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  dueReminder    String?
+  notes          String?
+  deletedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
   items        SalesOrderItem[]
   payments     Payment[]
@@ -1030,6 +1034,9 @@ model PurchaseOrder {
   tdsRate                  Decimal       @default(0) @db.Decimal(5, 2)
   tdsAmount                Decimal       @default(0) @db.Decimal(12, 2)
   tdsWithheld              Decimal       @default(0) @db.Decimal(12, 2)
+  // Taken off the bill by credit / debit notes (incl. VAT) and the VAT part of it.
+  returnedAmount           Decimal       @default(0) @db.Decimal(14, 2)
+  returnedVat              Decimal       @default(0) @db.Decimal(14, 2)
   // Import: customs duty (part of the cost) and VAT paid at customs
   // (claimable), from the customs declaration (Pragyapan Patra).
   customsDuty              Decimal       @default(0) @db.Decimal(12, 2)
@@ -1110,6 +1117,14 @@ model CreditNote {
   dateBs           String?
   reason           String
   amount           Decimal          @db.Decimal(14, 2)
+  // Returns against a bill: amount = total incl. VAT; vatAmount = its VAT part;
+  // items = returned lines [{orderItemId, inventoryItemId, description, quantity, unitPrice, amount}]
+  // (an empty list = an amount-only note; null = an old note made before this).
+  vatAmount        Decimal          @default(0) @db.Decimal(14, 2)
+  items            Json?
+  // Money given back on the spot (bill was already paid): CASH or a bank method.
+  refundAmount     Decimal          @default(0) @db.Decimal(14, 2)
+  refundMethod     String?
   status           CreditNoteStatus @default(OPEN)
   notes            String?
   createdAt        DateTime         @default(now())
@@ -1131,6 +1146,14 @@ model DebitNote {
   dateBs          String?
   reason          String
   amount          Decimal          @db.Decimal(14, 2)
+  // Returns against a bill: amount = total incl. VAT; vatAmount = its VAT part;
+  // items = returned lines [{orderItemId, inventoryItemId, description, quantity, unitPrice, amount}]
+  // (an empty list = an amount-only note; null = an old note made before this).
+  vatAmount       Decimal          @default(0) @db.Decimal(14, 2)
+  items           Json?
+  // Money given back on the spot (bill was already paid): CASH or a bank method.
+  refundAmount    Decimal          @default(0) @db.Decimal(14, 2)
+  refundMethod    String?
   status          CreditNoteStatus @default(OPEN)
   notes           String?
   createdAt       DateTime         @default(now())

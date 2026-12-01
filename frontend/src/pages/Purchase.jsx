@@ -30,6 +30,7 @@ import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection
 import { TdsField, CustomsSection, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload } from '../components/shared/TaxFields';
 import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
+import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
@@ -57,6 +58,7 @@ const EMPTY_FORM = {
 export default function Purchase() {
   const { t } = useTranslation();
   const { canCreate } = useRole();
+  const canReturn = canCreate; // ADMIN + ACCOUNTANT
   const companyId = getActiveCompanyId();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -67,6 +69,7 @@ export default function Purchase() {
   const [vendors, setVendors] = useState([]);
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [saving, setSaving] = useState(false);
+  const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
   const [paymentBillId, setPaymentBillId] = useState(null); // Record Payment / history dialog
   const UNITS = useCompanyUnits(); // this company's own unit list
   const workflowTasks = useWorkflowTasks();
@@ -302,11 +305,18 @@ export default function Purchase() {
       <div><BillStatusBadge bill={row} /><BillDueDate bill={row} /></div>
     )},
     { key: 'actions', label: '', render: (row) => (
-      canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' ? (
-        <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
-          {t('bills.recordPayment', { defaultValue: 'Record Payment' })}
-        </Button>
-      ) : null
+      <div className="flex items-center justify-end gap-1">
+        {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
+            {t('bills.recordPayment', { defaultValue: 'Record Payment' })}
+          </Button>
+        )}
+        {canReturn && billStatusKey(row) !== 'CANCELLED' && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setReturnBillId(row.id); }}>
+            {t('returns.returnButton', { defaultValue: 'Return' })}
+          </Button>
+        )}
+      </div>
     )},
   ];
 
@@ -335,6 +345,15 @@ export default function Purchase() {
       )}
 
       {/* Payments: history + Record Payment (opened from a row) */}
+      <ReturnNoteDialog
+        kind="purchase"
+        billId={returnBillId}
+        open={!!returnBillId}
+        onOpenChange={(open) => { if (!open) setReturnBillId(null); }}
+        onSaved={loadData}
+        canEdit={canReturn}
+      />
+
       <BillPaymentDialog
         kind="purchase"
         billId={paymentBillId}

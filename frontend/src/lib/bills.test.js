@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck } from './bills';
+import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals } from './bills';
 
 // Rs 10,000 + 13% VAT = 11,300; TDS 1.5% (on 10,000) = 150 kept back when paid.
 const tdsBill = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 150, tds_withheld: 0, paid_amount: 0 };
@@ -134,5 +134,34 @@ describe('payment terms and credit limit', () => {
     expect(creditCheck(party, 4000)).toEqual({ limit: 30000, owed: 25000, after: 29000, left: 1000, over: false });
     expect(creditCheck(party, 8000)).toEqual({ limit: 30000, owed: 25000, after: 33000, left: -3000, over: true });
     expect(creditCheck({ credit_limit: null, balance: { due: 5 } }, 100)).toBeNull();
+  });
+});
+
+describe('returns (credit / debit notes)', () => {
+  it('due counts what was returned', () => {
+    expect(billDue({ total_amount: 1130, returned_amount: 565, paid_amount: 0 })).toBe(565);
+    expect(billDue({ total_amount: 1130, returned_amount: 565, paid_amount: 565 })).toBe(0);
+  });
+
+  it('paid more than what is left = can be refunded', () => {
+    expect(billOverpaid({ total_amount: 1130, returned_amount: 226, paid_amount: 1130 })).toBe(226);
+    expect(billOverpaid({ total_amount: 1130, returned_amount: 226, paid_amount: 0 })).toBe(0);
+  });
+
+  it('a fully returned bill shows as Returned', () => {
+    expect(billStatusKey({ total_amount: 1130, returned_amount: 1130, paid_amount: 0 })).toBe('RETURNED');
+    expect(billStatusKey({ total_amount: 1130, returned_amount: 565, paid_amount: 565 })).toBe('PAID');
+  });
+
+  it('return totals: 13% VAT on a VAT bill, none otherwise', () => {
+    expect(returnTotals(500, true)).toEqual({ net: 500, vat: 65, total: 565 });
+    expect(returnTotals(500, false)).toEqual({ net: 500, vat: 0, total: 500 });
+  });
+
+  it('TDS preview works on what is left after returns', () => {
+    // 10,000 + VAT 1,300, 1.5% TDS; 4,000 returned (+520 VAT) → left 6,780, TDS 90.
+    const row = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 90, tds_withheld: 0, paid_amount: 0, returned_amount: 4520, returned_vat: 520 };
+    expect(billDue(row)).toBe(6690);
+    expect(tdsPreview(row, 6690)).toEqual({ tds: 90, settles: 6780 });
   });
 });

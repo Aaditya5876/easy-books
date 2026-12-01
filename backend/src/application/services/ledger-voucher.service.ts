@@ -57,17 +57,18 @@ export class LedgerVoucherService {
 
   private billRow(o: {
     id: string; dateAd: Date; dateBs: string | null; subtotal: unknown; discountTotal: unknown; laborCharges: unknown; vatAmount: unknown;
-    tdsAmount: unknown; tdsWithheld: unknown; totalAmount: unknown; paidAmount: unknown; status: string; dueDate: Date | null;
+    tdsAmount: unknown; tdsWithheld: unknown; totalAmount: unknown; paidAmount: unknown; status: string; dueDate: Date | null; returnedAmount: unknown;
   }, refType: string, extra: Record<string, unknown>) {
     const total = n(o.totalAmount);
     const paid = n(o.paidAmount);
-    const due = Math.max(0, n(total - paid - (n(o.tdsAmount) - n(o.tdsWithheld))));
+    const returned = n(o.returnedAmount);
+    const due = Math.max(0, n(total - returned - paid - (n(o.tdsAmount) - n(o.tdsWithheld))));
     const overdue = !!o.dueDate && due > 0.005 && o.dueDate.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10);
     const status = o.status === 'CANCELLED' ? 'CANCELLED' : overdue ? 'OVERDUE' : due <= 0.005 ? 'PAID' : paid > 0.005 ? 'PARTIAL' : 'UNPAID';
     return {
       id: o.id, refType, refId: o.id, date: o.dateAd, dateBs: o.dateBs, ...extra,
       amount: n(n(o.subtotal) - n(o.discountTotal) + n(o.laborCharges)), vat: n(o.vatAmount), tds: n(o.tdsAmount),
-      total, paid, due, dueDate: o.dueDate, status,
+      total, returned, paid, due, dueDate: o.dueDate, status,
     };
   }
 
@@ -167,7 +168,18 @@ export class LedgerVoucherService {
     const [info] = [...(await this.detail.partiesFor(companyId, [{ referenceType: refType, referenceId: refId }])).values()];
 
     let payments: unknown[] = [];
+    let returns: unknown[] = [];
     if (refType === 'PURCHASE_ORDER' || refType === 'SALES_ORDER') {
+      // Credit / debit notes on this bill, each with its own Dr/Cr lines.
+      const isPurchase = refType === 'PURCHASE_ORDER';
+      const notes: { id: string; number: string; dateAd: Date; dateBs: string | null; reason: string; amount: unknown; vatAmount: unknown; refundAmount: unknown; status: string }[] = isPurchase
+        ? (await this.prisma.debitNote.findMany({ where: { companyId, purchaseOrderId: refId }, orderBy: { createdAt: 'asc' } })).map((x) => ({ ...x, number: x.debitNoteNumber }))
+        : (await this.prisma.creditNote.findMany({ where: { companyId, salesOrderId: refId }, orderBy: { createdAt: 'asc' } })).map((x) => ({ ...x, number: x.creditNoteNumber }));
+      returns = await Promise.all(notes.filter((x) => x.status !== 'CANCELLED' && x.status !== 'CLOSED').map(async (x) => ({
+        id: x.id, number: x.number, date: x.dateAd, dateBs: x.dateBs, reason: x.reason,
+        amount: n(x.amount), vat: n(x.vatAmount), refund: n(x.refundAmount),
+        lines: await this.lines(companyId, isPurchase ? 'DEBIT_NOTE' : 'CREDIT_NOTE', x.id),
+      })));
       const pays = await this.prisma.payment.findMany({
         where: { companyId, ...(refType === 'PURCHASE_ORDER' ? { purchaseOrderId: refId } : { salesOrderId: refId }) },
         orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
@@ -182,6 +194,7 @@ export class LedgerVoucherService {
       lines,
       totals: { debit: n(lines.reduce((t, l) => t + l.debit, 0)), credit: n(lines.reduce((t, l) => t + l.credit, 0)) },
       payments,
+      returns,
     };
   }
 

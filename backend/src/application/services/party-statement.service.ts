@@ -5,7 +5,7 @@ import { adToBs } from '@easy-books/shared';
 type PartyKind = 'VENDOR' | 'CLIENT';
 // TDS = tax kept back from a payment (by us from a vendor, or by a customer
 // from us): it clears the bill like a payment, so it gets its own line.
-type LineType = 'OPENING' | 'BILL' | 'PAYMENT' | 'TDS' | 'RETURN';
+type LineType = 'OPENING' | 'BILL' | 'PAYMENT' | 'TDS' | 'RETURN' | 'REFUND';
 
 export interface PartyBalance {
   openingBalance: number;
@@ -46,7 +46,7 @@ export class PartyStatementService {
         by: ['vendorId'], where: { companyId, deletedAt: null, vendorId: { not: null } },
         _sum: { totalAmount: true, paidAmount: true },
       }),
-      this.prisma.debitNote.groupBy({ by: ['vendorId'], where: { companyId, vendorId: { not: null } }, _sum: { amount: true } }),
+      this.prisma.debitNote.groupBy({ by: ['vendorId'], where: { companyId, vendorId: { not: null }, status: { notIn: ['CANCELLED', 'CLOSED'] } }, _sum: { amount: true } }),
     ]);
     return this.toBalances(vendors, bills.map((b) => ({ id: b.vendorId, ...b._sum })), notes.map((x) => ({ id: x.vendorId, amount: x._sum.amount })));
   }
@@ -58,7 +58,7 @@ export class PartyStatementService {
         by: ['clientId'], where: { companyId, deletedAt: null, clientId: { not: null } },
         _sum: { totalAmount: true, paidAmount: true },
       }),
-      this.prisma.creditNote.groupBy({ by: ['clientId'], where: { companyId, clientId: { not: null } }, _sum: { amount: true } }),
+      this.prisma.creditNote.groupBy({ by: ['clientId'], where: { companyId, clientId: { not: null }, status: { notIn: ['CANCELLED', 'CLOSED'] } }, _sum: { amount: true } }),
     ]);
     return this.toBalances(clients, bills.map((b) => ({ id: b.clientId, ...b._sum })), notes.map((x) => ({ id: x.clientId, amount: x._sum.amount })));
   }
@@ -76,8 +76,8 @@ export class PartyStatementService {
         select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, purchaseOrder: { select: { orderNumber: true, tdsRate: true } } },
       }),
       this.prisma.debitNote.findMany({
-        where: { companyId, vendorId },
-        select: { debitNoteNumber: true, reason: true, amount: true, dateAd: true, dateBs: true, createdAt: true },
+        where: { companyId, vendorId, status: { notIn: ['CANCELLED', 'CLOSED'] } },
+        select: { debitNoteNumber: true, reason: true, amount: true, refundAmount: true, refundMethod: true, dateAd: true, dateBs: true, createdAt: true },
       }),
     ]);
     const rows = [
@@ -86,7 +86,11 @@ export class PartyStatementService {
         { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `Payment made — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) },
         ...(n(p.tdsAmount) > 0 ? [{ type: 'TDS' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `TDS kept back (${n(p.purchaseOrder?.tdsRate)}%) — owed to IRD`, amount: n(p.tdsAmount) }] : []),
       ]),
-      ...notes.map((x) => ({ type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.debitNoteNumber, description: `Debit note — ${x.reason}`, amount: n(x.amount) })),
+      ...notes.flatMap((x) => [
+        { type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.debitNoteNumber, description: `Debit note — ${x.reason}`, amount: n(x.amount) },
+        // Money the vendor gave back: we are owed less, so the balance goes back up.
+        ...(n(x.refundAmount) > 0 ? [{ type: 'REFUND' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.debitNoteNumber, description: `Refund received — ${methodLabel(x.refundMethod ?? '')}`, amount: n(x.refundAmount) }] : []),
+      ]),
     ];
     return this.build('VENDOR', vendor, rows);
   }
@@ -104,8 +108,8 @@ export class PartyStatementService {
         select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, salesOrder: { select: { invoiceNumber: true, tdsRate: true } } },
       }),
       this.prisma.creditNote.findMany({
-        where: { companyId, clientId },
-        select: { creditNoteNumber: true, reason: true, amount: true, dateAd: true, dateBs: true, createdAt: true },
+        where: { companyId, clientId, status: { notIn: ['CANCELLED', 'CLOSED'] } },
+        select: { creditNoteNumber: true, reason: true, amount: true, refundAmount: true, refundMethod: true, dateAd: true, dateBs: true, createdAt: true },
       }),
     ]);
     const rows = [
@@ -114,7 +118,11 @@ export class PartyStatementService {
         { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `Payment received — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) },
         ...(n(p.tdsAmount) > 0 ? [{ type: 'TDS' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `TDS kept back by the customer (${n(p.salesOrder?.tdsRate)}%)`, amount: n(p.tdsAmount) }] : []),
       ]),
-      ...notes.map((x) => ({ type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.creditNoteNumber, description: `Credit note — ${x.reason}`, amount: n(x.amount) })),
+      ...notes.flatMap((x) => [
+        { type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.creditNoteNumber, description: `Credit note — ${x.reason}`, amount: n(x.amount) },
+        // Money given back to the customer: the balance goes back up.
+        ...(n(x.refundAmount) > 0 ? [{ type: 'REFUND' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.creditNoteNumber, description: `Refund paid — ${methodLabel(x.refundMethod ?? '')}`, amount: n(x.refundAmount) }] : []),
+      ]),
     ];
     return this.build('CLIENT', client, rows);
   }
@@ -143,7 +151,7 @@ export class PartyStatementService {
     party: { id: string; name: string; openingBalance: unknown; createdAt: Date },
     rows: { type: LineType; date: Date; dateBs: string | null; createdAt: Date; reference: string | null; description: string; amount: number }[],
   ) {
-    const increasesBalance = (type: LineType) => type === 'OPENING' || type === 'BILL';
+    const increasesBalance = (type: LineType) => type === 'OPENING' || type === 'BILL' || type === 'REFUND';
     const owedSide: 'debit' | 'credit' = kind === 'VENDOR' ? 'credit' : 'debit';
     const otherSide = owedSide === 'debit' ? 'credit' : 'debit';
 

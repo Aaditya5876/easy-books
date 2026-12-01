@@ -30,6 +30,7 @@ import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection
 import { TdsField, EMPTY_TDS, tdsRateOf, tdsError } from '../components/shared/TaxFields';
 import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
+import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
@@ -53,7 +54,7 @@ const EMPTY_FORM = {
 
 export default function Sales() {
   const { t } = useTranslation();
-  const { canSell: canCreate, canCreate: canCreateJobs } = useRole(); // canSell: ADMIN, ACCOUNTANT or STAFF with the Sales/Counter tag
+  const { canSell: canCreate, canCreate: canCreateJobs, canEdit: canReturn } = useRole(); // canSell: ADMIN, ACCOUNTANT or STAFF with the Sales/Counter tag
   const companyId = getActiveCompanyId();
   const [orders, setOrders] = useState([]);
   const [inventory, setInventory] = useState([]);
@@ -65,6 +66,7 @@ export default function Sales() {
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
   const [paymentBillId, setPaymentBillId] = useState(null); // Receive Payment / history dialog
   const UNITS = useCompanyUnits(); // this company's own unit list
   const workflowTasks = useWorkflowTasks();
@@ -360,11 +362,18 @@ export default function Sales() {
     }},
     { key: 'status', label: t('sales.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('bills.statusFilterPlaceholder', { defaultValue: 'e.g. unpaid' }), render: (row) => <div><BillStatusBadge bill={row} /><BillDueDate bill={row} /></div> },
     { key: 'actions', label: '', render: (row) => (
-      canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' ? (
-        <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
-          {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}
-        </Button>
-      ) : null
+      <div className="flex items-center justify-end gap-1">
+        {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
+            {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}
+          </Button>
+        )}
+        {canReturn && billStatusKey(row) !== 'CANCELLED' && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setReturnBillId(row.id); }}>
+            {t('returns.returnButton', { defaultValue: 'Return' })}
+          </Button>
+        )}
+      </div>
     )},
   ];
 
@@ -394,6 +403,15 @@ export default function Sales() {
       )}
 
       {/* Payments: history + Receive Payment (opened from a row) */}
+      <ReturnNoteDialog
+        kind="sales"
+        billId={returnBillId}
+        open={!!returnBillId}
+        onOpenChange={(open) => { if (!open) setReturnBillId(null); }}
+        onSaved={loadData}
+        canEdit={canReturn}
+      />
+
       <BillPaymentDialog
         kind="sales"
         billId={paymentBillId}

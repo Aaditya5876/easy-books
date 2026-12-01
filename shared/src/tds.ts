@@ -48,6 +48,16 @@ export function tdsForPayment(
   return { tds, settles: round2(cash + tds), netDue };
 }
 
+// A bill after its credit / debit notes: what is left of its total and VAT.
+// Every "how much is due" sum works on this, so a return lowers the due and
+// the TDS still to keep back.
+export function netOfReturns(bill: { totalAmount: unknown; vatAmount: unknown; returnedAmount?: unknown; returnedVat?: unknown }) {
+  return {
+    totalAmount: round2(Number(bill.totalAmount) - (Number(bill.returnedAmount) || 0)),
+    vatAmount: round2((Number(bill.vatAmount) || 0) - (Number(bill.returnedVat) || 0)),
+  };
+}
+
 // TDS withheld in Nepali month "YYYY-MM" is deposited / filed (e-TDS) by the
 // 25th of the following Nepali month.
 export function tdsDepositDueBs(monthBs: string): string {

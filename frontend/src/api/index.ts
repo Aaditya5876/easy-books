@@ -62,6 +62,19 @@ export const purchaseApi = {
     apiClient.post(`/api/v1/purchases/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
 };
 
+// Returns against a bill: credit notes (sales) and debit notes (purchases).
+// create body: { salesOrderId | purchaseOrderId, dateAd, reason, lines?: [{ orderItemId, quantity }], amount?, refund?: { amount, paymentMethod } }
+export const creditNoteApi = {
+  listForBill: (salesOrderId: string) => apiClient.get('/api/v1/credit-notes', { params: { companyId: companyId(), salesOrderId } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/credit-notes', data, { ...config, params: { companyId: companyId() } }),
+  cancel: (id: string) => apiClient.patch(`/api/v1/credit-notes/${id}/cancel`, {}, { params: { companyId: companyId() } }),
+};
+export const debitNoteApi = {
+  listForBill: (purchaseOrderId: string) => apiClient.get('/api/v1/debit-notes', { params: { companyId: companyId(), purchaseOrderId } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/debit-notes', data, { ...config, params: { companyId: companyId() } }),
+  cancel: (id: string) => apiClient.patch(`/api/v1/debit-notes/${id}/cancel`, {}, { params: { companyId: companyId() } }),
+};
+
 // Clients
 export const clientApi = {
   list: () => apiClient.get('/api/v1/clients', { params: { companyId: companyId() } }),

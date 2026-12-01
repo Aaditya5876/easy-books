@@ -272,6 +272,15 @@ function VoucherLines({ refType, refId }) {
           <LinesTable lines={p.lines} />
         </div>
       ))}
+      {(v.returns || []).map((r) => (
+        <div key={r.id} className="space-y-1">
+          <p className="text-xs font-semibold text-muted-foreground">
+            {t('ledger.returnLine', { number: r.number, date: r.dateBs, amount: npr(r.amount), reason: r.reason, defaultValue: 'Return {{number}} · {{date}} · {{amount}} · {{reason}}' })}
+            {r.refund > 0 && ` · ${t('ledger.refundLine', { amount: npr(r.refund), defaultValue: 'refund {{amount}}' })}`}
+          </p>
+          <LinesTable lines={r.lines} />
+        </div>
+      ))}
     </div>
   );
 }

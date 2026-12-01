@@ -13,6 +13,7 @@ export type DueBill = {
   paidAmount: unknown;
   tdsAmount: unknown;
   tdsWithheld: unknown;
+  returnedAmount?: unknown; // taken off by credit / debit notes
 };
 
 const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
@@ -25,7 +26,7 @@ export const nepalToday = (now = new Date()) => new Intl.DateTimeFormat('en-CA',
 export function withDue<T extends DueBill>(bills: T[], today = nepalToday()) {
   return bills
     .map((b) => {
-      const due = round2(Number(b.totalAmount) - Number(b.paidAmount) - (Number(b.tdsAmount) - Number(b.tdsWithheld)));
+      const due = round2(Number(b.totalAmount) - (Number(b.returnedAmount) || 0) - Number(b.paidAmount) - (Number(b.tdsAmount) - Number(b.tdsWithheld)));
       const daysLeft = b.dueDate ? dayNo(b.dueDate.toISOString().slice(0, 10)) - dayNo(today) : null;
       return { ...b, due, daysLeft, daysOverdue: daysLeft != null && daysLeft < 0 ? -daysLeft : 0 };
     })
