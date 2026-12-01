@@ -1,7 +1,7 @@
 import { createTestApp, resetDb, createCompany, loginAs, TestContext, PREMIUM, STANDARD, BASE } from './helpers/app';
 
 const S = '/api/v1/school';
-const FINANCE_TOOLS = ['/api/v1/fiscal-year/status', '/api/v1/fixed-assets', '/api/v1/petty-cash', '/api/v1/cheques', '/api/v1/bank-guarantees'];
+const FINANCE_TOOLS = ['/api/v1/fiscal-year/status', '/api/v1/fixed-assets', '/api/v1/cheques', '/api/v1/bank-guarantees'];
 
 describe('Package (plan) access', () => {
   let ctx: TestContext;
@@ -13,7 +13,7 @@ describe('Package (plan) access', () => {
     return (await loginAs(ctx, company.id, 'ADMIN')).api;
   };
 
-  it('Premium school can use fiscal year, fixed assets, petty cash, cheques and bank guarantees', async () => {
+  it('Premium school can use fiscal year, fixed assets, cheques and bank guarantees', async () => {
     const admin = await adminFor(PREMIUM);
     for (const url of FINANCE_TOOLS) expect([url, (await admin.get(url)).status]).toEqual([url, 200]);
   });

@@ -6,7 +6,7 @@ import { createTestApp, resetDb, createCompany, loginAs, Api, TestContext, PREMI
 const BUSINESS_ROUTES = [
   'attendance', 'bank-accounts', 'bank-guarantees', 'cheques', 'clients', 'credit-notes', 'debit-notes',
   'employees', 'fixed-assets', 'inventory', 'leave/requests', 'leave/types', 'ledger/accounts', 'ledger/entries',
-  'memos', 'petty-cash', 'purchases', 'quotations', 'sales', 'spaces', 'tasks', 'transactions', 'vendors',
+  'memos', 'purchases', 'quotations', 'sales', 'spaces', 'tasks', 'transactions', 'vendors',
   'users/invite',
 ];
 const SCHOOL_ROUTES = [

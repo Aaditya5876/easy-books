@@ -355,7 +355,6 @@ model Company {
   leaveTypes           LeaveType[]
   cheques              Cheque[]
   bankGuarantees       BankGuarantee[]
-  pettyCashVouchers    PettyCashVoucher[]
   fixedAssets          FixedAsset[]
   payrollSettings      CompanyPayrollSettings?
   inventoryAdjustments InventoryAdjustment[]
@@ -749,24 +748,6 @@ model BankGuarantee {
   updatedAt     DateTime            @updatedAt
 
   @@map("bank_guarantees")
-}
-
-model PettyCashVoucher {
-  id          String   @id @default(uuid())
-  companyId   String
-  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  voucherNo   String
-  dateAd      DateTime
-  dateBs      String?
-  amount      Decimal  @db.Decimal(10, 2)
-  description String
-  category    String?
-  paidTo      String?
-  approvedBy  String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@map("petty_cash_vouchers")
 }
 
 enum FixedAssetStatus {

@@ -67,16 +67,6 @@ export const CreateChequeSchema = z.object({
   notes: optionalText(),
 });
 
-export const CreatePettyCashSchema = z.object({
-  voucherNo: text(40),
-  dateAd: date,
-  amount: money,
-  description: text(500),
-  category: optionalText(80),
-  paidTo: optionalText(120),
-  approvedBy: optionalText(120),
-});
-
 export const CreateFixedAssetSchema = z.object({
   companyId: z.string().uuid(),
   assetName: text(),

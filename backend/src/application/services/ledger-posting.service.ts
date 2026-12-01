@@ -441,54 +441,6 @@ export class LedgerPostingService {
     }
   }
 
-  // ─── Petty Cash ───────────────────────────────────────────────────────────────
-
-  async postPettyCash(companyId: string, voucherId: string): Promise<void> {
-    return this.prisma.$transaction((tx) => this.postPettyCashTx(tx, companyId, voucherId));
-  }
-
-  // Nested entry point — lets PettyCashServiceImpl.create() post this as part of the
-  // same atomic write as the voucher row itself.
-  async postPettyCashTx(tx: Tx, companyId: string, voucherId: string): Promise<void> {
-    const voucher = await tx.pettyCashVoucher.findFirst({ where: { id: voucherId, companyId } });
-    if (!voucher) return;
-
-    const date = new Date(voucher.dateAd);
-    const dateBs = adToBs(date);
-    const amount = Number(voucher.amount);
-
-    // Use category as expense account name, fall back to "Petty Cash Expense"
-    const expenseAccountName = voucher.category ? `Petty Cash — ${voucher.category}` : 'Petty Cash Expense';
-
-    const [expenseAccount, cashAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, expenseAccountName, 'EXPENSE'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.CASH_IN_HAND, 'ASSET'),
-    ]);
-
-    // DR Expense Account
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: expenseAccount.id, dateAd: date, dateBs,
-        description: `Petty Cash #${voucher.voucherNo} — ${voucher.description}`,
-        debit: amount, credit: 0,
-        balance: Number(expenseAccount.currentBalance) + amount,
-        referenceType: 'PETTY_CASH', referenceId: voucherId, isAutoPosted: true,
-      },
-    });
-    // CR Cash in Hand
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: cashAccount.id, dateAd: date, dateBs,
-        description: `Petty Cash #${voucher.voucherNo} — ${voucher.description}`,
-        debit: 0, credit: amount,
-        balance: Number(cashAccount.currentBalance) - amount,
-        referenceType: 'PETTY_CASH', referenceId: voucherId, isAutoPosted: true,
-      },
-    });
-    await tx.ledgerAccount.update({ where: { id: expenseAccount.id }, data: { currentBalance: { increment: amount } } });
-    await tx.ledgerAccount.update({ where: { id: cashAccount.id }, data: { currentBalance: { decrement: amount } } });
-  }
-
   // ─── Payroll ──────────────────────────────────────────────────────────────────
   // Split into two stages so payroll can be computed automatically every month
   // without waiting for anyone to click "Mark Paid":

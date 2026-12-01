@@ -18,7 +18,7 @@ export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
   // A chronological journal — every voucher (Sales, Purchase, Payment, Payroll,
-  // Cheque, Petty Cash, Bank Guarantee, or a manual Transaction) reconstructed as
+  // Cheque, Bank Guarantee, or a manual Transaction) reconstructed as
   // one row from its LedgerEntry pair, instead of showing each leg separately.
   // TRANSACTION_MEMO entries are excluded — they're single-sided vendor/customer
   // tracking, not a real posted voucher (see LedgerPostingService.postPartyLedgerLineTx).
