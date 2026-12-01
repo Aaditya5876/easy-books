@@ -19,6 +19,9 @@ export type DueBill = {
 const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
 const dayNo = (d: string) => Math.round(new Date(`${d}T00:00:00Z`).getTime() / 86_400_000);
 
+// Days from today until a date (negative = already past), Nepal calendar.
+export const daysUntil = (date: Date, today = nepalToday()) => dayNo(date.toISOString().slice(0, 10)) - dayNo(today);
+
 export const nepalToday = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(now);
 
 // Each bill with money still owed: `due`, and `daysLeft` until its due date

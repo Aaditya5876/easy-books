@@ -30,8 +30,11 @@ const SYSTEM_ACCOUNTS = {
   // A customer's cheque not cleared yet (asset) / our cheque a vendor has not cashed yet (liability).
   CHEQUES_IN_HAND: 'Cheques in Hand',
   CHEQUES_ISSUED: 'Cheques Issued (not cleared)',
-  BANK_GUARANTEE_ASSET: 'Bank Guarantee — Contingent Asset',
-  BANK_GUARANTEE_LIABILITY: 'Bank Guarantee — Contingent Liability',
+  // Bank guarantees: margin money the bank holds, its fees, and claims.
+  BG_MARGIN: 'BG Margin (held by bank)',
+  BANK_CHARGES: 'Bank Charges',
+  BG_CLAIMS_LOSS: 'Guarantee Claims (loss)',
+  BG_CLAIMS_INCOME: 'Guarantee Claims Received',
   FEE_RECEIVABLE: 'Fee Receivable',
   OPENING_BALANCE_EQUITY: 'Opening Balance Equity',
   // Goods already on the shelf when an item is added (qty × purchase price).
@@ -655,89 +658,63 @@ export class LedgerPostingService {
   }
 
   // ─── Bank Guarantee ───────────────────────────────────────────────────────────
+  // A guarantee itself is only a promise, so it is not booked. What is booked
+  // is the real money around it (all under the guarantee's own reference):
+  //   ISSUE    margin blocked: DR BG Margin (held by bank) / CR bank
+  //            commission:     DR Bank Charges / CR bank
+  //   EXTEND   more commission: DR Bank Charges / CR bank
+  //   RELEASE  margin back:    DR bank / CR BG Margin  (released or expired)
+  //   CLAIM    given by us:    DR Guarantee Claims (loss) / CR BG Margin (up to the margin) + CR bank (the rest);
+  //                            margin left over comes back to the bank
+  //            received by us: DR bank / CR Guarantee Claims Received
+  async postBankGuaranteeTx(
+    tx: Tx,
+    companyId: string,
+    bg: { id: string; bgNumber: string; partyName: string; direction: string; bankAccountId: string | null; marginAmount: number },
+    event: { type: 'ISSUE' | 'EXTEND' | 'RELEASE' | 'CLAIM'; date: Date; commission?: number; claim?: number },
+  ) {
+    const bank = await this.bankLineTx(tx, companyId, bg.bankAccountId);
+    const margin = { account: SYSTEM_ACCOUNTS.BG_MARGIN, type: 'ASSET' };
+    const label = `Bank guarantee ${bg.bgNumber} — ${bg.partyName}`;
+    const post = (description: string, lines: { account: string; type: string; accountId?: string; debit?: number; credit?: number }[]) =>
+      this.postLines(tx, companyId, { date: event.date, description, referenceType: 'BANK_GUARANTEE', referenceId: bg.id, lines });
+    const given = bg.direction === 'GIVEN';
 
-  async postBankGuaranteeIssued(companyId: string, bgId: string): Promise<void> {
-    return this.prisma.$transaction((tx) => this.postBankGuaranteeIssuedTx(tx, companyId, bgId));
-  }
-
-  // Nested entry point — lets BankGuaranteeServiceImpl.create() post this as part of
-  // the same atomic write as the BG row itself.
-  async postBankGuaranteeIssuedTx(tx: Tx, companyId: string, bgId: string): Promise<void> {
-    const bg = await tx.bankGuarantee.findFirst({ where: { id: bgId, companyId } });
-    if (!bg) return;
-
-    const date = new Date(bg.issuedDateAd);
-    const dateBs = adToBs(date);
-    const amount = Number(bg.amount);
-    const desc = `Bank Guarantee Issued — ${bg.bgNumber} (${bg.partyName})`;
-
-    const [assetAccount, liabilityAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.BANK_GUARANTEE_ASSET, 'ASSET'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.BANK_GUARANTEE_LIABILITY, 'LIABILITY'),
-    ]);
-
-    // DR Contingent Asset — company has a claim/security
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: assetAccount.id, dateAd: date, dateBs,
-        description: desc, debit: amount, credit: 0,
-        balance: Number(assetAccount.currentBalance) + amount,
-        referenceType: 'BANK_GUARANTEE', referenceId: bgId, isAutoPosted: true,
-      },
-    });
-    // CR Contingent Liability — obligation to the bank
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: liabilityAccount.id, dateAd: date, dateBs,
-        description: desc, debit: 0, credit: amount,
-        balance: Number(liabilityAccount.currentBalance) + amount,
-        referenceType: 'BANK_GUARANTEE', referenceId: bgId, isAutoPosted: true,
-      },
-    });
-    await tx.ledgerAccount.update({ where: { id: assetAccount.id }, data: { currentBalance: { increment: amount } } });
-    await tx.ledgerAccount.update({ where: { id: liabilityAccount.id }, data: { currentBalance: { increment: amount } } });
-  }
-
-  async postBankGuaranteeClosed(companyId: string, bgId: string): Promise<void> {
-    return this.prisma.$transaction((tx) => this.postBankGuaranteeClosedTx(tx, companyId, bgId));
-  }
-
-  // Nested entry point — lets BankGuaranteeServiceImpl.update() post this as part of
-  // the same atomic write as the BG's own status change.
-  async postBankGuaranteeClosedTx(tx: Tx, companyId: string, bgId: string): Promise<void> {
-    const bg = await tx.bankGuarantee.findFirst({ where: { id: bgId, companyId } });
-    if (!bg) return;
-
-    const date = new Date();
-    const dateBs = adToBs(date);
-    const amount = Number(bg.amount);
-    const desc = `Bank Guarantee Closed — ${bg.bgNumber} (${bg.partyName})`;
-
-    const [assetAccount, liabilityAccount] = await Promise.all([
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.BANK_GUARANTEE_ASSET, 'ASSET'),
-      this.getOrCreateSystemAccount(companyId, SYSTEM_ACCOUNTS.BANK_GUARANTEE_LIABILITY, 'LIABILITY'),
-    ]);
-
-    // Reverse: CR Contingent Asset
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: assetAccount.id, dateAd: date, dateBs,
-        description: desc, debit: 0, credit: amount,
-        balance: Number(assetAccount.currentBalance) - amount,
-        referenceType: 'BANK_GUARANTEE', referenceId: bgId, isAutoPosted: true,
-      },
-    });
-    // Reverse: DR Contingent Liability
-    await tx.ledgerEntry.create({
-      data: {
-        companyId, accountId: liabilityAccount.id, dateAd: date, dateBs,
-        description: desc, debit: amount, credit: 0,
-        balance: Number(liabilityAccount.currentBalance) - amount,
-        referenceType: 'BANK_GUARANTEE', referenceId: bgId, isAutoPosted: true,
-      },
-    });
-    await tx.ledgerAccount.update({ where: { id: assetAccount.id }, data: { currentBalance: { decrement: amount } } });
-    await tx.ledgerAccount.update({ where: { id: liabilityAccount.id }, data: { currentBalance: { decrement: amount } } });
+    if (event.type === 'ISSUE' || event.type === 'EXTEND') {
+      if (given && event.type === 'ISSUE' && bg.marginAmount > 0) {
+        await post(`Margin held by bank — ${label}`, [{ ...margin, debit: bg.marginAmount }, { ...bank, credit: bg.marginAmount }]);
+      }
+      if (given && (event.commission ?? 0) > 0) {
+        await post(`${event.type === 'EXTEND' ? 'Extension commission' : 'Commission'} — ${label}`, [
+          { account: SYSTEM_ACCOUNTS.BANK_CHARGES, type: 'EXPENSE', debit: event.commission },
+          { ...bank, credit: event.commission },
+        ]);
+      }
+      return;
+    }
+    if (event.type === 'RELEASE') {
+      if (given && bg.marginAmount > 0) {
+        await post(`Margin returned — ${label}`, [{ ...bank, debit: bg.marginAmount }, { ...margin, credit: bg.marginAmount }]);
+      }
+      return;
+    }
+    const claim = Math.round((event.claim ?? 0) * 100) / 100;
+    if (!(claim > 0)) return;
+    if (given) {
+      const fromMargin = Math.min(bg.marginAmount, claim);
+      await post(`Claimed by ${bg.partyName} — ${label}`, [
+        { account: SYSTEM_ACCOUNTS.BG_CLAIMS_LOSS, type: 'EXPENSE', debit: claim },
+        { ...margin, credit: fromMargin },
+        { ...bank, credit: claim - fromMargin },
+      ]);
+      const leftOver = bg.marginAmount - fromMargin;
+      if (leftOver > 0) await post(`Margin returned — ${label}`, [{ ...bank, debit: leftOver }, { ...margin, credit: leftOver }]);
+    } else {
+      await post(`Claimed from ${bg.partyName}'s bank — ${label}`, [
+        { ...bank, debit: claim },
+        { account: SYSTEM_ACCOUNTS.BG_CLAIMS_INCOME, type: 'INCOME', credit: claim },
+      ]);
+    }
   }
 
   // ─── Manual Journal Entry ─────────────────────────────────────────────────────

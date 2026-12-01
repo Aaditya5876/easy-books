@@ -17,6 +17,7 @@ import Dashboard from './pages/Dashboard';
 import Ledger from './pages/Ledger';
 import TdsReport from './pages/TdsReport';
 import Cheques from './pages/Cheques';
+import BankGuarantees from './pages/BankGuarantees';
 import Transactions from './pages/Transactions';
 import Vendors from './pages/Vendors';
 import Clients from './pages/Clients';
@@ -104,6 +105,7 @@ const schoolRoutes = [
   { path: '/ledger', page: Ledger },
   { path: '/tds', page: TdsReport },
   { path: '/cheques', page: Cheques },
+  { path: '/bank-guarantees', page: BankGuarantees },
   { path: '/transactions', page: Transactions },
   { path: '/reports', page: SchoolReports, roles: ['TEACHER'] },
   { path: '/settings', page: Settings },
@@ -173,6 +175,7 @@ const AuthenticatedApp = () => {
             <Route path="/ledger" element={<Ledger />} />
             <Route path="/tds" element={<TdsReport />} />
             <Route path="/cheques" element={<Cheques />} />
+            <Route path="/bank-guarantees" element={<BankGuarantees />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/vendors" element={<Vendors />} />
             <Route path="/clients" element={<Clients />} />

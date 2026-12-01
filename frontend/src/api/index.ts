@@ -228,6 +228,20 @@ export const memoApi = {
 };
 
 // Bank Accounts
+// Bank guarantees given (our bank, margin + commission) and received (a vendor's bank).
+export const bankGuaranteeApi = {
+  list: (params: { direction?: string; status?: string } = {}) =>
+    apiClient.get('/api/v1/bank-guarantees', { params: { companyId: companyId(), ...params } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/bank-guarantees', data, { ...config, params: { companyId: companyId() } }),
+  update: (id: string, data: object) => apiClient.patch(`/api/v1/bank-guarantees/${id}`, data, { params: { companyId: companyId() } }),
+  extend: (id: string, data: { expiryDateAd: string; commission?: number }) =>
+    apiClient.post(`/api/v1/bank-guarantees/${id}/extend`, data, { params: { companyId: companyId() } }),
+  release: (id: string) => apiClient.post(`/api/v1/bank-guarantees/${id}/release`, {}, { params: { companyId: companyId() } }),
+  expire: (id: string) => apiClient.post(`/api/v1/bank-guarantees/${id}/expire`, {}, { params: { companyId: companyId() } }),
+  claim: (id: string, data: { amount: number; dateAd?: string; bankAccountId?: string }) =>
+    apiClient.post(`/api/v1/bank-guarantees/${id}/claim`, data, { params: { companyId: companyId() } }),
+};
+
 // Cheques from bill payments and transactions: In hand / Issued → Deposited → Cleared, or Bounced / Cancelled.
 export const chequeApi = {
   list: (params: { isReceivable?: boolean; status?: string; bankAccountId?: string } = {}) =>

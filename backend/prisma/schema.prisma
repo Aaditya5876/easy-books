@@ -181,6 +181,8 @@ enum NotificationType {
   SUBSCRIPTION_EXPIRING
   // Nightly: purchase bills to pay / sales money to collect that are due soon or overdue.
   BILL_DUE
+  // Nightly: a bank guarantee expires within 30 / 15 / 7 days, or has expired.
+  BANK_GUARANTEE_EXPIRING
 }
 
 // ─── Models ──────────────────────────────────────────────────────────────────
@@ -629,9 +631,10 @@ model BankAccount {
   // Its own ledger account ("Nabil Bank (001)") — every payment / cheque / transfer through
   // this bank posts there, so its balance is the ledger balance. openingBalance = money already
   // in it when added (DR this bank / CR Opening Balance Equity).
-  ledgerAccountId String?        @unique
-  ledgerAccount   LedgerAccount? @relation(fields: [ledgerAccountId], references: [id])
-  openingBalance  Decimal        @default(0) @db.Decimal(14, 2)
+  ledgerAccountId String?         @unique
+  ledgerAccount   LedgerAccount?  @relation(fields: [ledgerAccountId], references: [id])
+  openingBalance  Decimal         @default(0) @db.Decimal(14, 2)
+  bankGuarantees  BankGuarantee[]
   payments        Payment[]
   transactions    Transaction[]
   cheques         Cheque[]
@@ -714,22 +717,36 @@ model Cheque {
 }
 
 model BankGuarantee {
-  id           String              @id @default(uuid())
-  companyId    String
-  company      Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  bgNumber     String
-  partyName    String
-  bankName     String
-  amount       Decimal             @db.Decimal(14, 2)
-  issuedDateAd DateTime
-  issuedDateBs String?
-  expiryDateAd DateTime
-  expiryDateBs String?
-  purpose      String?
-  status       BankGuaranteeStatus @default(ACTIVE)
-  notes        String?
-  createdAt    DateTime            @default(now())
-  updatedAt    DateTime            @updatedAt
+  id            String              @id @default(uuid())
+  companyId     String
+  company       Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  bgNumber      String
+  partyName     String
+  bankName      String
+  amount        Decimal             @db.Decimal(14, 2)
+  issuedDateAd  DateTime
+  issuedDateBs  String?
+  expiryDateAd  DateTime
+  expiryDateBs  String?
+  purpose       String?
+  status        BankGuaranteeStatus @default(ACTIVE)
+  notes         String?
+  // GIVEN = our bank guarantees us to a client (bid / performance / advance);
+  // RECEIVED = a vendor's bank guarantees them to us.
+  direction     String              @default("GIVEN")
+  kind          String? // BID | PERFORMANCE | ADVANCE | OTHER
+  // Our bank account that issued it (GIVEN): the margin and commission come out of it.
+  bankAccountId String?
+  bankAccount   BankAccount?        @relation(fields: [bankAccountId], references: [id])
+  // Money the bank blocks as security (comes back when released / expired) and its fee.
+  marginAmount  Decimal             @default(0) @db.Decimal(14, 2)
+  commission    Decimal             @default(0) @db.Decimal(14, 2)
+  claimedAmount Decimal             @default(0) @db.Decimal(14, 2)
+  closedAt      DateTime?
+  // Last expiry reminder sent: 30 | 15 | 7 | EXPIRED (each sent once).
+  reminderStage String?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
 
   @@map("bank_guarantees")
 }

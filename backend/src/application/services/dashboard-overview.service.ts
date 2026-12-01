@@ -1,3 +1,4 @@
+import { daysUntil, nepalToday } from '../../../core/utils/bills-due';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { adToBs, defaultCostBehavior } from '@easy-books/shared';
@@ -269,8 +270,25 @@ export class DashboardOverviewService {
       + (feeOutstanding ? n(feeOutstanding._sum.totalAmount) - n(feeOutstanding._sum.paidAmount) : 0);
     const payable = n(outstandingPurchases._sum.totalAmount) - n(outstandingPurchases._sum.paidAmount);
 
+    // Bank guarantees still active: those expiring within 30 days (or past
+    // their expiry date) are shown so they get extended or released in time.
+    const bgToday = nepalToday();
+    const activeBgs = await this.prisma.bankGuarantee.findMany({
+      where: { companyId, status: 'ACTIVE' },
+      select: { id: true, bgNumber: true, partyName: true, amount: true, expiryDateAd: true, direction: true },
+      orderBy: { expiryDateAd: 'asc' },
+    });
+    const guarantees = {
+      activeCount: activeBgs.length,
+      activeAmount: round(activeBgs.reduce((s, b) => s + n(b.amount), 0)),
+      expiring: activeBgs
+        .map((b) => ({ ...b, amount: n(b.amount), daysLeft: daysUntil(b.expiryDateAd, bgToday) }))
+        .filter((b) => b.daysLeft <= 30),
+    };
+
     return {
       fiscalYear,
+      guarantees,
       isSchool,
       kpis: {
         totalSales: round(totalSales),

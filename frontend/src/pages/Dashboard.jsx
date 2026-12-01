@@ -468,6 +468,27 @@ function Overview() {
         <TaskReport tasks={tasks} />
       </div>
 
+      {/* Bank guarantees expiring within 30 days (or past expiry, still active) */}
+      {data.guarantees?.expiring?.length > 0 && (
+        <Panel title={t('bizDashboard.guaranteesExpiring', { defaultValue: 'Bank guarantees expiring soon' })} icon={AlertCircle}>
+          <div className="divide-y divide-border rounded-lg border border-border">
+            {data.guarantees.expiring.map((b) => (
+              <Link key={b.id} to="/bank-guarantees" className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-muted/40">
+                <span className="truncate"><span className="font-mono">{b.bgNumber}</span> · <span className="font-medium">{b.partyName}</span></span>
+                <span className="flex items-center gap-3">
+                  <span className="font-mono font-semibold">{fmtNPR(b.amount)}</span>
+                  <span className={b.daysLeft < 0 ? 'font-semibold text-red-600' : 'font-semibold text-amber-700 dark:text-amber-400'}>
+                    {b.daysLeft < 0
+                      ? t('bizDashboard.bgExpired', { count: -b.daysLeft, defaultValue: 'expired {{count}} day(s) ago' })
+                      : t('bizDashboard.bgDaysLeft', { count: b.daysLeft, defaultValue: '{{count}} day(s) left' })}
+                  </span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        </Panel>
+      )}
+
       {/* Transactions + cheques */}
       <Panel title={t('bizDashboard.transactionsAndChequeReminders', { defaultValue: 'Transactions & Cheque Reminders' })} icon={CheckCircle2}>
         <div className="grid gap-5 lg:grid-cols-[1fr_2fr]">

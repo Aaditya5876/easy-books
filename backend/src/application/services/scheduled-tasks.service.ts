@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { nepalToday, reminderStage, STAGE_RANK, withDue } from '../../../core/utils/bills-due';
+import { daysUntil, nepalToday, reminderStage, STAGE_RANK, withDue } from '../../../core/utils/bills-due';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { SchoolFinanceService } from './school-finance.service';
@@ -82,6 +82,38 @@ export class ScheduledTasksService {
   // One notification per company and direction lists the bills that reached a
   // new stage tonight (bell icon; Admin + Accountant). dueReminder remembers
   // the stage sent, so a re-run never repeats it.
+  // Bank guarantees about to expire: reminded at 30, 15 and 7 days, and once
+  // more after the expiry date (still active = margin not yet released).
+  // Each stage is sent once per guarantee; extending it starts over.
+  async notifyBankGuarantees() {
+    const today = nepalToday();
+    const rank: Record<string, number> = { '30': 1, '15': 2, '7': 3, EXPIRED: 4 };
+    const stageOf = (days: number) => (days < 0 ? 'EXPIRED' : days <= 7 ? '7' : days <= 15 ? '15' : days <= 30 ? '30' : null);
+    const active = await this.prisma.bankGuarantee.findMany({
+      where: { status: 'ACTIVE', company: { isActive: true } },
+      select: { id: true, companyId: true, bgNumber: true, partyName: true, amount: true, expiryDateAd: true, reminderStage: true, direction: true },
+    });
+    for (const bg of active) {
+      const days = daysUntil(bg.expiryDateAd, today);
+      const stage = stageOf(days);
+      if (!stage || (rank[stage] ?? 0) <= (rank[bg.reminderStage ?? ''] ?? 0)) continue;
+      // Claim the stage first so two runs can't both send.
+      const res = await this.prisma.bankGuarantee.updateMany({ where: { id: bg.id, reminderStage: bg.reminderStage }, data: { reminderStage: stage } });
+      if (!res.count) continue;
+      const amount = `NPR ${Number(bg.amount).toLocaleString('en-IN')}`;
+      await this.notifications.notifyRole(bg.companyId, ['ADMIN', 'ACCOUNTANT'], {
+        type: 'BANK_GUARANTEE_EXPIRING',
+        title: stage === 'EXPIRED' ? `Bank guarantee ${bg.bgNumber} has expired` : `Bank guarantee ${bg.bgNumber} expires in ${days} day${days === 1 ? '' : 's'}`,
+        message: stage === 'EXPIRED'
+          ? `${bg.partyName} · ${amount}. Mark it released / expired to get the margin back, or extend it.`
+          : `${bg.partyName} · ${amount}. ${bg.direction === 'GIVEN' ? 'Extend it with the bank if the work is not finished.' : 'Ask the vendor to extend it, or claim it before it expires.'}`,
+        link: '/bank-guarantees',
+        referenceType: 'BANK_GUARANTEE',
+        referenceId: bg.id,
+      });
+    }
+  }
+
   async notifyDueBills() {
     const today = nepalToday();
     const companies = await this.prisma.company.findMany({ where: { isActive: true }, select: { id: true } });
@@ -175,6 +207,11 @@ export class ScheduledTasksService {
       await this.notifyDueBills();
     } catch (err) {
       this.logger.error(`Bill due-date reminders failed: ${(err as Error).message}`);
+    }
+    try {
+      await this.notifyBankGuarantees();
+    } catch (err) {
+      this.logger.error(`Bank guarantee reminders failed: ${(err as Error).message}`);
     }
 
     // Idempotency keys only need to outlive a retry — keep a day.
