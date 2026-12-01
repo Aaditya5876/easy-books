@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
+import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
@@ -374,36 +375,10 @@ export class PurchaseServiceImpl {
     await notifyLowStock(this.notifications, companyId, moves);
   }
 
+  // JBL/PO/2083-84/0001, or PO/2083-84/0001 without an abbreviation; restarts each fiscal year.
   private async generateOrderNumber(companyId: string): Promise<string> {
-    const todayBsStr = adToBs(new Date());
-    const bsYear = parseInt(todayBsStr.split('-')[0]);
-    const bsMonth = parseInt(todayBsStr.split('-')[1]);
-    const fyStart = bsMonth >= 4 ? bsYear : bsYear - 1;
-    const currentFiscalYear = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
-
-    const updated = await (this.prisma.$transaction as any)(async (tx: any) => {
-      const company = await tx.company.findUnique({
-        where: { id: companyId },
-        select: { abbreviation: true, purchaseSequence: true, sequenceFiscalYear: true },
-      });
-      if (!company) throw new BadRequestException('Company not found');
-      const needsReset = company.sequenceFiscalYear !== currentFiscalYear;
-      return tx.company.update({
-        where: { id: companyId },
-        data: {
-          purchaseSequence: needsReset ? 1 : { increment: 1 },
-          sequenceFiscalYear: currentFiscalYear,
-        },
-        select: { abbreviation: true, purchaseSequence: true },
-      });
-    }, { isolationLevel: 'Serializable' });
-
-    // JBL/PO/2083-84/0001, or PO/2083-84/0001 when the company has no
-    // abbreviation (it used to come out as PO/PO/…).
-    const abbr = updated.abbreviation?.trim().toUpperCase();
-    const seq = String(updated.purchaseSequence).padStart(4, '0');
-
-    return `${abbr ? `${abbr}/` : ''}PO/${currentFiscalYear}/${seq}`;
+    const n = await nextDocumentNumber(this.prisma, companyId, 'purchase');
+    return `${n.abbreviation ? `${n.abbreviation}/` : ''}PO/${n.fy}/${n.seq}`;
   }
 
   private computeItems(items: OrderItem[]) {

@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
+import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { adToBs, billTds } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
@@ -260,24 +261,10 @@ export class BillReturnService {
     return map;
   }
 
-  // CN/2083-84/0001 (JBL/CN/… with an abbreviation), per fiscal year.
+  // CN/2083-84/0001 (JBL/CN/… with an abbreviation), restarting each fiscal year.
   private async nextNumber(kind: ReturnKind, companyId: string): Promise<string> {
     const c = this.cfg(kind);
-    const todayBs = adToBs(new Date());
-    const [y, m] = todayBs.split('-').map((v) => parseInt(v, 10));
-    const fyStart = m >= 4 ? y : y - 1;
-    const fy = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
-    const updated = await (this.prisma.$transaction as any)(async (tx: any) => {
-      const company = await tx.company.findUnique({ where: { id: companyId }, select: { sequenceFiscalYear: true } });
-      if (!company) throw new BadRequestException('Company not found');
-      const reset = company.sequenceFiscalYear !== fy;
-      return tx.company.update({
-        where: { id: companyId },
-        data: { [c.seq]: reset ? 1 : { increment: 1 }, sequenceFiscalYear: fy },
-        select: { abbreviation: true, [c.seq]: true },
-      });
-    }, { isolationLevel: 'Serializable' });
-    const abbr = updated.abbreviation?.trim().toUpperCase();
-    return `${abbr ? `${abbr}/` : ''}${c.prefix}/${fy}/${String(updated[c.seq]).padStart(4, '0')}`;
+    const n = await nextDocumentNumber(this.prisma, companyId, kind === 'CREDIT' ? 'creditNote' : 'debitNote');
+    return `${n.abbreviation ? `${n.abbreviation}/` : ''}${c.prefix}/${n.fy}/${n.seq}`;
   }
 }

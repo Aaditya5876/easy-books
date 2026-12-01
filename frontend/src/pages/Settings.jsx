@@ -2112,7 +2112,8 @@ export default function Settings() {
                               Rs. {Math.abs(y.netProfit).toLocaleString('en-NP')}{y.netProfit < 0 ? ` ${t('settings.loss', { defaultValue: 'loss' })}` : ''}
                             </span>
                           </div>
-                          {isAdmin && !y.reopenedAt && (
+                          {/* Only the latest closed year can be reopened (later ones were closed on top of it). */}
+                          {isAdmin && (y.canReopen ?? !y.reopenedAt) && (
                             reopeningYear === y.fiscalYear ? (
                               <div className="flex gap-1.5 items-center pl-2">
                                 <Input
@@ -2140,6 +2141,9 @@ export default function Settings() {
                     <div className="rounded-md bg-amber-50 border border-amber-200 p-2.5 space-y-2">
                       <p className="text-xs font-medium text-amber-800">
                         {t('settings.fiscalYearEndedNotClosed', { defaultValue: 'Fiscal year {{fy}} has ended and isn\'t closed yet.', fy: fiscalYearStatus.preview.fiscalYear })}
+                      </p>
+                      <p className="text-[11px] text-amber-800">
+                        {t('settings.fiscalYearCloseLocks', { defaultValue: 'Closing moves this year’s profit to Retained Earnings and locks it: nothing dated in {{fy}} can be added or changed until it is reopened.', fy: fiscalYearStatus.preview.fiscalYear })}
                       </p>
                       <div className="grid grid-cols-3 gap-2 text-xs">
                         <div><p className="text-muted-foreground">{t('settings.income', { defaultValue: 'Income' })}</p><p className="font-medium tabular-nums">Rs. {fiscalYearStatus.preview.totalIncome.toLocaleString('en-NP')}</p></div>

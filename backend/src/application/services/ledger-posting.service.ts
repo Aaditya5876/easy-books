@@ -2,7 +2,7 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
-import { adToBs } from '@easy-books/shared';
+import { adToBs, bsFiscalYearOfAd } from '@easy-books/shared';
 
 type Tx = Prisma.TransactionClient;
 
@@ -61,6 +61,7 @@ export class LedgerPostingService {
     if (!order) return;
 
     const date = new Date(order.dateAd);
+    await this.assertOpenTx(db, companyId, [date]);
     const dateBs = adToBs(date);
 
     // Net taxable base = subtotal − discounts + labor charges
@@ -155,6 +156,7 @@ export class LedgerPostingService {
     if (!order) return;
 
     const date = new Date(order.dateAd);
+    await this.assertOpenTx(db, companyId, [date]);
     const dateBs = adToBs(date);
 
     // Net taxable base = subtotal − discounts + labor charges
@@ -353,6 +355,7 @@ export class LedgerPostingService {
     const cr = r2(lines.reduce((t, l) => t + l.credit, 0));
     if (dr !== cr) throw new BadRequestException(`Ledger posting does not balance (${dr} vs ${cr})`);
     if (!lines.length) return;
+    await this.assertOpenTx(tx ?? this.prisma, companyId, [entry.date]);
     const run = async (d: Tx) => {
       const dateBs = adToBs(entry.date);
       for (const l of lines) {
@@ -696,6 +699,8 @@ export class LedgerPostingService {
     params: { debitAccountId: string; creditAccountId: string; amount: number; dateAd: string; description?: string; referenceType?: string; referenceId?: string },
   ) {
     const { debitAccountId, creditAccountId, amount, dateAd, description } = params;
+    // Closing / reopening a year posts inside that year; nothing else may.
+    if (!String(params.referenceType ?? '').startsWith('FISCAL_YEAR_CLOSE')) await this.assertOpenTx(tx, companyId, [new Date(dateAd)]);
     if (debitAccountId === creditAccountId) {
       throw new BadRequestException('Debit and credit accounts must be different');
     }
@@ -765,6 +770,7 @@ export class LedgerPostingService {
   async reverseEntriesTx(tx: Tx, companyId: string, referenceType: string, referenceId: string) {
     const siblings = await tx.ledgerEntry.findMany({ where: { companyId, referenceType, referenceId } });
     if (siblings.length === 0) return;
+    await this.assertOpenTx(tx, companyId, siblings.map((s) => s.dateAd));
 
     const accounts = await tx.ledgerAccount.findMany({ where: { id: { in: siblings.map((s) => s.accountId) } } });
     const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -817,6 +823,20 @@ export class LedgerPostingService {
           ? [{ account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', debit: note.refund }, { ...money, credit: note.refund }]
           : [{ ...money, debit: note.refund }, { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', credit: note.refund }],
       });
+    }
+  }
+
+  // ─── Closed fiscal years are locked ─────────────────────────────────────────────
+  // Once a year is closed (Settings → Fiscal Year), nothing dated inside it can
+  // be posted or taken out — its profit already went to Retained Earnings.
+  async assertOpenTx(db: Tx | PrismaService, companyId: string, dates: (Date | string)[]) {
+    if (!dates.length) return;
+    const closes = await db.fiscalYearClose.findMany({ where: { companyId, reopenedAt: null }, select: { fiscalYear: true } });
+    if (!closes.length) return;
+    const closed = new Set(closes.map((c) => c.fiscalYear));
+    for (const d of dates) {
+      const fy = bsFiscalYearOfAd(new Date(d));
+      if (closed.has(fy)) throw new BadRequestException(`Fiscal year ${fy} is closed — reopen it in Settings → Fiscal Year to change anything dated in it`);
     }
   }
 

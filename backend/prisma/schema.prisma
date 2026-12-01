@@ -301,6 +301,11 @@ model Company {
   quotationSequence              Int       @default(0)
   creditNoteSequence             Int       @default(0)
   debitNoteSequence              Int       @default(0)
+  // The fiscal year each series last counted in: each restarts at 0001 on Shrawan 1 on its own.
+  invoiceSequenceFy              String?
+  purchaseSequenceFy             String?
+  creditNoteSequenceFy           String?
+  debitNoteSequenceFy            String?
   sequenceFiscalYear             String? // tracks fiscal year for sequence reset, e.g. "2081-82"
   feeReceiptSequence             Int       @default(0)
   feeReceiptYear                 String? // BS year the receipt sequence belongs to, e.g. "2083"
@@ -412,6 +417,9 @@ model FiscalYearClose {
   // these two fields, keeping a full audit trail (closed → reopened, not
   // "never happened"). A reopened year is treated as open again for
   // FiscalYearService.getStatus's preview/close-eligibility check.
+  // The year's dates (AD): entries dated inside a closed year are refused.
+  startAd          DateTime?
+  endAd            DateTime?
   reopenedAt       DateTime?
   reopenedByUserId String?
 
