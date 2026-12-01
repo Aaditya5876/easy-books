@@ -1841,7 +1841,8 @@
     "notBalanced": "सन्तुलित छैन",
     "modeChartOfAccounts": "खाता सूची",
     "returnLine": "फिर्ता {{number}} · {{date}} · {{amount}} · {{reason}}",
-    "refundLine": "फिर्ता रकम {{amount}}"
+    "refundLine": "फिर्ता रकम {{amount}}",
+    "colReturned": "फिर्ता"
   },
   "payroll": {
     "statusPending": "बाँकी",

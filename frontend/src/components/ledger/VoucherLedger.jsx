@@ -198,6 +198,8 @@ function headers(t, kind) {
       { label: t('ledger.colVat', { defaultValue: 'VAT' }), right: true },
       { label: t('ledger.colTds', { defaultValue: 'TDS' }), right: true },
       { label: t('ledger.colTotal', { defaultValue: 'Total' }), right: true },
+      // Taken off by credit / debit notes.
+      { label: t('ledger.colReturned', { defaultValue: 'Returned' }), right: true },
       { label: t('ledger.colPaid', { defaultValue: 'Paid' }), right: true },
       { label: t('ledger.colDue', { defaultValue: 'Due' }), right: true },
       { label: t('ledger.colStatus', { defaultValue: 'Status' }) },
@@ -229,6 +231,7 @@ function cells(t, kind, r) {
       { value: r.vat ? fmt(r.vat) : dash, right: true },
       { value: r.tds ? fmt(r.tds) : dash, right: true },
       { value: <span className="font-semibold">{fmt(r.total)}</span>, right: true },
+      { value: r.returned ? fmt(r.returned) : dash, right: true },
       { value: fmt(r.paid), right: true },
       { value: <span className={r.due > 0 ? 'font-semibold text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}>{fmt(r.due)}</span>, right: true },
       { value: <span className={cn('rounded px-2 py-0.5 text-[11px] font-medium', STATUS_STYLE[r.status])}>{statusLabel(t, r.status)}</span> },
