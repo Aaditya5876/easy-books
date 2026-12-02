@@ -460,9 +460,12 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     >
       {/* Left side */}
       <div className="flex items-center gap-3">
+        {/* Phones: opens the sidebar */}
         <button
+          type="button"
           onClick={onMobileMenuToggle}
-          className="hidden"
+          aria-label="Menu"
+          className="md:hidden -ml-1 rounded-md p-2 hover:bg-muted"
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -528,11 +531,12 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       </div>
 
       {/* Right side */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1 md:gap-2">
         {/* Tools */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground">
+            {/* Phones: hidden to keep the bar on screen (the tools are desktop helpers) */}
+            <Button variant="ghost" size="icon" className="hidden md:inline-flex text-muted-foreground hover:text-foreground">
               <Wrench className="w-4 h-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -559,7 +563,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
         {canViewPayroll && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground">
+              <Button variant="ghost" size="icon" className="hidden md:inline-flex text-muted-foreground hover:text-foreground">
                 <UsersRound className="w-4 h-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -582,7 +586,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
           variant="ghost"
           size="icon"
           onClick={() => navigate('/help')}
-          className="text-muted-foreground hover:text-foreground"
+          className="hidden md:inline-flex text-muted-foreground hover:text-foreground"
           title={t('guide.ui.helpBadge', { defaultValue: 'Help & Guide' })}
           data-tour="help"
         >
@@ -671,7 +675,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
           variant="ghost"
           size="icon"
           onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-          className="text-muted-foreground hover:text-foreground"
+          className="hidden md:inline-flex text-muted-foreground hover:text-foreground"
         >
           {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </Button>

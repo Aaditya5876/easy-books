@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Req } from '@nestjs/common';
+import { Query, Controller, Get, Post, Put, Body, Param, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import {
   ActivatePlanSchema, ActivatePlanDTO, RenewPlanSchema, RenewPlanDTO, UpdatePlanPriceSchema, UpdatePlanPriceDTO,
@@ -44,6 +44,13 @@ export class SubscriptionController {
   @ApiOperation({ summary: 'Record the first purchase (installation fee, one year)' })
   activate(@Param('id') id: string, @Body(new ZodValidationPipe(ActivatePlanSchema)) body: ActivatePlanDTO, @Req() req: any) {
     return this.service.activate(id, body, req.user.sub);
+  }
+
+  @Get('company/:id/renewal-quote')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'What a renewal with this plan and period would do: starts when, credit for unused days, amount' })
+  renewalQuote(@Param('id') id: string, @Query('planTier') planTier: string, @Query('period') period: string) {
+    return this.service.renewalQuote(id, planTier as any, period as any);
   }
 
   @Post('company/:id/renew')

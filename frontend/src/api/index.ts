@@ -755,8 +755,16 @@ export const aiApi = {
 // Day Book / Party Statement / Balance Sheet / Cash Flow exist on the backend
 // but have no frontend consumer right now.
 
+// Financial statements from the books. Dates are AD 'YYYY-MM-DD'.
 export const reportsApi = {
-  trialBalance: () => apiClient.get('/api/v1/reports/trial-balance', { params: { companyId: companyId() } }),
+  trialBalance: (asOf?: string) => apiClient.get('/api/v1/reports/trial-balance', { params: { companyId: companyId(), asOf } }),
+  balanceSheet: (asOf?: string, compareAsOf?: string) => apiClient.get('/api/v1/reports/balance-sheet', { params: { companyId: companyId(), asOf, compareAsOf } }),
+  profitAndLoss: (from: string, to: string, compareFrom?: string, compareTo?: string) =>
+    apiClient.get('/api/v1/reports/profit-and-loss', { params: { companyId: companyId(), from, to, compareFrom, compareTo } }),
+  cashFlow: (from: string, to: string) => apiClient.get('/api/v1/reports/cash-flow', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
+  dayBook: (from: string, to: string) => apiClient.get('/api/v1/reports/day-book', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
+  vatRegister: (from: string, to: string) => apiClient.get('/api/v1/reports/vat-register', { params: { companyId: companyId(), from, to } }),
+  monthlyProfit: (from: string, to: string) => apiClient.get('/api/v1/reports/monthly-profit', { params: { companyId: companyId(), from, to } }),
 };
 
 export const fiscalYearApi = {

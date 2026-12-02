@@ -289,6 +289,9 @@ model Company {
   // before plans existed: unlimited users, no expiry unless one was set.
   productLine                    String?
   planTier                       String?
+  // A downgrade waits for the paid period to end: this tier from this date.
+  pendingPlanTier                String?
+  pendingPlanFrom                DateTime?
   planStatus                     String?
   subscriptionStartedAt          DateTime?
   trialEndsAt                    DateTime?

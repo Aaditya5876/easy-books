@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocation, useOutlet } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import SidebarNav from './layout/SidebarNav';
@@ -7,6 +7,7 @@ import FloatingToolWindow from './layout/FloatingToolWindow';
 import OnboardingTour from './guide/OnboardingTour';
 import { cn } from "@/lib/utils";
 import { usePreferences } from '@/lib/PreferencesContext';
+import { useIsMobile } from '@/hooks/use-mobile';
 
 export default function Layout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -15,6 +16,10 @@ export default function Layout() {
   const location = useLocation();
   const currentOutlet = useOutlet();
   const { prefs } = usePreferences();
+  // Phones: the sidebar slides in over the page (☰ in the top bar) instead of
+  // taking 240px of a 390px screen; desktop keeps the collapsible sidebar.
+  const isMobile = useIsMobile();
+  useEffect(() => { setMobileMenuOpen(false); }, [location.pathname, isMobile]);
 
   return (
     <div className="min-h-screen bg-background">
@@ -22,11 +27,16 @@ export default function Layout() {
           collapse state avoids switching to a different, non-collapsible
           drawer when the viewport crosses a responsive breakpoint. */}
       <div>
-        <SidebarNav 
-          collapsed={sidebarCollapsed} 
-          onToggle={() => setSidebarCollapsed(!sidebarCollapsed)} 
+        <SidebarNav
+          collapsed={isMobile ? false : sidebarCollapsed}
+          onToggle={isMobile ? () => setMobileMenuOpen(false) : () => setSidebarCollapsed(!sidebarCollapsed)}
+          mobile={isMobile}
+          open={mobileMenuOpen}
         />
-        <button
+        {isMobile && mobileMenuOpen && (
+          <div className="fixed inset-0 z-[39] bg-black/40" aria-hidden="true" onClick={() => setMobileMenuOpen(false)} />
+        )}
+        {!isMobile && <button
           type="button"
           aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -37,15 +47,15 @@ export default function Layout() {
           )}
         >
           <span aria-hidden="true" className="text-xs font-bold">{sidebarCollapsed ? '›' : '‹'}</span>
-        </button>
+        </button>}
       </div>
 
       {/* Main content */}
       <div className={cn(
-        "transition-all duration-300",
-        sidebarCollapsed ? "ml-[68px]" : "ml-[240px]"
+        "transition-all duration-300 min-w-0",
+        isMobile ? "ml-0" : sidebarCollapsed ? "ml-[68px]" : "ml-[240px]"
       )}>
-        <TopBar onToolOpen={setActiveTool} />
+        <TopBar onToolOpen={setActiveTool} onMobileMenuToggle={() => setMobileMenuOpen((v) => !v)} />
         <main className="p-4 xl:p-6 max-w-[1600px] mx-auto">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div

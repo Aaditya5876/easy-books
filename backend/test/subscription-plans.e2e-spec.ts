@@ -172,10 +172,14 @@ describe('Subscription plans', () => {
       expect(after.getTime()).toBe(months(before, 3).getTime());
     });
 
-    it('upgrading to Standard at renewal charges the Standard price and allows more users', async () => {
+    it('upgrading to Standard: starts today, the unused Basic days come off the Standard price, more users allowed', async () => {
       const res = await sa.post(`/api/v1/subscriptions/company/${cafe}/renew`, { period: 'YEARLY', planTier: 'STANDARD', paymentMethod: 'QR' });
       expect(res.status).toBe(201);
-      expect(res.body.payment).toMatchObject({ planTier: 'STANDARD', amount: 9500 });
+      expect(res.body.payment.planTier).toBe('STANDARD');
+      // Standard is 9,500 a year; months of paid Basic are left, so less is charged.
+      expect(res.body.payment.amount).toBeGreaterThan(0);
+      expect(res.body.payment.amount).toBeLessThan(9500);
+      expect(res.body.payment.note).toMatch(/^Upgrade Basic → Standard from today/);
       const cashier = await ctx.prisma.user.findUnique({ where: { email: 'cashier@nutberry.test' } });
       expect((await admin.patch(`/api/v1/users/${cashier!.id}/status`, { isActive: true })).status).toBe(200);
       expect((await admin.post('/api/v1/users/invite', { email: 'waiter@nutberry.test', name: 'Waiter', role: 'STAFF' })).status).toBe(201);

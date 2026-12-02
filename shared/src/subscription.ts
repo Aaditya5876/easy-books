@@ -115,6 +115,48 @@ export function priceForPeriod(row: Pick<PlanPriceRow, 'monthly' | 'quarterly' |
   return Number({ MONTHLY: row.monthly, QUARTERLY: row.quarterly, HALF_YEARLY: row.halfYearly, YEARLY: row.yearly }[period]);
 }
 
+// ─── Changing plan while one is running ─────────────────────────────────────
+// Upgrade: the new plan starts today; the unused days of the current plan
+// (at its yearly price) are taken off the new price, and anything left over
+// becomes extra days of the new plan — nobody loses days they paid for.
+// Downgrade: the current plan runs to its end; the cheaper one starts then.
+// Same plan, or the plan already ran out: added on as before.
+export const PLAN_TIER_RANK: Record<PlanTier, number> = { BASIC: 1, STANDARD: 2, PREMIUM: 3 };
+export type PlanChange = 'START' | 'SAME' | 'UPGRADE' | 'DOWNGRADE';
+const DAY = 24 * 60 * 60 * 1000;
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+export function planChangeQuote(input: {
+  currentTier: PlanTier | null;
+  expiresAt: Date | null;
+  now: Date;
+  newTier: PlanTier;
+  period: BillingPeriod;
+  newPrice: number; // the new tier's price for this period
+  newYearlyPrice: number;
+  currentYearlyPrice: number | null;
+}) {
+  const months = BILLING_PERIOD_MONTHS[input.period];
+  const { now, expiresAt, currentTier, newTier } = input;
+  const running = !!(currentTier && expiresAt && expiresAt.getTime() > now.getTime());
+  if (!running) {
+    return { change: 'START' as PlanChange, startsAt: now, endsAt: addMonths(now, months), tierFrom: now, unusedDays: 0, credit: 0, extraDays: 0, amount: r2(input.newPrice) };
+  }
+  if (newTier === currentTier) {
+    return { change: 'SAME' as PlanChange, startsAt: expiresAt!, endsAt: addMonths(expiresAt!, months), tierFrom: null, unusedDays: 0, credit: 0, extraDays: 0, amount: r2(input.newPrice) };
+  }
+  if (PLAN_TIER_RANK[newTier] < PLAN_TIER_RANK[currentTier!]) {
+    return { change: 'DOWNGRADE' as PlanChange, startsAt: expiresAt!, endsAt: addMonths(expiresAt!, months), tierFrom: expiresAt!, unusedDays: 0, credit: 0, extraDays: 0, amount: r2(input.newPrice) };
+  }
+  const unusedDays = Math.ceil((expiresAt!.getTime() - now.getTime()) / DAY);
+  const credit = r2(((input.currentYearlyPrice ?? 0) / 365) * unusedDays);
+  const leftover = Math.max(0, credit - input.newPrice);
+  const newPerDay = input.newYearlyPrice / 365;
+  const extraDays = leftover > 0 && newPerDay > 0 ? Math.floor(leftover / newPerDay) : 0;
+  const endsAt = new Date(addMonths(now, months).getTime() + extraDays * DAY);
+  return { change: 'UPGRADE' as PlanChange, startsAt: now, endsAt, tierFrom: now, unusedDays, credit, extraDays, amount: r2(Math.max(0, input.newPrice - credit)) };
+}
+
 const money = z.coerce.number({ message: 'Amount must be a number' }).min(0, 'Amount cannot be negative').max(100_000_000, 'Amount is too large');
 const paymentFields = {
   amount: money.optional(), // blank = the price list's amount

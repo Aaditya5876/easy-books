@@ -112,6 +112,16 @@ export default function SubscriptionPanel({ companyId }) {
           />
         </div>
 
+        {/* A smaller plan bought while the current one runs starts when it ends. */}
+        {sub.pendingPlanTier && (
+          <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            {t('subscription.pendingChangeClient', {
+              current: tier(sub.planTier), tier: tier(sub.pendingPlanTier), date: formatDate(sub.pendingPlanFrom),
+              defaultValue: 'Your {{current}} plan continues until {{date}}; then {{tier}} starts.',
+            })}
+          </p>
+        )}
+
         {status === 'LEGACY' && (
           <p className="text-sm text-muted-foreground">{t('subscription.legacyHint', { defaultValue: 'Your company was set up before plans were introduced, so there is no expiry date. GeoInfosys will move you to a plan.' })}</p>
         )}

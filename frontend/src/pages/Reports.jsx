@@ -1,6 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import { api } from '@/api/adapter';
 import { getActiveCompanyId } from '@/lib/companyContext';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { reportsApi } from '@/api';
+import { bsMonthName } from '@/lib/periods';
 import {
   BarChart, Bar, LineChart, Line, AreaChart, Area,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend,
@@ -75,6 +79,17 @@ function EmptyChart() {
 const nprFormatter = (v) => `NPR ${Number(v).toLocaleString()}`;
 
 // ─── Date range filter helper ──────────────────────────────────────────────────
+// The period of the range buttons as AD dates, up to today.
+function rangeDates(range) {
+  const now = new Date();
+  const iso = (d) => d.toLocaleDateString('en-CA');
+  const to = iso(now);
+  if (range === 'month') return { from: iso(new Date(now.getFullYear(), now.getMonth(), 1)), to };
+  if (range === 'quarter') return { from: iso(new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1)), to };
+  if (range === 'year') return { from: iso(new Date(now.getFullYear(), 0, 1)), to };
+  return { from: '2000-01-01', to };
+}
+
 function makeFilterByRange(range) {
   return function filterByRange(items, dateKey = 'date_ad') {
     const now = new Date();
@@ -140,32 +155,23 @@ export default function Reports() {
   // SECTION 1 — Profit & Loss
   // ════════════════════════════════════════════════════════════════════════════
 
-  // Chart 1: monthly P&L
-  const monthlyPL = useMemo(() => {
-    const map = {};
-    filteredTx.forEach(t => {
-      const m = (t.date_ad || '').slice(0, 7);
-      if (!m) return;
-      if (!map[m]) map[m] = { month: new Date(m + '-01').toLocaleDateString('en-US', { month: 'short' }), income: 0, expense: 0 };
-      if (t.category === 'income') map[m].income += t.amount || 0;
-      else                         map[m].expense += t.amount || 0;
-    });
-    return Object.entries(map)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([, v]) => ({ ...v, profit: v.income - v.expense }));
-  }, [filteredTx]);
+  // Chart 1: monthly P&L — from the books (sales, purchases, returns,
+  // expenses, salaries, depreciation), not just Transactions. By BS month.
+  const plRange = useMemo(() => rangeDates(range), [range]);
+  const { data: monthlyFromBooks = [] } = useQuery({
+    queryKey: ['monthly-profit', plRange.from, plRange.to],
+    queryFn: () => reportsApi.monthlyProfit(plRange.from, plRange.to).then((r) => (Array.isArray(r.data) ? r.data : [])),
+  });
+  const monthlyPL = useMemo(() => monthlyFromBooks.map((m) => ({ ...m, month: bsMonthName(m.month).split(' ')[0] })), [monthlyFromBooks]);
 
-  // Chart 2: cumulative cash flow
+  // Chart 2: profit added up month by month.
   const cumulativeCF = useMemo(() => {
     let running = 0;
-    return filteredTx
-      .slice()
-      .sort((a, b) => (a.date_ad || '').localeCompare(b.date_ad || ''))
-      .map(t => {
-        running += t.category === 'income' ? (t.amount || 0) : -(t.amount || 0);
-        return { date: t.date_ad?.slice(5), balance: running };
-      });
-  }, [filteredTx]);
+    return monthlyFromBooks.map((m) => {
+      running += m.profit;
+      return { date: bsMonthName(m.month).split(' ')[0], balance: running };
+    });
+  }, [monthlyFromBooks]);
 
   // ════════════════════════════════════════════════════════════════════════════
   // SECTION 2 — Receivables & Payables
@@ -387,7 +393,11 @@ export default function Reports() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">Reports & Analysis</h1>
-          <p className="text-sm text-muted-foreground mt-1">Deep insights into your business</p>
+          <p className="text-sm text-muted-foreground mt-1">
+            Deep insights into your business ·{' '}
+            {/* The formal statements (P&L, Balance Sheet, Cash Flow, VAT register) */}
+            <Link to="/financial-statements" className="underline">Financial Statements</Link>
+          </p>
         </div>
         <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
           {['month', 'quarter', 'year', 'all'].map(r => (
@@ -437,7 +447,7 @@ export default function Reports() {
 
               {/* Chart 2 — Cumulative Cash Flow */}
               <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Cumulative Cash Flow</p>
+                <p className="text-sm font-medium mb-4">Cumulative Profit</p>
                 {cumulativeCF.length === 0 ? <EmptyChart /> : (
                   <ResponsiveContainer width="100%" height={260}>
                     <AreaChart data={cumulativeCF} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
@@ -453,7 +463,7 @@ export default function Reports() {
                       <Tooltip formatter={nprFormatter} />
                       <Area
                         dataKey="balance"
-                        name="Running Balance"
+                        name="Profit so far"
                         stroke="hsl(217,71%,53%)"
                         fill="url(#cfGradient)"
                         strokeWidth={2}

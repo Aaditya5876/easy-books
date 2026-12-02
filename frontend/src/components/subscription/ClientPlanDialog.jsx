@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { PLAN_TIERS, BILLING_PERIODS, SUBSCRIPTION_PAYMENT_METHODS, trialDaysGivenUp } from '@easy-books/shared';
+import { PLAN_TIERS, BILLING_PERIODS, SUBSCRIPTION_PAYMENT_METHODS, trialDaysGivenUp, planChangeQuote, priceForPeriod } from '@easy-books/shared';
 import { subscriptionApi } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -46,7 +46,19 @@ export default function ClientPlanDialog({ company, open, onOpenChange, onSaved 
   }, [open, company?.id]);
 
   const mode = sub?.planStatus === 'ACTIVE' ? 'RENEW' : 'ACTIVATE';
-  const listPrice = sub && form ? defaultAmount(sub.prices, form.planTier, mode, form.period) : '';
+  // Renewing: what this plan + period does to the running plan (same rule as the server).
+  const quote = (() => {
+    if (!sub || !form || mode !== 'RENEW') return null;
+    const row = (k) => sub.prices.find((p) => p.tier === k);
+    const next = row(form.planTier);
+    if (!next) return null;
+    return planChangeQuote({
+      currentTier: sub.planTier, expiresAt: sub.subscriptionExpiresAt ? new Date(sub.subscriptionExpiresAt) : null, now: new Date(),
+      newTier: form.planTier, period: form.period, newPrice: priceForPeriod(next, form.period),
+      newYearlyPrice: Number(next.yearly), currentYearlyPrice: sub.planTier && row(sub.planTier) ? Number(row(sub.planTier).yearly) : null,
+    });
+  })();
+  const listPrice = sub && form ? (quote ? quote.amount : defaultAmount(sub.prices, form.planTier, mode, form.period)) : '';
 
   // Follow the price list until the amount is typed by hand.
   useEffect(() => {
@@ -118,7 +130,7 @@ export default function ClientPlanDialog({ company, open, onOpenChange, onSaved 
             <div className="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
               {mode === 'ACTIVATE'
                 ? t('subscription.activateHint', { defaultValue: 'First purchase: the installation fee, covering one year. Bought during the free trial, the year starts when the trial ends, so no trial days are lost; the plan chosen applies right away.' })
-                : t('subscription.renewHint', { defaultValue: 'Renewal: added on top of the current expiry (or from today if it already ran out).' })}
+                : t('subscription.renewHint', { defaultValue: 'Renewal: the same plan is added on top of the current expiry; a bigger plan starts today (unused days credited); a smaller plan starts when the current one ends.' })}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -174,8 +186,30 @@ export default function ClientPlanDialog({ company, open, onOpenChange, onSaved 
               </div>
             </div>
 
+            {quote?.change === 'UPGRADE' && (
+              <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100">
+                {t('subscription.upgradeQuote', {
+                  tier: tier(form.planTier), days: quote.unusedDays, credit: formatNpr(quote.credit), amount: formatNpr(quote.amount),
+                  defaultValue: 'Upgrade: {{tier}} starts today. {{days}} unused day(s) of the current plan are worth {{credit}}, taken off — to pay {{amount}}.',
+                })}
+                {quote.extraDays > 0 && ` ${t('subscription.upgradeExtraDays', { n: quote.extraDays, defaultValue: 'The credit left over adds {{n}} extra day(s).' })}`}
+              </p>
+            )}
+            {quote?.change === 'DOWNGRADE' && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+                {t('subscription.downgradeQuote', {
+                  current: tier(sub.planTier), tier: tier(form.planTier), date: formatDate(quote.tierFrom),
+                  defaultValue: 'Downgrade: {{current}} continues until {{date}} (already paid); {{tier}} starts then.',
+                })}
+              </p>
+            )}
+            {sub.pendingPlanTier && (
+              <p className="text-xs text-muted-foreground">
+                {t('subscription.pendingChange', { tier: tier(sub.pendingPlanTier), date: formatDate(sub.pendingPlanFrom), defaultValue: 'Already planned: changes to {{tier}} on {{date}}.' })}
+              </p>
+            )}
             <p className="text-sm">
-              {t('subscription.willRunUntil', {
+              {quote ? t('subscription.willRunUntil', { date: formatDate(quote.endsAt), defaultValue: 'After saving, the plan runs until {{date}}.' }) : t('subscription.willRunUntil', {
                 date: formatDate(projectedExpiry({
                   mode, period: form.period, currentExpiry: sub.subscriptionExpiresAt,
                   trialEndsAt: sub.planStatus === 'TRIAL' ? sub.trialEndsAt : null,

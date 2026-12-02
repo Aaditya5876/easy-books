@@ -164,6 +164,28 @@ export class ScheduledTasksService {
     }
   }
 
+  // A scheduled downgrade's date has come: switch the tier and tell the admin.
+  async applyPendingPlanTiers() {
+    const due = await this.prisma.company.findMany({
+      where: { pendingPlanTier: { not: null }, pendingPlanFrom: { lte: new Date() } },
+      select: { id: true, name: true, pendingPlanTier: true },
+    });
+    for (const c of due) {
+      const done = await this.prisma.company.updateMany({
+        where: { id: c.id, pendingPlanTier: c.pendingPlanTier },
+        data: { planTier: c.pendingPlanTier, pendingPlanTier: null, pendingPlanFrom: null },
+      });
+      if (!done.count) continue;
+      const label = PLAN_TIER_LABELS[c.pendingPlanTier as PlanTier] ?? c.pendingPlanTier;
+      await this.notifications.notifyRole(c.id, ['ADMIN'], {
+        type: 'SYSTEM_AUTOMATION',
+        title: `Plan changed to ${label}`,
+        message: `${c.name}'s previous plan period ended; the ${label} plan you chose is now active.`,
+        link: '/settings',
+      });
+    }
+  }
+
   async notifyExpiringSubscriptions() {
     const DAY = 24 * 60 * 60 * 1000;
     const now = new Date();
@@ -198,6 +220,12 @@ export class ScheduledTasksService {
   async runMonthlyAutomation() {
     const currentBsMonth = bsYearMonth(new Date());
 
+    // Downgrades whose paid period has ended switch tier tonight.
+    try {
+      await this.applyPendingPlanTiers();
+    } catch (err) {
+      this.logger.error(`Pending plan changes failed: ${(err as Error).message}`);
+    }
     try {
       await this.notifyExpiringSubscriptions();
     } catch (err) {

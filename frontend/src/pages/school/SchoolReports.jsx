@@ -1,27 +1,20 @@
-import { useMemo, useState } from 'react';
+import FinancialStatements from '../FinancialStatements';
+import { useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import {
   BarChart, Bar, LineChart, Line, ComposedChart, XAxis, YAxis, Tooltip,
   ResponsiveContainer, CartesianGrid, Legend,
 } from 'recharts';
-import { ledgerApi, schoolAnalyticsApi, transactionApi, schoolDashboardApi, reportsApi } from '@/api';
+import { schoolAnalyticsApi, schoolDashboardApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
-import { getCurrentFiscalYear, formatBsYearMonth } from '@/lib/nepaliDate';
+import { formatBsYearMonth } from '@/lib/nepaliDate';
 import { useRole } from '@/lib/useRole';
 
-// Earlier years are not stored yet: the previous-year column used to show
-// made-up numbers (this year × 0.9 …); it now says so instead.
-const NO_PREVIOUS = '—';
-// The Fixed Assets page's own ledger accounts.
-const FIXED_ASSET_ACCOUNTS = ['Fixed Assets', 'Accumulated Depreciation'];
-import { BarChart2, CalendarCheck2, DollarSign, Trophy, Boxes, Phone, ShieldCheck, Printer } from 'lucide-react';
+import { BarChart2, CalendarCheck2, DollarSign, Trophy, Boxes, Phone, ShieldCheck } from 'lucide-react';
 
 const fmtRs = (n) => `Rs. ${Number(n ?? 0).toLocaleString('en-NP')}`;
 const kFmt = (v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : v);
-const toNumber = (value) => Number(value ?? 0);
-const sumBy = (items, mapper) => items.reduce((sum, item) => sum + toNumber(mapper(item)), 0);
 
 function Card({ title, sub, children, className = '' }) {
   return (
@@ -53,142 +46,6 @@ const heatColor = (p) =>
   p >= 75 ? 'bg-emerald-50 text-emerald-700'
   : p >= 50 ? 'bg-amber-50 text-amber-700'
   : 'bg-red-50 text-red-700';
-
-function formatFiscalYearLabel(value) {
-  if (!value) return '—';
-  const [startYear, endYear] = String(value).split('/').map(part => part.trim());
-  if (!startYear || !endYear) return value;
-  return `${startYear}/${String(endYear).slice(-3)}`;
-}
-
-function printReport(title, rows, previousFiscalYearLabel, currentFiscalYearLabel) {
-  const content = rows.map(row => {
-    const previousValue = row.previousValue ?? row.currentValue ?? row.value ?? '—';
-    const currentValue = row.currentValue ?? row.value ?? '—';
-    return `<tr><th style="text-align:left;padding:8px 0;color:#334155;">${row.label}</th><td style="text-align:right;padding:8px 0;font-weight:600;">${previousValue}</td><td style="text-align:right;padding:8px 0;font-weight:600;">${currentValue}</td></tr>`;
-  }).join('');
-
-  const html = `<!doctype html>
-    <html>
-      <head><meta charset="utf-8" /><title>${title}</title>
-      <style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #e2e8f0;padding:8px 0}h1{margin-bottom:8px}.header{font-size:12px;text-transform:uppercase;color:#64748b}</style></head>
-      <body>
-        <h1>${title}</h1>
-        <p>Prepared for the school audit window.</p>
-        <table>
-          <thead>
-            <tr>
-              <th style="text-align:left;padding:8px 0" class="header">Particulars</th>
-              <th style="text-align:right;padding:8px 0" class="header">${previousFiscalYearLabel}</th>
-              <th style="text-align:right;padding:8px 0" class="header">${currentFiscalYearLabel}</th>
-            </tr>
-          </thead>
-          <tbody>${content}</tbody>
-        </table>
-      </body>
-    </html>`;
-
-  const win = window.open('', '_blank', 'width=900,height=700');
-  if (!win) return;
-  win.document.write(html);
-  win.document.close();
-  win.focus();
-  setTimeout(() => win.print(), 250);
-}
-
-// The one real, live-verified statement on this tab — everything else here is
-// a rough placeholder (fabricated previous-year deltas, name-regex account
-// classification). This is computed server-side from actual ledger entries and
-// is guaranteed to balance (see ReportsService.getTrialBalance).
-function TrialBalanceCard({ trialBalance }) {
-  if (!trialBalance) return null;
-  return (
-    <div className="rounded-xl border border-border bg-white p-4 xl:col-span-2">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div>
-          <h3 className="font-semibold text-sm">Trial Balance</h3>
-          <p className="text-xs text-muted-foreground mt-0.5">Live, verified — every account's real debit/credit balance.</p>
-        </div>
-        <span className={`text-xs font-medium px-2 py-1 rounded-md ${trialBalance.balanced ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
-          {trialBalance.balanced ? 'Balanced' : 'Not Balanced'}
-        </span>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-              <th className="py-2 pr-3">Account</th>
-              <th className="py-2 pr-3">Type</th>
-              <th className="py-2 pr-3 text-right">Debit</th>
-              <th className="py-2 text-right">Credit</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {trialBalance.rows.map(row => (
-              <tr key={row.accountId}>
-                <td className="py-2 pr-3">{row.accountName}</td>
-                <td className="py-2 pr-3 text-muted-foreground">{row.accountType}</td>
-                <td className="py-2 pr-3 text-right font-medium tabular-nums">{row.debit ? fmtRs(row.debit) : ''}</td>
-                <td className="py-2 text-right font-medium tabular-nums">{row.credit ? fmtRs(row.credit) : ''}</td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr className="border-t font-semibold">
-              <td className="py-2 pr-3" colSpan={2}>Total</td>
-              <td className="py-2 pr-3 text-right tabular-nums">{fmtRs(trialBalance.totalDebit)}</td>
-              <td className="py-2 text-right tabular-nums">{fmtRs(trialBalance.totalCredit)}</td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-function FinancialReportCard({ title, description, rows, previousFiscalYearLabel, currentFiscalYearLabel }) {
-  return (
-    <div className="rounded-xl border border-border bg-slate-50/70 p-4">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div>
-          <h3 className="font-semibold text-sm">{title}</h3>
-          <p className="text-xs text-muted-foreground mt-0.5">{description}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => printReport(title, rows, previousFiscalYearLabel, currentFiscalYearLabel)}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-2 text-sm shadow-sm hover:bg-slate-100"
-        >
-          <Printer className="h-4 w-4" /> Print
-        </button>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-              <th className="py-2 pr-3">Particulars</th>
-              <th className="py-2 pr-3 text-right">{previousFiscalYearLabel}</th>
-              <th className="py-2 text-right">{currentFiscalYearLabel}</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {rows.map(row => {
-              const previousValue = row.previousValue ?? row.currentValue ?? row.value ?? '—';
-              const currentValue = row.currentValue ?? row.value ?? '—';
-              return (
-                <tr key={row.label}>
-                  <td className="py-2 pr-3 text-muted-foreground">{row.label}</td>
-                  <td className="py-2 pr-3 text-right font-medium tabular-nums">{previousValue}</td>
-                  <td className="py-2 text-right font-medium tabular-nums">{currentValue}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
 
 // ── Attendance tab ─────────────────────────────────────────────────────────────
 
@@ -565,8 +422,6 @@ function OperationsTab({ auditStartDate, auditEndDate }) {
 
 function AuditTab({ auditStartDate, auditEndDate }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
-  const companyId = getActiveCompanyId();
   const queries = useQueries({
     queries: [
       {
@@ -590,198 +445,6 @@ function AuditTab({ auditStartDate, auditEndDate }) {
 
   const [attendanceQ, feesQ, academicsQ, operationsQ] = queries;
   const isLoading = queries.some(q => q.isLoading);
-
-  const { data: transactions = [] } = useQuery({
-    queryKey: ['audit-transactions', companyId],
-    queryFn: () => transactionApi.list().then(r => r.data ?? []),
-    enabled: !!companyId,
-  });
-  const { data: ledgerAccounts = [] } = useQuery({
-    queryKey: ['audit-ledger-accounts', companyId],
-    queryFn: () => ledgerApi.accounts.list().then(r => r.data ?? []),
-    enabled: !!companyId,
-  });
-  const { data: ledgerEntries = [] } = useQuery({
-    queryKey: ['audit-ledger-entries', companyId],
-    queryFn: () => ledgerApi.entries.list().then(r => r.data ?? []),
-    enabled: !!companyId,
-  });
-  // Unlike the rest of this tab (name-regex
-  // account classification), Trial Balance is real: computed server-side directly
-  // from LedgerEntry rows (see ReportsService.getTrialBalance), excluding only
-  // single-sided vendor/customer memo entries — so it always actually balances.
-  const { data: trialBalance } = useQuery({
-    queryKey: ['audit-trial-balance', companyId],
-    queryFn: () => reportsApi.trialBalance().then(r => r.data),
-    enabled: !!companyId,
-  });
-
-  const liveSummary = useMemo(() => {
-    const income = sumBy(transactions, t => (t.category === 'income' ? t.amount : 0));
-    const expense = sumBy(transactions, t => (t.category === 'expense' ? t.amount : 0));
-    const feeTransactions = transactions.filter(t => /fee|tuition|admission|exam|transport|hostel|library|lab|sports|misc/i.test(t.description || ''));
-    const feeBilled = sumBy(feeTransactions, t => t.amount || 0);
-    const feeCollected = sumBy(feeTransactions.filter(t => t.category === 'income'), t => t.amount || 0);
-    const concessions = sumBy(feeTransactions.filter(t => /discount|concession|scholarship/i.test(t.description || '')), t => t.amount || 0);
-    // Vendor/customer "Purchase Account"/"Sales Account" entries are deliberately
-    // single-sided memo tracking (see backend LedgerPostingService.postPartyMemoEntryTx)
-    // — they have no offsetting entry anywhere else in the ledger, so they must
-    // never be folded into these totals. Only real system (double-entry) accounts
-    // count toward the books here.
-    const systemAccounts = ledgerAccounts.filter(a => a.is_system ?? a.isSystem);
-    const cashInHand = sumBy(systemAccounts, a => /cash/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const cashAtBank = sumBy(systemAccounts, a => /bank/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const fixedDeposits = sumBy(systemAccounts, a => /fixed deposit|fd|deposit/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const currentAssets = cashInHand + cashAtBank + fixedDeposits + sumBy(systemAccounts, a => /receivable|advance|asset|deposit/i.test(a.account_name || '') && !FIXED_ASSET_ACCOUNTS.includes(a.account_name) ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const currentLiabilities = sumBy(systemAccounts, a => /payable|creditor|tax|tds|pf|loan|liability/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const netCurrentAssets = currentAssets - currentLiabilities;
-    // Fixed assets from the Fixed Assets page's own accounts (cost less depreciation), not guessed from names.
-    const accountBalance = (name) => sumBy(systemAccounts, a => a.account_name === name ? (a.current_balance ?? 0) : 0);
-    const fixedAssetsGross = accountBalance('Fixed Assets');
-    const depreciationToDate = -accountBalance('Accumulated Depreciation');
-    const fixedAssets = fixedAssetsGross - depreciationToDate;
-    const depreciationBooked = accountBalance('Depreciation Expense');
-    const disposalGainLoss = accountBalance('Gain/Loss on Disposal of Assets');
-    const ownerCapital = sumBy(systemAccounts, a => /capital|owner|equity|reserve/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const borrowedFunds = sumBy(systemAccounts, a => /loan|borrow|overdraft|director/i.test(a.account_name || '') ? (a.current_balance ?? a.opening_balance ?? 0) : 0);
-    const totalSources = ownerCapital + borrowedFunds;
-    const ledgerDebits = sumBy(ledgerEntries, e => e.debit || 0);
-    const ledgerCredits = sumBy(ledgerEntries, e => e.credit || 0);
-
-    return {
-      revenue: income,
-      expense,
-      netBeforeTax: income - expense,
-      netAfterTax: income - expense,
-      feeBilled,
-      feeCollected,
-      concessions,
-      closingReceivable: Math.max(0, feeBilled - feeCollected - concessions),
-      cashInHand,
-      cashAtBank,
-      fixedDeposits,
-      totalCash: cashInHand + cashAtBank + fixedDeposits,
-      fixedAssets,
-      fixedAssetsGross,
-      depreciationToDate,
-      depreciationBooked,
-      disposalGainLoss,
-      currentAssets,
-      currentLiabilities,
-      netCurrentAssets,
-      totalSources,
-      totalApplication: fixedAssets + netCurrentAssets,
-      ledgerDebits,
-      ledgerCredits,
-    };
-  }, [ledgerAccounts, ledgerEntries, transactions]);
-
-  const financialReports = [
-    {
-      title: 'Profit & Loss Account',
-      description: 'Live revenue, expenditure and net profit totals from transactions.',
-      rows: [
-        { label: 'Total Revenue', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.revenue) },
-        { label: 'Total Expenditure', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.expense) },
-        { label: 'Net Profit Before Tax', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netBeforeTax) },
-        { label: 'Net Profit After Tax', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netAfterTax) },
-      ],
-    },
-    {
-      title: 'Balance Sheet',
-      description: 'Live fund sources and application values from ledger balances.',
-      rows: [
-        { label: 'Total Sources of Fund', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources) },
-        { label: 'Net Fixed Assets', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedAssets) },
-        { label: 'Net Current Assets', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netCurrentAssets) },
-        { label: 'Total Application of Fund', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalApplication) },
-      ],
-    },
-    {
-      title: 'Cash Flow Statement',
-      description: 'Live cash movement information from transactions and ledger balances.',
-      rows: [
-        { label: 'Net Cash from Operating Activities', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netBeforeTax) },
-        { label: 'Net Cash from Investing Activities', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'Net Cash from Financing Activities', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'Closing Cash Balance', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalCash) },
-      ],
-    },
-    {
-      title: 'Statement of Changes in Equity',
-      description: 'Live opening balance, capital and retained profit from ledger accounts.',
-      rows: [
-        { label: 'Opening Balance', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources) },
-        { label: 'Capital Introduced', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources) },
-        { label: 'Net Profit for the Year', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.netAfterTax) },
-        { label: 'Closing Balance', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalSources + liveSummary.netAfterTax) },
-      ],
-    },
-    {
-      title: 'Fee Collection & Receivables Schedule',
-      description: 'Live fee-related transaction totals and receivable balance.',
-      rows: [
-        { label: 'Fee Billed', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.feeBilled) },
-        { label: 'Fee Collected', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.feeCollected) },
-        { label: 'Concessions Granted', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.concessions) },
-        { label: 'Closing Receivable', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.closingReceivable) },
-      ],
-    },
-    {
-      title: 'Fixed Assets & Depreciation Chart',
-      description: 'From Fixed Assets: cost, depreciation booked and disposals.',
-      rows: [
-        { label: 'Gross Value (cost)', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedAssetsGross) },
-        { label: 'Depreciation to Date', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.depreciationToDate) },
-        { label: 'Closing Net Value', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedAssets) },
-        { label: 'Disposals — Gain / (Loss)', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.disposalGainLoss) },
-      ],
-    },
-    {
-      title: 'Fee Receivable & Sundry Creditors',
-      description: 'Live receivable and creditor balances from ledger accounts.',
-      rows: [
-        { label: 'Fee Receivable', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.closingReceivable) },
-        { label: 'Current Year Dues', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.closingReceivable) },
-        { label: '90+ Days Dues', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'Sundry Creditors', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.currentLiabilities) },
-      ],
-    },
-    {
-      title: 'Other Receivables & Other Payables',
-      description: 'Live balances for receivable and payable-style ledger accounts.',
-      rows: [
-        { label: 'Other Receivables', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.currentAssets - liveSummary.totalCash) },
-        { label: 'PF Payable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'TDS Payable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'Other Payables', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.currentLiabilities) },
-      ],
-    },
-    {
-      title: 'Income Tax & TDS Schedule',
-      description: 'Live tax-related ledger balances whenever they are present.',
-      rows: [
-        { label: 'Advance Tax Paid', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'Provision for Income Tax', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'TDS Recoverable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-        { label: 'Net Tax Payable', previousValue: NO_PREVIOUS, currentValue: fmtRs(0) },
-      ],
-    },
-    {
-      title: 'Cash & Bank Balance Schedule',
-      description: 'Live cash, bank and fixed deposit balances from the ledger.',
-      rows: [
-        { label: 'Cash in Hand', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.cashInHand) },
-        { label: 'Cash at Bank', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.cashAtBank) },
-        { label: 'Fixed Deposits', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.fixedDeposits) },
-        { label: 'Total Cash & Bank', previousValue: NO_PREVIOUS, currentValue: fmtRs(liveSummary.totalCash) },
-      ],
-    },
-  ];
-
-  const currentFiscalYear = getCurrentFiscalYear();
-  const previousFiscalYearLabel = formatFiscalYearLabel(`${Number(currentFiscalYear.split('/')[0]) - 1}/${Number(currentFiscalYear.split('/')[1]) - 1}`);
-  const currentFiscalYearLabel = formatFiscalYearLabel(currentFiscalYear);
 
   const cards = [
     {
@@ -860,17 +523,9 @@ function AuditTab({ auditStartDate, auditEndDate }) {
         )}
       </Card>
 
-      <Card title={t('reports.financialStatements', { defaultValue: 'Financial statements' })} sub={t('reports.financialStatementsSub', { defaultValue: 'School accounting reports with print export for each statement.' })}>
-        <div className="mb-4 flex flex-wrap gap-2">
-          <button type="button" onClick={() => navigate('/ledger')} className="rounded-md border border-border bg-white px-3 py-2 text-sm shadow-sm hover:bg-slate-100">Open Ledger</button>
-          <button type="button" onClick={() => navigate('/transactions')} className="rounded-md border border-border bg-white px-3 py-2 text-sm shadow-sm hover:bg-slate-100">Open Transactions</button>
-        </div>
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          <TrialBalanceCard trialBalance={trialBalance} />
-          {financialReports.map(report => (
-            <FinancialReportCard key={report.title} {...report} previousFiscalYearLabel={previousFiscalYearLabel} currentFiscalYearLabel={currentFiscalYearLabel} />
-          ))}
-        </div>
+      {/* The real statements from the books (same as Accounts → Financial Statements). */}
+      <Card title={t('reports.financialStatements', { defaultValue: 'Financial statements' })} sub={t('reports.financialStatementsFromBooks', { defaultValue: 'From the school’s books — Profit & Loss, Balance Sheet, Trial Balance, Cash Flow, Day Book, VAT.' })}>
+        <FinancialStatements embedded />
       </Card>
     </div>
   );

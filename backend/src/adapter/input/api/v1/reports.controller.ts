@@ -43,15 +43,46 @@ export class ReportsController {
   @Get('trial-balance')
   @ApiOperation({ summary: 'All accounts with their debit/credit balances' })
   @ApiQuery({ name: 'companyId', required: true })
-  trialBalance(@Query('companyId') companyId: string) {
-    return this.service.getTrialBalance(companyId);
+  @ApiQuery({ name: 'asOf', required: false, description: 'YYYY-MM-DD (AD); default today' })
+  trialBalance(@Query('companyId') companyId: string, @Query('asOf') asOf?: string) {
+    return this.service.getTrialBalance(companyId, asOf || undefined);
   }
 
   @Get('balance-sheet')
   @ApiOperation({ summary: 'Assets = Liabilities + Equity + Retained Earnings' })
   @ApiQuery({ name: 'companyId', required: true })
-  balanceSheet(@Query('companyId') companyId: string) {
-    return this.service.getBalanceSheet(companyId);
+  @ApiQuery({ name: 'asOf', required: false })
+  @ApiQuery({ name: 'compareAsOf', required: false, description: 'A second date to show side by side (e.g. last year end)' })
+  balanceSheet(@Query('companyId') companyId: string, @Query('asOf') asOf?: string, @Query('compareAsOf') compareAsOf?: string) {
+    return this.service.getBalanceSheet(companyId, asOf || undefined, compareAsOf || undefined);
+  }
+
+  @Get('profit-and-loss')
+  @ApiOperation({ summary: 'Profit & Loss for a period (gross profit, other income, expenses, net profit)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  @ApiQuery({ name: 'from', required: true })
+  @ApiQuery({ name: 'to', required: true })
+  @ApiQuery({ name: 'compareFrom', required: false })
+  @ApiQuery({ name: 'compareTo', required: false })
+  profitAndLoss(
+    @Query('companyId') companyId: string, @Query('from') from: string, @Query('to') to: string,
+    @Query('compareFrom') compareFrom?: string, @Query('compareTo') compareTo?: string,
+  ) {
+    return this.service.getProfitAndLoss(companyId, from, to, compareFrom || undefined, compareTo || undefined);
+  }
+
+  @Get('monthly-profit')
+  @ApiOperation({ summary: 'Income, expense and profit per BS month (for charts)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  monthlyProfit(@Query('companyId') companyId: string, @Query('from') from: string, @Query('to') to: string) {
+    return this.service.getMonthlyProfit(companyId, from, to);
+  }
+
+  @Get('vat-register')
+  @ApiOperation({ summary: 'VAT sales and purchase book for IRD, with VAT to pay' })
+  @ApiQuery({ name: 'companyId', required: true })
+  vatRegister(@Query('companyId') companyId: string, @Query('from') from: string, @Query('to') to: string) {
+    return this.service.getVatRegister(companyId, from, to);
   }
 
   @Get('cash-flow')

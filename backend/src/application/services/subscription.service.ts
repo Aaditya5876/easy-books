@@ -7,8 +7,8 @@ import { NotificationServiceImpl } from './notification.service.impl';
 import {
   adToBs, addMonths, maxUsersFor, productLineFor, priceForPeriod,
   DEFAULT_PLAN_PRICES, PRODUCT_LINES, PLAN_TIERS, PLAN_TIER_LABELS, PRODUCT_LINE_LABELS,
-  BILLING_PERIOD_MONTHS, FIRST_TERM_MONTHS,
-  type ActivatePlanDTO, type RenewPlanDTO, type UpdatePlanPriceDTO, type ProductLine, type PlanTier,
+  BILLING_PERIOD_MONTHS, FIRST_TERM_MONTHS, PLAN_TIER_RANK, planChangeQuote,
+  type ActivatePlanDTO, type RenewPlanDTO, type UpdatePlanPriceDTO, type ProductLine, type PlanTier, type BillingPeriod,
 } from '@easy-books/shared';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -76,6 +76,7 @@ export class SubscriptionService {
       const member = await this.prisma.userCompany.findFirst({ where: { userId, companyId }, select: { id: true } });
       if (!member) throw new ForbiddenException('You do not have access to this company');
     }
+    await this.applyPendingTiers(companyId);
     const company = await this.prisma.company.findUnique({ where: { id: companyId } });
     if (!company) throw new NotFoundException('Company not found');
 
@@ -94,6 +95,9 @@ export class SubscriptionService {
       productLine,
       productLineLabel: PRODUCT_LINE_LABELS[productLine],
       planTier: company.planTier,
+      // A downgrade waiting for the paid period to end.
+      pendingPlanTier: company.pendingPlanTier,
+      pendingPlanFrom: company.pendingPlanFrom,
       planStatus: company.planStatus,
       subscriptionStartedAt: company.subscriptionStartedAt,
       trialEndsAt: company.trialEndsAt,
@@ -192,9 +196,12 @@ export class SubscriptionService {
     });
   }
 
-  // Renewal: the period is added to the current expiry when renewing early
-  // (no days lost), or to today when the plan has already run out. A new
-  // tier applies from now and is charged at that tier's price.
+  // Renewal (shared planChangeQuote):
+  //   same plan       — added on top of the current expiry (no days lost)
+  //   upgrade         — starts today; the unused days of the current plan are
+  //                     taken off the price (left-over credit = extra days)
+  //   downgrade       — the current plan runs to its end, the new one starts then
+  //   plan ran out    — starts today
   async renew(companyId: string, dto: RenewPlanDTO, recordedById: string) {
     const company = await this.prisma.company.findUnique({ where: { id: companyId } });
     if (!company) throw new NotFoundException('Company not found');
@@ -203,22 +210,76 @@ export class SubscriptionService {
         `${company.name} hasn't bought a plan yet — activate it first (installation fee, includes the first year).`,
       );
     }
-    const tier = dto.planTier ?? company.planTier;
+    const tier = (dto.planTier ?? company.planTier) as PlanTier;
     if (tier !== company.planTier) await this.assertTierFits(companyId, company.name, tier);
     const productLine = company.productLine ?? productLineFor(company.businessType);
-    const price = await this.priceFor(productLine, tier);
-    const now = new Date();
-    const expires = company.subscriptionExpiresAt;
-    const start = expires && expires.getTime() > now.getTime() ? expires : now;
+    const quote = await this.quote(company, tier, dto.period);
     const months = BILLING_PERIOD_MONTHS[dto.period];
-    const end = addMonths(start, months);
+    // A downgrade waits for the paid period to end; anything else applies now.
+    const companyData = quote.change === 'DOWNGRADE'
+      ? { productLine, subscriptionExpiresAt: quote.endsAt, pendingPlanTier: tier, pendingPlanFrom: company.pendingPlanTier === tier && company.pendingPlanFrom ? company.pendingPlanFrom : quote.tierFrom }
+      : { productLine, planTier: tier, subscriptionExpiresAt: quote.endsAt, pendingPlanTier: null, pendingPlanFrom: null };
     return this.record(company, {
       kind: 'RENEWAL', planTier: tier, period: dto.period, months,
-      amount: dto.amount ?? priceForPeriod(price, dto.period), paymentMethod: dto.paymentMethod,
-      reference: dto.reference || null, note: dto.note || null, paidAt: dto.paidAt ?? now,
-      periodStart: start, periodEnd: end, recordedById,
-    }, {
-      productLine, planTier: tier, subscriptionExpiresAt: end,
+      amount: dto.amount ?? quote.amount, paymentMethod: dto.paymentMethod,
+      reference: dto.reference || null, note: dto.note || quoteNote(quote, company.planTier as PlanTier, tier), paidAt: dto.paidAt ?? new Date(),
+      periodStart: quote.startsAt, periodEnd: quote.endsAt, recordedById,
+    }, companyData);
+  }
+
+  // What a renewal with this tier and period would do (no payment saved).
+  async renewalQuote(companyId: string, tier: PlanTier, period: BillingPeriod) {
+    const company = await this.prisma.company.findUnique({ where: { id: companyId } });
+    if (!company) throw new NotFoundException('Company not found');
+    if (!PLAN_TIER_RANK[tier] || !BILLING_PERIOD_MONTHS[period]) throw new BadRequestException('Choose a plan and a period');
+    return this.quote(company, tier, period);
+  }
+
+  private async quote(company: { productLine: string | null; businessType: string | null; planTier: string | null; subscriptionExpiresAt: Date | null }, tier: PlanTier, period: BillingPeriod) {
+    const productLine = company.productLine ?? productLineFor(company.businessType);
+    const [price, current] = await Promise.all([
+      this.priceFor(productLine, tier),
+      company.planTier ? this.priceFor(productLine, company.planTier) : Promise.resolve(null),
+    ]);
+    return planChangeQuote({
+      currentTier: (company.planTier as PlanTier) ?? null, expiresAt: company.subscriptionExpiresAt, now: new Date(),
+      newTier: tier, period, newPrice: priceForPeriod(price, period), newYearlyPrice: price.yearly, currentYearlyPrice: current?.yearly ?? null,
     });
   }
+
+  // A downgrade's date has come: the company is on the new tier from now.
+  async applyPendingTiers(companyId?: string) {
+    const due = await this.prisma.company.findMany({
+      where: { ...(companyId ? { id: companyId } : {}), pendingPlanTier: { not: null }, pendingPlanFrom: { lte: new Date() } },
+      select: { id: true, name: true, pendingPlanTier: true },
+    });
+    for (const c of due) {
+      const done = await this.prisma.company.updateMany({
+        where: { id: c.id, pendingPlanTier: c.pendingPlanTier },
+        data: { planTier: c.pendingPlanTier, pendingPlanTier: null, pendingPlanFrom: null },
+      });
+      if (!done.count) continue;
+      try {
+        await this.notifications.notifyRole(c.id, ['ADMIN'], {
+          type: 'SYSTEM_AUTOMATION',
+          title: `Plan changed to ${PLAN_TIER_LABELS[c.pendingPlanTier as PlanTier] ?? c.pendingPlanTier}`,
+          message: `${c.name}'s previous plan period ended; the ${PLAN_TIER_LABELS[c.pendingPlanTier as PlanTier] ?? ''} plan you chose is now active.`,
+          link: '/settings',
+        });
+      } catch {
+        // the plan change itself is done; a failed notice is not
+      }
+    }
+    return due.length;
+  }
+}
+
+// The receipt's note says what the change did, unless one was typed.
+function quoteNote(q: ReturnType<typeof planChangeQuote>, from: PlanTier, to: PlanTier) {
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  if (q.change === 'UPGRADE') {
+    return `Upgrade ${PLAN_TIER_LABELS[from]} → ${PLAN_TIER_LABELS[to]} from today: Rs ${q.credit} credit for ${q.unusedDays} unused days${q.extraDays ? ` (${q.extraDays} extra days)` : ''}`;
+  }
+  if (q.change === 'DOWNGRADE') return `${PLAN_TIER_LABELS[to]} from ${day(q.tierFrom!)} (${PLAN_TIER_LABELS[from]} until then)`;
+  return null;
 }
