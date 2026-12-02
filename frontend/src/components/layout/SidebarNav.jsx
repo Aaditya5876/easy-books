@@ -3,12 +3,12 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, BookOpen, ArrowLeftRight, Users, UserCheck, Layers,
   Package, ShoppingCart, Receipt, FileText, MessageSquare,
-  FileSpreadsheet, CalendarCheck, Banknote,
+  FileSpreadsheet, CalendarCheck, Banknote, FileCheck, ShieldCheck, Monitor,
   ChevronLeft, ChevronRight, ChevronDown, ClipboardList, BarChart2,
   Kanban, BedDouble, UserCircle, Settings, Shield,
   GraduationCap, School, BookMarked, DollarSign, Trophy,
   Megaphone, CalendarDays, CalendarCheck2,
-  FolderOpen, Library, Home, Bus, Fingerprint, LifeBuoy
+  FolderOpen, Library, Home, Bus, Fingerprint, LifeBuoy, Percent
 } from 'lucide-react';
 import { cn } from "@/lib/utils";
 import { useTranslation } from 'react-i18next';
@@ -39,6 +39,11 @@ const navSections = [
     items: [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', module: 'FINANCE_TRANSACTIONS' },
+      { icon: FileSpreadsheet, label: 'Financial Statements', path: '/financial-statements', module: 'FINANCE_LEDGER' },
+      { icon: Percent, label: 'TDS & Tax', path: '/tds', module: 'FINANCE_LEDGER' },
+      { icon: FileCheck, label: 'Cheques', path: '/cheques', module: 'FINANCE_TRANSACTIONS' },
+      { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', module: 'FINANCE_TRANSACTIONS' },
+      { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', module: 'FINANCE_LEDGER' },
     ]
   },
   {
@@ -169,6 +174,11 @@ const schoolNavSections = [
       // keep STAFF from seeing a dead link (Fees stays open to STAFF for front-desk use).
       { icon: BookOpen, label: 'Ledger', path: '/ledger', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
+      { icon: FileSpreadsheet, label: 'Financial Statements', path: '/financial-statements', minRole: 'accountant', module: 'FINANCE_LEDGER' },
+      { icon: Percent, label: 'TDS & Tax', path: '/tds', minRole: 'accountant', module: 'FINANCE_LEDGER' },
+      { icon: FileCheck, label: 'Cheques', path: '/cheques', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
+      { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
+      { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', minRole: 'accountant', module: 'FINANCE_LEDGER' },
     ]
   },
   {
@@ -214,7 +224,7 @@ const schoolNavSections = [
   },
 ];
 
-export default function SidebarNav({ collapsed, onToggle }) {
+export default function SidebarNav({ collapsed, onToggle, mobile = false, open = false }) {
   const location = useLocation();
   const { t } = useTranslation();
   const nt = (label) => t(`nav.${label}`, { defaultValue: label });
@@ -276,10 +286,14 @@ export default function SidebarNav({ collapsed, onToggle }) {
     .filter(section => section.items.length > 0);
 
   return (
+    // z-40: above the page and TopBar (z-30), BELOW dialogs (z-50) — at z-60
+    // it covered the left part of wide dialogs (Purchase, Sales, Quotations).
     <aside
       className={cn(
-        "fixed left-0 top-0 h-screen bg-sidebar text-sidebar-foreground z-[60] flex flex-col pointer-events-auto transition-[width] duration-300",
-        collapsed ? "w-[68px]" : "w-[240px]"
+        "fixed left-0 top-0 h-screen bg-sidebar text-sidebar-foreground z-40 flex flex-col pointer-events-auto duration-300",
+        // Phones: a slide-in menu over the page; desktop: collapsible.
+        mobile ? cn("w-[260px] transition-transform", open ? "translate-x-0 shadow-2xl" : "-translate-x-full")
+          : cn("transition-[width]", collapsed ? "w-[68px]" : "w-[240px]")
       )}
       style={hasBgColor ? { backgroundColor: prefs.sidebarColor } : undefined}
     >

@@ -19,7 +19,8 @@ export const CreateQuotationSchema = z.object({
   validUntil: z.string().optional().nullable(),
   paymentMethod: PaymentMethodEnum.optional().nullable(),
   laborItems: z.array(z.object({ description: z.string(), amount: z.number().nonnegative() })).optional().nullable(),
-  quotationNumber: z.string().min(1),
+  // Given by the server when saved (JBL/QT/2083-84/0001); anything sent is ignored.
+  quotationNumber: z.string().optional(),
   items: z.array(SalesOrderItemSchema).min(1),
   description: z.string().optional(),
   totalAmount: z.number(),
@@ -33,7 +34,8 @@ export const CreateQuotationSchema = z.object({
 
 // Without defaults: an edit must not flip a converted quotation back to ACTIVE
 // (which allowed converting it into a second bill).
-export const UpdateQuotationSchema = z.object(withoutDefaults(CreateQuotationSchema.shape)).omit({ companyId: true }).partial();
+// The number is the server's: it can't be edited.
+export const UpdateQuotationSchema = z.object(withoutDefaults(CreateQuotationSchema.shape)).omit({ companyId: true, quotationNumber: true }).partial();
 
 export type CreateQuotationDTO = z.infer<typeof CreateQuotationSchema>;
 export type UpdateQuotationDTO = z.infer<typeof UpdateQuotationSchema>;

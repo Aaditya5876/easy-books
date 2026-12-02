@@ -1,22 +1,31 @@
 import { z } from 'zod';
-import { withoutDefaults } from './update-schema';
+import { withoutDefaults, optionalEmail } from './update-schema';
 
 export const EmployeeStatusEnum = z.enum(['ACTIVE', 'INACTIVE', 'ON_LEAVE']);
 export const EmploymentTypeEnum = z.enum(['FULL_TIME', 'PART_TIME']);
+// Women get the 10% income-tax rebate on salary (see income-tax.ts).
+export const EmployeeGenderEnum = z.enum(['MALE', 'FEMALE', 'OTHER']);
 
 const employeeBaseFields = {
   companyId: z.string().uuid(),
   // Workflow job this record belongs to (must be the same company's task).
   taskId: z.string().uuid().optional().nullable(),
   name: z.string().min(1),
-  employeeId: z.string().min(1),
+  // Optional: left blank, the server gives the next free EMP-0001-style number.
+  employeeId: z.string().trim().max(40).optional(),
   department: z.string().optional(),
   designation: z.string().optional(),
   phone: z.string().optional(),
-  email: z.string().email().optional(),
+  email: optionalEmail(), // blank = no email
   address: z.string().optional(),
-  panNumber: z.string().optional(),
-  dateOfJoining: z.string().optional(),
+  // Nepal PAN: 9 digits (blank = none).
+  panNumber: z.string().trim().regex(/^(\d{9})?$/, 'PAN must be 9 digits').optional().nullable(),
+  gender: EmployeeGenderEnum.optional().nullable(),
+  dateOfJoining: z.string().optional().nullable(),
+  // Last day worked (left / leaving); salary that month is for the days up to it.
+  lastWorkingDate: z.string().optional().nullable(),
+  // In SSF? null = follow the company's payroll setting.
+  ssfEnrolled: z.boolean().optional().nullable(),
   basicSalary: z.number().nonnegative().default(0),
   allowances: z.record(z.string(), z.number()).optional(),
   bankName: z.string().optional(),
@@ -32,7 +41,10 @@ const employeeBaseFields = {
 // PART_TIME without contractedHoursPerDay would leave attendance-based salary
 // deduction with no basis to compute their shortfall — reject it here instead
 // of silently falling back to the full-time standard (wrong for a part-timer).
-const requiresContractedHoursForPartTime = (data: { employmentType?: string; contractedHoursPerDay?: number }, ctx: z.RefinementCtx) => {
+const requiresContractedHoursForPartTime = (data: { employmentType?: string; contractedHoursPerDay?: number; dateOfJoining?: string | null; lastWorkingDate?: string | null }, ctx: z.RefinementCtx) => {
+  if (data.dateOfJoining && data.lastWorkingDate && data.lastWorkingDate.slice(0, 10) < data.dateOfJoining.slice(0, 10)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Last working day can't be before the joining date", path: ['lastWorkingDate'] });
+  }
   if (data.employmentType === 'PART_TIME' && data.contractedHoursPerDay == null) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

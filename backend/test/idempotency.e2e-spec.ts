@@ -184,7 +184,7 @@ describe('Idempotency and money safety', () => {
       })).body;
       const results = await Promise.all([1, 2, 3].map(() => admin.post(`/api/v1/quotations/${q.id}/convert`)));
       expect(results.filter((r) => r.status === 201)).toHaveLength(1);
-      expect(await ctx.prisma.salesOrder.count({ where: { companyId, notes: { contains: 'Q-TWICE' } } })).toBe(1);
+      expect(await ctx.prisma.salesOrder.count({ where: { companyId, notes: { contains: q.quotationNumber } } })).toBe(1);
       await balanced(admin);
     });
 

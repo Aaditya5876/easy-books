@@ -25,6 +25,11 @@ export const CreateTransactionSchema = z.object({
   // Deliberately NOT one of the two balanced legs above — it never replaces
   // the real Cash/Bank/Payable/Receivable posting.
   partyAccountId: z.string().uuid().optional(),
+  // Which company bank / wallet the money went through (the only one is used when not given).
+  bankAccountId: z.string().uuid().optional(),
+  // Paid / received by cheque: tracked on the Cheques page until it clears.
+  chequeNumber: z.string().max(40).optional(),
+  chequeDate: z.string().optional(), // date written on the cheque
 });
 
 // Without defaults: editing a pending cheque's note used to mark it COMPLETED

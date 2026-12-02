@@ -15,6 +15,11 @@ import Terms from './pages/Terms';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import Ledger from './pages/Ledger';
+import TdsReport from './pages/TdsReport';
+import Cheques from './pages/Cheques';
+import BankGuarantees from './pages/BankGuarantees';
+import FixedAssets from './pages/FixedAssets';
+import FinancialStatements from './pages/FinancialStatements';
 import Transactions from './pages/Transactions';
 import Vendors from './pages/Vendors';
 import Clients from './pages/Clients';
@@ -100,6 +105,11 @@ const schoolRoutes = [
   { path: '/attendance', page: Attendance },
   { path: '/payroll', page: Payroll },
   { path: '/ledger', page: Ledger },
+  { path: '/tds', page: TdsReport },
+  { path: '/cheques', page: Cheques },
+  { path: '/bank-guarantees', page: BankGuarantees },
+  { path: '/fixed-assets', page: FixedAssets },
+  { path: '/financial-statements', page: FinancialStatements },
   { path: '/transactions', page: Transactions },
   { path: '/reports', page: SchoolReports, roles: ['TEACHER'] },
   { path: '/settings', page: Settings },
@@ -167,6 +177,11 @@ const AuthenticatedApp = () => {
             <Route path="/my-attendance" element={<MyAttendance />} />
             <Route path="/my-leave" element={<MyLeave />} />
             <Route path="/ledger" element={<Ledger />} />
+            <Route path="/tds" element={<TdsReport />} />
+            <Route path="/cheques" element={<Cheques />} />
+            <Route path="/bank-guarantees" element={<BankGuarantees />} />
+            <Route path="/fixed-assets" element={<FixedAssets />} />
+            <Route path="/financial-statements" element={<FinancialStatements />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/vendors" element={<Vendors />} />
             <Route path="/clients" element={<Clients />} />
@@ -199,8 +214,12 @@ const AuthenticatedApp = () => {
 
 
 function App() {
+  // next-themes renders an inline anti-flash <script> meant for server
+  // rendering; in this client-only app it never runs, and React 19 logged
+  // "Encountered a script tag…" on every page. A non-JS type makes it an
+  // inert data block (no warning); the provider still applies the theme.
   return (
-    <ThemeProvider attribute="class" defaultTheme="light" disableTransitionOnChange>
+    <ThemeProvider attribute="class" defaultTheme="light" disableTransitionOnChange scriptProps={{ type: 'application/json' }}>
       <PreferencesProvider>
       <AuthProvider>
         <QueryClientProvider client={queryClientInstance}>

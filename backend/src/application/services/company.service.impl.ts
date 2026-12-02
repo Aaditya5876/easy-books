@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { MODULE_KEYS, ModuleKey } from '../../../core/modules/module-keys';
-import { defaultUnitsFor, normalizeUnits, normalizeItemFields } from '@easy-books/shared';
+import { defaultUnitsFor, normalizeUnits, normalizeItemFields, BILLING_PERIOD_LABELS, PLAN_TIER_LABELS, trialDaysGivenUp, type BillingPeriod, type PlanTier } from '@easy-books/shared';
+import { confirmPassword } from '../../../core/utils/password-confirm';
+import { trialPlanFields } from '../../../core/utils/plan-limits';
 import { NotificationServiceImpl } from './notification.service.impl';
 
 // Every role a company can have besides SUPER_ADMIN (who never belongs to a
@@ -80,8 +82,14 @@ export class CompanyServiceImpl {
       }
     }
 
+    // Plan fields are GeoInfosys-owned; a new company always starts on the free trial.
+    const rest: any = Object.fromEntries(Object.entries(data ?? {}).filter(([k]) => !CompanyServiceImpl.PLAN_FIELDS.includes(k)));
     const company = await this.prisma.company.create({
-      data: { ...data, units: data?.units?.length ? normalizeUnits(data.units) : defaultUnitsFor(data?.businessType) },
+      data: {
+        ...rest,
+        units: rest?.units?.length ? normalizeUnits(rest.units) : defaultUnitsFor(rest?.businessType),
+        ...trialPlanFields(rest?.businessType),
+      },
     });
     if (userId) {
       const existingDefault = await this.prisma.userCompany.findFirst({
@@ -132,6 +140,10 @@ export class CompanyServiceImpl {
     await this.prisma.company.update({ where: { id }, data: { itemFields: clean as any } });
     return { fields: clean };
   }
+
+  private static readonly PLAN_FIELDS = [
+    'productLine', 'planTier', 'planStatus', 'subscriptionStartedAt', 'trialEndsAt', 'subscriptionExpiresAt', 'expiryReminderDays',
+  ];
 
   private static readonly EDITABLE_FIELDS = [
     'name', 'abbreviation', 'address', 'phone', 'email', 'panVat', 'registrationNumber', 'logoUrl',
@@ -201,6 +213,7 @@ export class CompanyServiceImpl {
       where: { id },
       data: {
         subscriptionExpiresAt: expiresAt,
+        expiryReminderDays: null,
         ...(restoring ? { accessBlockedNotifiedAt: null, lastRenewalRequestedAt: null } : {}),
       },
     });
@@ -251,7 +264,8 @@ export class CompanyServiceImpl {
   // (deactivated or subscription expired). Notifies every SUPER_ADMIN;
   // lastRenewalRequestedAt drives a client-side cooldown on the button so
   // one ADMIN mashing it doesn't flood SUPER_ADMIN's inbox.
-  async requestRenewal(id: string, requestedByUserId: string, role: string) {
+  // The admin may say which period/plan they want (Settings → Subscription).
+  async requestRenewal(id: string, requestedByUserId: string, role: string, wish: { period?: BillingPeriod; planTier?: PlanTier; password?: string } = {}) {
     // Not covered by CompanyAccessGuard (this route's param is "id", not
     // "companyId" — deliberately, so a locked-out ADMIN can still reach it)
     // so membership is checked here instead, same as findOne/update/remove
@@ -263,11 +277,25 @@ export class CompanyServiceImpl {
       this.prisma.user.findUnique({ where: { id: requestedByUserId }, select: { name: true, email: true } }),
     ]);
     if (!company) throw new NotFoundException('Company not found');
+    // A cheaper plan while the free Premium trial still runs ends Premium
+    // early — the admin confirms that with their password (same check and
+    // lockout as login), checked here so it can't be skipped.
+    const daysGivenUp = trialDaysGivenUp(company, wish.planTier);
+    if (daysGivenUp > 0) {
+      if (!wish.password) {
+        throw new BadRequestException(`Your free Premium trial still has ${daysGivenUp} day(s) left — enter your password to confirm you want to switch.`);
+      }
+      await confirmPassword(this.prisma, requestedByUserId, wish.password);
+    }
     await this.prisma.company.update({ where: { id }, data: { lastRenewalRequestedAt: new Date() } });
     await this.notifications.notifySuperAdmins(id, {
       type: 'SUBSCRIPTION_RENEWAL_REQUESTED',
       title: 'Subscription renewal requested',
-      message: `${requester?.name ?? requester?.email ?? 'An admin'} (${company.name}) requested a subscription renewal.`,
+      message: `${requester?.name ?? requester?.email ?? 'An admin'} (${company.name}) requested a subscription renewal`
+        + (wish.period || wish.planTier
+          ? `: ${[wish.planTier && PLAN_TIER_LABELS[wish.planTier], wish.period && BILLING_PERIOD_LABELS[wish.period]].filter(Boolean).join(', ')}.`
+          : '.')
+        + (daysGivenUp > 0 ? ` This ends the free Premium trial early (${daysGivenUp} day(s) left) — confirmed with their password.` : ''),
       link: '/settings',
       referenceType: 'COMPANY',
       referenceId: id,
@@ -302,9 +330,37 @@ export class CompanyServiceImpl {
     }));
   }
 
+  // Deleting a company also deletes the logins that belonged ONLY to it — an
+  // account with no company can't sign in anywhere, and leaving it behind kept
+  // its email "taken" (setting the client up again failed with "A user with
+  // this email already exists"). Users who also belong to another company stay;
+  // if this was their default company, another one becomes the default.
+  // SUPER_ADMINs are never removed. All in one transaction.
   async remove(id: string, userId: string, role: string) {
     await this.assertMembership(id, userId, role);
-    return this.prisma.company.delete({ where: { id } });
+    return this.prisma.$transaction(async (tx) => {
+      const members = await tx.userCompany.findMany({
+        where: { companyId: id },
+        select: { userId: true, isDefault: true, user: { select: { role: true, userCompanies: { where: { companyId: { not: id } }, select: { companyId: true, isDefault: true }, orderBy: { createdAt: 'asc' } } } } },
+      });
+      const deleted = await tx.company.delete({ where: { id } });
+
+      const orphanIds = members
+        .filter((m) => m.user.role !== 'SUPER_ADMIN' && m.user.userCompanies.length === 0)
+        .map((m) => m.userId);
+      if (orphanIds.length) await tx.user.deleteMany({ where: { id: { in: orphanIds } } });
+
+      for (const m of members) {
+        const others = m.user.userCompanies;
+        if (m.isDefault && others.length > 0 && !others.some((o) => o.isDefault)) {
+          await tx.userCompany.update({
+            where: { userId_companyId: { userId: m.userId, companyId: others[0].companyId } },
+            data: { isDefault: true },
+          });
+        }
+      }
+      return deleted;
+    });
   }
 
   // ─── Payroll Settings ────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { LedgerAccountServiceImpl } from '../../../../application/services/ledger-account.service.impl';
+import { LedgerDetailService } from '../../../../application/services/ledger-detail.service';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
 import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
@@ -12,13 +13,40 @@ import { CreateLedgerAccountSchema, UpdateLedgerAccountSchema, CreateLedgerAccou
 @RequiresModule('FINANCE_LEDGER')
 @Controller('api/v1/ledger/accounts')
 export class LedgerAccountController {
-  constructor(private readonly service: LedgerAccountServiceImpl) {}
+  constructor(
+    private readonly service: LedgerAccountServiceImpl,
+    private readonly detail: LedgerDetailService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'Get all ledger accounts (hidden excluded)' })
   @ApiQuery({ name: 'companyId', required: true })
   findAll(@Query('companyId') companyId: string) {
     return this.service.findAll(companyId);
+  }
+
+  @Get(':id/parties')
+  @ApiOperation({ summary: 'Accounts Payable / Receivable by vendor / client (adds up to the account)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  @ApiQuery({ name: 'q', required: false })
+  parties(@Param('id') id: string, @Query('companyId') companyId: string, @Query('q') q?: string) {
+    return this.detail.parties(companyId, id, q);
+  }
+
+  @Get(':id/entries')
+  @ApiOperation({ summary: "An account's entries with the party of each line (paged, searchable)" })
+  @ApiQuery({ name: 'companyId', required: true })
+  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiQuery({ name: 'pageSize', required: false })
+  entries(
+    @Param('id') id: string,
+    @Query('companyId') companyId: string,
+    @Query('q') q?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.detail.entries(companyId, id, { q, page: Number(page) || 1, pageSize: Number(pageSize) || 100 });
   }
 
   @Get(':id')

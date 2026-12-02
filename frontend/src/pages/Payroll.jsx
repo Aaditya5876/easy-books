@@ -18,6 +18,7 @@ import { jsPDF } from 'jspdf';
 import { toast } from 'sonner';
 import NepaliDate from 'nepali-date-converter';
 import { useTranslation } from 'react-i18next';
+import { BankAccountSelect, useBankAccounts } from '../components/shared/BankAccountSelect';
 
 const statusColors = {
   PENDING: 'bg-slate-100 text-slate-600',
@@ -48,6 +49,11 @@ export default function Payroll() {
   const { canEdit, canProcessPayroll } = useRole();
   const companyId = getActiveCompanyId();
   const [payrolls, setPayrolls] = useState([]);
+  const [paying, setPaying] = useState(null); // { id } one payslip, { all: true } the whole month
+  const [payMethod, setPayMethod] = useState('CASH');
+  const [payBank, setPayBank] = useState('');
+  const [paySaving, setPaySaving] = useState(false);
+  const banks = useBankAccounts();
   const [summary, setSummary] = useState(null);
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -122,7 +128,8 @@ export default function Payroll() {
     }
   }
 
-  const dashainBonusOf = (p) => (p.isDashainBonus ? num(p.basicSalary) : 0);
+  // Dashain bonus paid on the payslip (in proportion for staff under a year).
+  const dashainBonusOf = (p) => num(p.bonusAmount);
 
   const liveNet = showDetail ? Math.max(0,
     num(showDetail.grossSalary)
@@ -147,13 +154,28 @@ export default function Payroll() {
     }
   }
 
-  async function markPaid(id) {
+  // Pay one payslip, or all of the month ("Pay all"), from Cash or a bank.
+  function markPaid(id) {
+    setPaying({ id });
+  }
+
+  async function confirmPay() {
+    const pay = { paymentMethod: payMethod, ...(payMethod !== 'CASH' && payBank ? { bankAccountId: payBank } : {}) };
+    setPaySaving(true);
     try {
-      await payrollApi.markPaid(id);
-      toast.success(t('payroll.markedAsPaid', { defaultValue: 'Marked as paid' }));
+      if (paying.id) {
+        await payrollApi.markPaid(paying.id, pay);
+        toast.success(t('payroll.markedAsPaid', { defaultValue: 'Marked as paid' }));
+      } else {
+        const res = await payrollApi.payMonth(selectedMonth, pay);
+        toast.success(t('payroll.paidAll', { count: res.data.paid, amount: npr(res.data.total), defaultValue: '{{count}} salaries paid — {{amount}}' }));
+      }
+      setPaying(null);
       load();
     } catch (e) {
       toast.error(e?.response?.data?.message || t('payroll.failedToMarkAsPaid', { defaultValue: 'Failed to mark as paid' }));
+    } finally {
+      setPaySaving(false);
     }
   }
 
@@ -244,7 +266,7 @@ export default function Payroll() {
     sectionHeader('EARNINGS');
     row('Basic Salary', p.basicSalary);
     row('Allowances', p.allowances);
-    if (p.isDashainBonus) row('Dashain Bonus', p.basicSalary);
+    if (num(p.bonusAmount) > 0) row('Dashain Bonus', p.bonusAmount);
     row('Overtime', p.overtimeAmount);
     y += 4;
     doc.setDrawColor(220);
@@ -293,6 +315,11 @@ export default function Payroll() {
     doc.save(`payslip_${name.replace(/\s+/g, '_')}_${p.month}.pdf`);
   }
 
+  // Worked out and not on hold: what "Pay all" pays.
+  const toPay = payrolls.filter(p => p.status === 'PROCESSED' && !p.isOnHold);
+  const toPayCount = toPay.length;
+  const toPayTotal = toPay.reduce((s2, p) => s2 + num(p.netSalary), 0);
+
   const filteredPayrolls = payrolls.filter(p =>
     (!colFilters.employee_name || p.employee?.name?.toLowerCase().includes(colFilters.employee_name.toLowerCase())) &&
     (!colFilters.status || p.status === colFilters.status)
@@ -301,7 +328,13 @@ export default function Payroll() {
   const columns = [
     { key: 'employee_name', label: t('payroll.employee', { defaultValue: 'Employee' }), filterValue: colFilters.employee_name, onFilterChange: v => setCol('employee_name', v), render: r => <span className="font-medium">{r.employee?.name || '—'}</span> },
     { key: 'basicSalary', label: t('payroll.basicSalary', { defaultValue: 'Basic Salary' }), render: r => npr(r.basicSalary) },
-    { key: 'grossSalary', label: t('payroll.grossSalary', { defaultValue: 'Gross Salary' }), render: r => npr(r.grossSalary) },
+    { key: 'grossSalary', label: t('payroll.grossSalary', { defaultValue: 'Gross Salary' }), render: r => (
+      <span>
+        {npr(r.grossSalary)}
+        {/* Joined / left during the month */}
+        {r.payableDays ? <span className="block text-[10px] text-muted-foreground">{t('payroll.daysWorked', { days: r.payableDays, of: r.monthDays, defaultValue: '{{days}} of {{of}} days' })}</span> : null}
+      </span>
+    ) },
     { key: 'absentDays', label: t('payroll.absent', { defaultValue: 'Absent' }), render: r => r.absentDays },
     { key: 'halfDays', label: t('payroll.halfDay', { defaultValue: 'Half Day' }), render: r => r.halfDays },
     { key: 'ssfEmployee', label: t('payroll.ssf', { defaultValue: 'SSF' }), render: r => npr(r.ssfEmployee) },
@@ -354,8 +387,45 @@ export default function Payroll() {
               {generating ? t('payroll.generating', { defaultValue: 'Generating...' }) : t('payroll.generatePayroll', { defaultValue: 'Generate Payroll' })}
             </Button>
           )}
+          {canProcessPayroll && toPayCount > 0 && (
+            <Button variant="outline" onClick={() => setPaying({ all: true })} className="gap-2">
+              <Banknote className="w-4 h-4" /> {t('payroll.payAll', { count: toPayCount, defaultValue: 'Pay all ({{count}})' })}
+            </Button>
+          )}
         </div>
       </PageHeader>
+
+      {/* Pay: one payslip or all of the month, from Cash or a bank */}
+      <Dialog open={!!paying} onOpenChange={(o) => { if (!o) setPaying(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{paying?.all
+              ? t('payroll.payAllTitle', { month: selectedMonth, defaultValue: 'Pay all salaries — {{month}}' })
+              : t('payroll.payTitle', { defaultValue: 'Pay salary' })}</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm">
+            {t('payroll.payAmount', { amount: npr(paying?.all ? toPayTotal : num(payrolls.find(p => p.id === paying?.id)?.netSalary)), defaultValue: 'Net salary to pay: {{amount}}' })}
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label className="text-xs">{t('payroll.paidFrom', { defaultValue: 'Paid from' })}</Label>
+              <Select value={payMethod} onValueChange={setPayMethod}>
+                <SelectTrigger className="h-8 text-sm"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="CASH">{t('payroll.payCash', { defaultValue: 'Cash' })}</SelectItem>
+                  <SelectItem value="BANK_TRANSFER">{t('payroll.payBank', { defaultValue: 'Bank transfer' })}</SelectItem>
+                  <SelectItem value="QR">{t('payroll.payQr', { defaultValue: 'QR / Wallet' })}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {payMethod !== 'CASH' && <BankAccountSelect banks={banks} value={payBank} onChange={setPayBank} />}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPaying(null)}>{t('payroll.cancel', { defaultValue: 'Cancel' })}</Button>
+            <Button onClick={confirmPay} disabled={paySaving}>{t('payroll.confirmPay', { defaultValue: 'Pay' })}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {summary && payrolls.length > 0 && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -524,10 +594,10 @@ export default function Payroll() {
                       <span>{t('payroll.overtime', { defaultValue: 'Overtime' })}</span>
                       <span className="font-medium">+ {npr(showDetail.overtimeAmount)}</span>
                     </div>
-                    {showDetail.isDashainBonus && (
+                    {num(showDetail.bonusAmount) > 0 && (
                       <div className="flex justify-between items-center text-green-700">
                         <span>{t('payroll.dashainBonus', { defaultValue: 'Dashain Bonus' })}</span>
-                        <span className="font-medium">+ {npr(showDetail.basicSalary)}</span>
+                        <span className="font-medium">+ {npr(showDetail.bonusAmount)}</span>
                       </div>
                     )}
                     <div className="flex justify-between items-center">

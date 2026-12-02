@@ -1,0 +1,158 @@
+import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns } from '@easy-books/shared';
+
+// Purchase / sales bill money helpers — shared by the Purchase and Sales
+// pages, the Record Payment dialog and the vendor/client statements.
+
+// CASH posts to "Cash in Hand"; every other method to "Bank Account".
+export const PAYMENT_METHODS = ['CASH', 'BANK_TRANSFER', 'CHEQUE', 'QR'];
+
+export const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
+
+// TDS on a bill being written: rate % of the amount before VAT (same rule as the server).
+export function billTds({ total, vat, rate }) {
+  return billTdsShared({ totalAmount: Number(total) || 0, vatAmount: Number(vat) || 0, tdsRate: Number(rate) || 0 });
+}
+
+// TDS still to be kept back from future payments.
+const tdsLeft = (row) => Math.max(0, round2(Number(row?.tds_amount || 0) - Number(row?.tds_withheld || 0)));
+
+// What is still to be paid in cash: total − returns (credit / debit notes)
+// − what payments cleared (cash + TDS) − the TDS that will be kept back from
+// the rest. No TDS, no returns → total − paid.
+export function billDue(row) {
+  return Math.max(0, round2(Number(row?.total_amount || 0) - Number(row?.returned_amount || 0) - Number(row?.paid_amount || 0) - tdsLeft(row)));
+}
+
+// Paid more than what is left after returns (money that can be refunded).
+export function billOverpaid(row) {
+  return Math.max(0, round2(Number(row?.paid_amount || 0) + tdsLeft(row) - (Number(row?.total_amount || 0) - Number(row?.returned_amount || 0))));
+}
+
+// A return's amounts the same way the server works them out: before VAT,
+// 13% VAT when the bill is a VAT bill, total.
+export const VAT_RATE = 0.13;
+export function returnTotals(net, isVat) {
+  const n = round2(net);
+  const vat = isVat ? round2(n * VAT_RATE) : 0;
+  return { net: n, vat, total: round2(n + vat) };
+}
+
+// What a payment of `cash` would keep back as TDS and clear on the bill
+// (null when it is more than is due) — the server's own rule.
+export function tdsPreview(row, cash) {
+  try {
+    const net = netOfReturns({ totalAmount: row?.total_amount, vatAmount: row?.vat_amount, returnedAmount: row?.returned_amount, returnedVat: row?.returned_vat });
+    const { tds, settles } = tdsForPayment({
+      totalAmount: net.totalAmount, vatAmount: net.vatAmount, tdsRate: Number(row?.tds_rate || 0),
+      settled: Number(row?.paid_amount || 0), tdsWithheld: Number(row?.tds_withheld || 0),
+    }, Number(cash) || 0);
+    return { tds, settles };
+  } catch {
+    return null;
+  }
+}
+
+// PENDING (nothing paid) | PARTIAL | PAID | CANCELLED — read from the money.
+export function billStatusKey(row) {
+  if (row?.status === 'CANCELLED') return 'CANCELLED';
+  const total = Number(row?.total_amount || 0);
+  if (total > 0 && Number(row?.returned_amount || 0) >= total - 0.005) return 'RETURNED';
+  const paid = Number(row?.paid_amount || 0);
+  if (paid <= 0.005) return 'PENDING';
+  return billDue(row) <= 0.005 ? 'PAID' : 'PARTIAL';
+}
+
+// `payNow` = { mode: 'CREDIT' | 'FULL' | 'PARTIAL', method, amount, reference }
+export function validatePayNow(payNow, total) {
+  if (!payNow || payNow.mode === 'CREDIT') return null;
+  if (!payNow.method) return 'methodRequired';
+  if (payNow.method === 'CHEQUE' && !String(payNow.reference || '').trim()) return 'chequeNumberRequired';
+  if (payNow.mode === 'PARTIAL') {
+    const amount = Number(payNow.amount);
+    if (payNow.amount === '' || !Number.isFinite(amount) || amount <= 0) return 'amountRequired';
+    if (amount > round2(total) + 0.005) return 'amountTooHigh';
+  }
+  return null;
+}
+
+export function buildPayNow(payNow) {
+  if (!payNow || payNow.mode === 'CREDIT') return { type: 'CREDIT' };
+  const reference = String(payNow.reference || '').trim();
+  return {
+    type: payNow.mode,
+    ...(payNow.mode === 'PARTIAL' ? { amount: round2(payNow.amount) } : {}),
+    paymentMethod: payNow.method,
+    ...(reference ? { referenceNumber: reference } : {}),
+    ...(payNow.method !== 'CASH' && payNow.bank_account_id ? { bankAccountId: payNow.bank_account_id } : {}),
+    ...(payNow.method === 'CHEQUE' && payNow.cheque_date ? { chequeDate: payNow.cheque_date } : {}),
+  };
+}
+
+// `payment` = { amount, method, date, reference }
+export function validatePayment(payment, due) {
+  const amount = Number(payment?.amount);
+  if (payment?.amount === '' || !Number.isFinite(amount) || amount <= 0) return 'amountRequired';
+  if (amount > round2(due) + 0.005) return 'amountTooHigh';
+  if (!payment?.method) return 'methodRequired';
+  if (!payment?.date) return 'dateRequired';
+  if (payment.method === 'CHEQUE' && !String(payment.reference || '').trim()) return 'chequeNumberRequired';
+  return null;
+}
+
+const normalise = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+// The saved vendor/client picked from the dropdown — but only while the name
+// field still shows that party. If the user picked one and then typed another
+// name, the server links (or creates) by the typed name instead.
+export function partyPayload(selectedId, typedName, saved) {
+  const party = selectedId ? (saved || []).find((p) => p.id === selectedId) : null;
+  return { id: party && normalise(party.name) === normalise(typedName) ? party.id : undefined };
+}
+
+export function apiErrorMessage(err, fallback) {
+  const msg = err?.response?.data?.message;
+  if (typeof msg === 'string' && msg) return msg;
+  if (Array.isArray(msg) && msg.length) return msg.join(', ');
+  const fields = msg?.fieldErrors;
+  if (fields && typeof fields === 'object') {
+    const parts = Object.entries(fields).map(([k, v]) => `${k}: ${[].concat(v).join(', ')}`);
+    if (parts.length) return parts.join('; ');
+  }
+  return fallback;
+}
+
+// Money still owed and the due date has passed (not on the day itself).
+// `today` is YYYY-MM-DD in the shop's own date (defaults to this browser's).
+export function isBillOverdue(row, today = new Date().toLocaleDateString('en-CA')) {
+  if (!row?.due_date || row?.status === 'CANCELLED') return false;
+  return String(row.due_date).slice(0, 10) < today && billDue(row) > 0.005;
+}
+
+// Due date from a vendor's / client's payment terms: bill date + NET days
+// (YYYY-MM-DD), or '' for Immediate / no terms. The server applies the same
+// rule when a udharo bill is saved without a due date.
+export function dueFromTerms(billDate, terms) {
+  const days = paymentTermsDays(terms);
+  if (!days || !billDate) return '';
+  const d = new Date(`${billDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+// What this bill leaves owing, from the pay-now choice: udharo = all of it,
+// part paid = the rest, paid in full = nothing.
+export function owedOnBill(payNow, netTotal) {
+  if (!payNow || payNow.mode === 'CREDIT') return round2(netTotal);
+  if (payNow.mode === 'PARTIAL') return Math.max(0, round2(netTotal - Number(payNow.amount || 0)));
+  return 0;
+}
+
+// A party's credit limit against what they would owe after this bill
+// (null when no limit is set).
+export function creditCheck(party, owedOnThisBill) {
+  if (party?.credit_limit === null || party?.credit_limit === undefined || party?.credit_limit === '') return null;
+  const limit = Number(party.credit_limit);
+  const owed = round2(Number(party.balance?.due || 0));
+  const after = round2(owed + Number(owedOnThisBill || 0));
+  return { limit, owed, after, left: round2(limit - after), over: after > limit + 0.005 };
+}

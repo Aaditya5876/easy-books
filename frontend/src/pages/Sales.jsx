@@ -23,14 +23,27 @@ import EmptyState from '../components/EmptyState';
 import { SmartNumberInput } from "@/components/ui/smart-number-input";
 import { FileAttachmentZone } from "@/components/ui/file-attachment-zone";
 import { useRole } from "@/lib/useRole";
-import { TaskLinkSelect, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
+import { WorkflowJobPicker, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
+import { toast } from 'sonner';
+import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
+import { TdsField, EMPTY_TDS, tdsRateOf, tdsError } from '../components/shared/TaxFields';
+import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
+import BillPaymentDialog from '../components/shared/BillPaymentDialog';
+import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
+import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
+import { useFromJob } from '@/lib/useFromJob';
+import { prefillParty } from '@/lib/tasks';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
+  create_job: false, // "Also create a workflow job" — made by the server with the bill
+  client_id: '', // saved client picked from the dropdown
   client_name: '', client_contact: '', client_address: '', client_pan: '',
-  invoice_number: '', is_vat: false, payment_type: 'cash',
+  invoice_number: '', is_vat: false,
+  tds: { ...EMPTY_TDS }, // TDS the customer keeps back when paying
+  pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Received in full / Part received
   date_ad: new Date().toISOString().split('T')[0],
   due_date: '',
   notes: '',
@@ -41,7 +54,7 @@ const EMPTY_FORM = {
 
 export default function Sales() {
   const { t } = useTranslation();
-  const { canCreate } = useRole();
+  const { canSell: canCreate, canCreate: canCreateJobs, canEdit: canReturn } = useRole(); // canSell: ADMIN, ACCOUNTANT or STAFF with the Sales/Counter tag
   const companyId = getActiveCompanyId();
   const [orders, setOrders] = useState([]);
   const [inventory, setInventory] = useState([]);
@@ -52,6 +65,9 @@ export default function Sales() {
   const setCol = (key, val) => setColFilters(f => ({ ...f, [key]: val }));
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+  const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
+  const [paymentBillId, setPaymentBillId] = useState(null); // Receive Payment / history dialog
   const UNITS = useCompanyUnits(); // this company's own unit list
   const workflowTasks = useWorkflowTasks();
   const saveKey = useIdempotencyKey(); // one key per bill; reused if the save is retried
@@ -59,6 +75,17 @@ export default function Sales() {
   useEffect(() => {
     if (companyId) loadData();
   }, [companyId]);
+
+  // Opened from a Workflow job ("Create from this job"): the form starts
+  // linked to the job, with the job's client and the work filled in.
+  useFromJob(async (job) => {
+    await openNewSale();
+    const c = prefillParty(job, 'CLIENT');
+    setForm((f) => ({
+      ...f, task_id: job.taskId, client_id: c.id, client_name: c.name, client_contact: c.contact,
+      items: [{ ...f.items[0], description: job.title }],
+    }));
+  });
 
   async function loadData() {
     setLoading(true);
@@ -94,6 +121,7 @@ export default function Sales() {
     const nextInvoice = await generateInvoiceNumber(salesData, false);
     setForm({
       ...EMPTY_FORM,
+      pay_now: { ...EMPTY_PAY_NOW },
       invoice_number: nextInvoice,
       date_ad: new Date().toISOString().split('T')[0],
     });
@@ -105,10 +133,13 @@ export default function Sales() {
     if (cl) {
       setForm(f => ({
         ...f,
+        client_id: cl.id,
         client_name: cl.name || '',
         client_contact: cl.contact_person || cl.phone || '',
         client_address: cl.address || '',
         client_pan: cl.pan_vat || '',
+        // Their payment terms set the collect-by date (if none typed yet).
+        due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, cl.payment_terms) : ''),
       }));
     }
   }
@@ -171,45 +202,60 @@ export default function Sales() {
     const itemsSubtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0);
     const subtotal = itemsSubtotal + totalLabor;
     const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
+    const tdsRate = tdsRateOf(form.tds);
+    const netTotal = round2(subtotal + vatAmount - billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRate }));
+    if (tdsError(form.tds)) {
+      toast.error(t('bills.fixTax', { defaultValue: 'Check the TDS / customs details' }));
+      return;
+    }
+    if (validatePayNow(form.pay_now, netTotal)) {
+      toast.error(t('bills.fixPayment', { defaultValue: 'Check the payment details' }));
+      return;
+    }
 
-    await api.SalesOrder.create({
-      company_id: companyId,
-      ...(form.task_id ? { task_id: form.task_id } : {}),
-      client_name: form.client_name,
-      client_contact: form.client_contact,
-      client_address: form.client_address,
-      // API field names (client_pan / payment_type were silently dropped, so
-      // every bill was saved as a CASH sale with no PAN).
-      client_pan_vat: form.client_pan || undefined,
-      payment_method: String(form.payment_type || 'cash').toUpperCase(),
-      date_ad: entryDate,
-      date_bs: bsDate.formatted,
-      due_date: form.due_date || null,
-      invoice_number: form.invoice_number,
-      payment_type: form.payment_type,
-      items: form.items.map(i => ({ ...i, unit: i.unit || UNITS[0] })),
-      work_description: form.labor_items.map(li => li.description).filter(Boolean).join('; '),
-      labor_charges: totalLabor,
-      is_vat: form.is_vat,
-      notes: form.notes,
-      // Saved by the backend as a linked Sales Bill (Memo → Sales Bills).
-      attachments: form.attachments,
-      subtotal,
-      vat_amount: vatAmount,
-      total_amount: subtotal + vatAmount,
-    }, { idempotencyKey: saveKey.key });
-    saveKey.renew();
-
-    // Auto-create client if not exists
-    const existingClients = await api.Client.filter({ company_id: companyId, name: form.client_name });
-    if (existingClients.length === 0 && form.client_name) {
-      await api.Client.create({
+    setSaving(true);
+    // The invoice number is given by the server; print the one it saved.
+    let savedSale = null;
+    try {
+      savedSale = await api.SalesOrder.create({
         company_id: companyId,
-        name: form.client_name,
-        phone: form.client_contact,
-        address: form.client_address,
-        crm_status: 'active',
-      });
+        ...(form.task_id ? { task_id: form.task_id } : {}),
+        ...(form.create_job ? { create_job: true } : {}),
+        // The saved client (if still the one named) — otherwise the server links
+        // the typed name to an existing client, or creates one when money is
+        // still owed (a fully paid walk-in sale stays a plain name).
+        client_id: partyPayload(form.client_id, form.client_name, clients).id,
+        client_name: form.client_name,
+        client_contact: form.client_contact,
+        client_address: form.client_address,
+        // API field names (client_pan / payment_type were silently dropped, so
+        // every bill was saved as a CASH sale with no PAN).
+        client_pan_vat: form.client_pan || undefined,
+        // Udharo / received in full / part received — saved with the bill (status follows from it).
+        payment: buildPayNow(form.pay_now),
+        tds_rate: tdsRate,
+        date_ad: entryDate,
+        date_bs: bsDate.formatted,
+        // Received in full: nothing is owed, so no due date.
+        due_date: form.pay_now.mode !== 'FULL' && form.due_date ? form.due_date : null,
+        items: form.items.map(i => ({ ...i, unit: i.unit || UNITS[0] })),
+        work_description: form.labor_items.map(li => li.description).filter(Boolean).join('; '),
+        labor_charges: totalLabor,
+        is_vat: form.is_vat,
+        notes: form.notes,
+        // Saved by the backend as a linked Sales Bill (Memo → Sales Bills).
+        attachments: form.attachments,
+        subtotal,
+        vat_amount: vatAmount,
+        total_amount: subtotal + vatAmount,
+      }, { idempotencyKey: saveKey.key });
+      saveKey.renew();
+      toast.success(t('sales.saved', { defaultValue: 'Sale saved' }));
+    } catch (err) {
+      toast.error(apiErrorMessage(err, t('sales.saveFailed', { defaultValue: 'Could not save the sale' })));
+      return;
+    } finally {
+      setSaving(false);
     }
 
     // Stock is deducted by the server in the same transaction as the bill.
@@ -217,12 +263,15 @@ export default function Sales() {
 
     setForm({
       ...EMPTY_FORM,
+      pay_now: { ...EMPTY_PAY_NOW },
       date_ad: new Date().toISOString().split('T')[0],
     });
     setShowNew(false);
     loadData();
 
     if (shouldPrint) {
+      const savedInvoiceNo = savedSale?.invoice_number || savedSale?.invoiceNumber || '';
+      const savedDueDate = form.pay_now.mode !== 'FULL' ? form.due_date : '';
       const total = subtotal + vatAmount;
       const win = window.open('', '_blank');
       const printLabels = {
@@ -244,7 +293,7 @@ export default function Sales() {
         taxInvoiceFooter: t('sales.printTaxInvoiceFooter', { defaultValue: 'Tax Invoice' }),
         notes: t('sales.printNotes', { defaultValue: 'Notes:' }),
       };
-      win.document.write(`<html><head><title>Invoice ${form.invoice_number}</title><style>
+      win.document.write(`<html><head><title>Invoice ${savedInvoiceNo}</title><style>
         body{font-family:sans-serif;padding:32px;color:#111}h1{font-size:22px;margin:0}
         table{width:100%;border-collapse:collapse;margin-top:16px}
         th,td{border:1px solid #ddd;padding:8px;text-align:left;font-size:13px}
@@ -252,7 +301,7 @@ export default function Sales() {
         .header{display:flex;justify-content:space-between;margin-bottom:24px}
       </style></head><body>
       <div class='header'>
-        <div><h1>${printLabels.invoiceTitle}</h1><div class='meta'>${printLabels.invoiceNo} <b>${form.invoice_number}</b></div><div class='meta'>${printLabels.date} ${entryDate} | BS: ${bsDate.formatted}</div>${form.due_date ? `<div class='meta'>${printLabels.due} ${form.due_date}</div>` : ''}</div>
+        <div><h1>${printLabels.invoiceTitle}</h1><div class='meta'>${printLabels.invoiceNo} <b>${savedInvoiceNo}</b></div><div class='meta'>${printLabels.date} ${entryDate} | BS: ${bsDate.formatted}</div>${savedDueDate ? `<div class='meta'>${printLabels.due} ${savedDueDate}</div>` : ''}</div>
         <div style='text-align:right'><div class='meta'>${printLabels.client} <b>${form.client_name}</b></div><div class='meta'>${form.client_contact || ''}</div><div class='meta'>${form.client_address || ''}</div>${form.client_pan ? `<div class='meta'>${printLabels.panVat} ${form.client_pan}</div>` : ''}</div>
       </div>
       ${form.labor_items.some(li => li.description) ? `<div class='meta' style='margin-bottom:12px'>${printLabels.work} ${form.labor_items.map(li => li.description).filter(Boolean).join('; ')}</div>` : ''}
@@ -277,19 +326,19 @@ export default function Sales() {
      o.invoice_number?.toLowerCase().includes(search.toLowerCase())) &&
     (!colFilters.client_name || o.client_name?.toLowerCase().includes(colFilters.client_name.toLowerCase())) &&
     (!colFilters.invoice_number || (o.invoice_number || '').toLowerCase().includes(colFilters.invoice_number.toLowerCase())) &&
-    (!colFilters.status || (o.status || '').toLowerCase().includes(colFilters.status.toLowerCase()))
+    (!colFilters.status || billStatusLabel(t, o).toLowerCase().includes(colFilters.status.toLowerCase()))
   );
 
   const totalLabor = form.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0);
   const itemsSubtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0);
   const subtotal = itemsSubtotal + totalLabor;
   const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
-
-  const paymentTypeLabels = {
-    cash: t('sales.paymentTypeCash', { defaultValue: 'Cash' }),
-    cheque: t('sales.paymentTypeCheque', { defaultValue: 'Cheque' }),
-    credit: t('sales.paymentTypeCredit', { defaultValue: 'Credit' }),
-  };
+  // A customer who keeps back TDS pays the total less the TDS.
+  const tdsAmount = billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
+  const netTotal = round2(subtotal + vatAmount - tdsAmount);
+  // The picked client's terms and credit limit against what they'd owe after this bill.
+  const pickedClient = form.client_id ? clients.find(c => c.id === form.client_id) : null;
+  const clientCredit = pickedClient ? creditCheck(pickedClient, owedOnBill(form.pay_now, netTotal)) : null;
 
   const columns = [
     { key: 'task_id', label: t('workflow.jobColumn', { defaultValue: 'Job' }), render: (row) => <TaskBadge tasks={workflowTasks} taskId={row.task_id} /> },
@@ -304,10 +353,28 @@ export default function Sales() {
     { key: 'invoice_number', label: t('sales.colInvoiceNumber', { defaultValue: 'Invoice #' }), filterValue: colFilters.invoice_number, onFilterChange: v => setCol('invoice_number', v) },
     { key: 'client_name', label: t('sales.colClient', { defaultValue: 'Client' }), filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v), render: (row) => <span className="font-medium">{row.client_name}</span> },
     { key: 'items', label: t('sales.colItems', { defaultValue: 'Items' }), render: (row) => <span>{t('sales.itemsCount', { defaultValue: `${row.items?.length || 0} items`, count: row.items?.length || 0 })}</span> },
-    { key: 'payment_type', label: t('sales.colPayment', { defaultValue: 'Payment' }), render: (row) => <Badge variant="outline" className="capitalize">{paymentTypeLabels[row.payment_type] || paymentTypeLabels.cash}</Badge> },
     { key: 'is_vat', label: t('sales.colVat', { defaultValue: 'VAT' }), render: (row) => <Badge variant={row.is_vat ? 'default' : 'secondary'}>{row.is_vat ? t('sales.vatBadge', { defaultValue: 'VAT' }) : t('sales.nonVatBadge', { defaultValue: 'Non-VAT' })}</Badge> },
-    { key: 'total_amount', label: t('sales.colTotal', { defaultValue: 'Total' }), render: (row) => <span className="font-semibold font-mono">NPR {(row.total_amount || 0).toLocaleString()}</span> },
-    { key: 'status', label: t('sales.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('sales.statusFilterPlaceholder', { defaultValue: 'e.g. confirmed' }), render: (row) => <Badge>{row.status}</Badge> },
+    { key: 'total_amount', label: t('sales.colTotal', { defaultValue: 'Total' }), render: (row) => <span className="font-semibold font-mono">NPR {Number(row.total_amount || 0).toLocaleString()}</span> },
+    { key: 'paid_amount', label: t('bills.colReceived', { defaultValue: 'Received' }), render: (row) => <span className="font-mono text-muted-foreground">NPR {Number(row.paid_amount || 0).toLocaleString()}</span> },
+    { key: 'due', label: t('bills.colDue', { defaultValue: 'Due' }), render: (row) => {
+      const due = billDue(row);
+      return <span className={`font-mono font-semibold ${due > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>NPR {due.toLocaleString()}</span>;
+    }},
+    { key: 'status', label: t('sales.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('bills.statusFilterPlaceholder', { defaultValue: 'e.g. unpaid' }), render: (row) => <div><BillStatusBadge bill={row} /><BillDueDate bill={row} /></div> },
+    { key: 'actions', label: '', render: (row) => (
+      <div className="flex items-center justify-end gap-1">
+        {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
+            {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}
+          </Button>
+        )}
+        {canReturn && billStatusKey(row) !== 'CANCELLED' && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setReturnBillId(row.id); }}>
+            {t('returns.returnButton', { defaultValue: 'Return' })}
+          </Button>
+        )}
+      </div>
+    )},
   ];
 
   if (loading) return <PageLoader />;
@@ -320,6 +387,7 @@ export default function Sales() {
         searchValue={search}
         onSearchChange={setSearch}
         onAdd={openNewSale}
+        canAdd={canCreate}
         addLabel={t('sales.newSale', { defaultValue: 'New Sale' })}
       />
 
@@ -331,12 +399,31 @@ export default function Sales() {
           action={canCreate ? <Button onClick={openNewSale}>{t('sales.newSale', { defaultValue: 'New Sale' })}</Button> : null}
         />
       ) : (
-        <DataTable columns={columns} data={filtered} emptyMessage={t('sales.noSearchMatch', { defaultValue: 'No sales orders match your search.' })} />
+        <DataTable columns={columns} data={filtered} onRowClick={(row) => setPaymentBillId(row.id)} emptyMessage={t('sales.noSearchMatch', { defaultValue: 'No sales orders match your search.' })} />
       )}
+
+      {/* Payments: history + Receive Payment (opened from a row) */}
+      <ReturnNoteDialog
+        kind="sales"
+        billId={returnBillId}
+        open={!!returnBillId}
+        onOpenChange={(open) => { if (!open) setReturnBillId(null); }}
+        onSaved={loadData}
+        canEdit={canReturn}
+      />
+
+      <BillPaymentDialog
+        kind="sales"
+        billId={paymentBillId}
+        open={!!paymentBillId}
+        onOpenChange={(open) => { if (!open) setPaymentBillId(null); }}
+        onSaved={loadData}
+        canPay={canCreate}
+      />
 
       {/* New Sale Dialog — two-column layout */}
       <Dialog open={showNew} onOpenChange={setShowNew}>
-        <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card">
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Receipt className="w-5 h-5 text-primary" />
@@ -344,7 +431,7 @@ export default function Sales() {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="flex gap-6 overflow-hidden" style={{ maxHeight: 'calc(90vh - 130px)' }}>
+          <div className="flex flex-1 min-h-0 gap-6 overflow-hidden">
 
             {/* LEFT COLUMN — Client + Invoice details */}
             <div className="w-80 shrink-0 flex flex-col gap-4 overflow-y-auto pr-1">
@@ -355,7 +442,7 @@ export default function Sales() {
                 <div className="space-y-3">
                   <div>
                     <Label className="text-xs">{t('sales.selectSavedClient', { defaultValue: 'Select Saved Client' })}</Label>
-                    <Select onValueChange={selectClientFromDropdown}>
+                    <Select value={form.client_id || undefined} onValueChange={selectClientFromDropdown}>
                       <SelectTrigger>
                         <SelectValue placeholder={t('sales.selectSavedClientPlaceholder', { defaultValue: 'Select saved client (or type below)' })} />
                       </SelectTrigger>
@@ -366,7 +453,15 @@ export default function Sales() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <TaskLinkSelect tasks={workflowTasks} value={form.task_id} onChange={v => setForm(f => ({ ...f, task_id: v }))} />
+                  <WorkflowJobPicker
+                    tasks={workflowTasks}
+                    taskId={form.task_id}
+                    createJob={form.create_job}
+                    onTaskChange={v => setForm(f => ({ ...f, task_id: v }))}
+                    onCreateJobChange={v => setForm(f => ({ ...f, create_job: v }))}
+                    partyLabel={t('workflow.partyClient', { defaultValue: 'client' })}
+                    allowCreate={canCreateJobs}
+                  />
                   <div>
                     <Label className="text-xs">{t('sales.clientNameRequired', { defaultValue: 'Client Name *' })}</Label>
                     <Input value={form.client_name} onChange={e => setForm({ ...form, client_name: e.target.value })} placeholder={t('sales.clientNamePlaceholder', { defaultValue: 'Full name or business name' })} />
@@ -396,32 +491,16 @@ export default function Sales() {
                   </div>
                   <div>
                     <Label className="text-xs">{t('sales.invoiceNumber', { defaultValue: 'Invoice Number' })}</Label>
-                    <Input value={form.invoice_number} onChange={e => setForm({ ...form, invoice_number: e.target.value })} />
+                    {/* Numbered by the server in order, per fiscal year — never typed. */}
+                    <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">{t('sales.invoiceNumberAuto', { defaultValue: 'Given automatically when saved' })}</p>
                   </div>
-                  <div>
-                    <Label className="text-xs">{t('sales.dueDate', { defaultValue: 'Due Date' })} <span className="text-muted-foreground">({t('sales.credit', { defaultValue: 'credit' })})</span></Label>
-                    <Input type="date" value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} />
-                  </div>
-                </div>
-              </div>
-
-              {/* Payment Type */}
-              <div>
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">{t('sales.payment', { defaultValue: 'Payment' })}</p>
-                <div className="flex gap-3">
-                  {['cash', 'cheque', 'credit'].map(type => (
-                    <label key={type} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="radio"
-                        name="sale_payment_type"
-                        value={type}
-                        checked={form.payment_type === type}
-                        onChange={() => setForm({ ...form, payment_type: type })}
-                        className="accent-primary"
-                      />
-                      <span className="text-sm capitalize">{paymentTypeLabels[type]}</span>
-                    </label>
-                  ))}
+                  {/* Only when money is still owed (udharo / part received). */}
+                  {form.pay_now.mode !== 'FULL' && (
+                    <div>
+                      <Label className="text-xs">{t('sales.collectBy', { defaultValue: 'Collect by (due date)' })} <span className="text-muted-foreground">({t('sales.optional', { defaultValue: 'optional' })})</span></Label>
+                      <Input type="date" min={form.date_ad} value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} />
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -436,6 +515,9 @@ export default function Sales() {
                 />
                 <Label>{t('sales.vatBillLabel', { defaultValue: 'VAT Bill (13%)' })}</Label>
               </div>
+
+              {/* TDS the customer keeps back (e.g. a company paying for a service) */}
+              <TdsField kind="sales" value={form.tds} onChange={tds => setForm(f => ({ ...f, tds }))} tds={tdsAmount} total={round2(subtotal + vatAmount)} />
             </div>
 
             {/* RIGHT COLUMN — Items + Labour + Summary + Notes */}
@@ -540,7 +622,33 @@ export default function Sales() {
                   <span>{t('sales.total', { defaultValue: 'Total' })}</span>
                   <span className="font-mono">NPR {(subtotal + vatAmount).toLocaleString()}</span>
                 </div>
+                {tdsAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-sm text-blue-700 dark:text-blue-300">
+                      <span>{t('bills.tdsKeptBackByCustomer', { rate: tdsRateOf(form.tds), defaultValue: 'TDS kept back by customer ({{rate}}%)' })}</span>
+                      <span className="font-mono">− NPR {tdsAmount.toLocaleString()}</span>
+                    </div>
+                    <div className="flex justify-between text-sm font-semibold">
+                      <span>{t('bills.customerPays', { defaultValue: 'Customer pays' })}</span>
+                      <span className="font-mono">NPR {netTotal.toLocaleString()}</span>
+                    </div>
+                  </>
+                )}
               </div>
+
+              {/* Payment — right next to the Total */}
+              <PayNowSection kind="sales" value={form.pay_now} total={netTotal} onChange={pay_now => setForm(f => ({ ...f, pay_now }))} />
+              {clientCredit?.over && (
+                <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                  {t('bills.clientCreditOver', {
+                    name: pickedClient.name, limit: clientCredit.limit.toLocaleString('en-IN'), owed: clientCredit.owed.toLocaleString('en-IN'), after: clientCredit.after.toLocaleString('en-IN'),
+                    defaultValue: '{{name}} already owes NPR {{owed}}. After this bill they would owe NPR {{after}} — over their credit limit of NPR {{limit}}. You can still save.',
+                  })}
+                </p>
+              )}
+              {pickedClient?.payment_terms && pickedClient.payment_terms !== 'Immediate' && (
+                <p className="text-[11px] text-muted-foreground">{t('bills.termsLine', { terms: pickedClient.payment_terms, defaultValue: 'Terms: {{terms}}' })}</p>
+              )}
 
               {/* Notes */}
               <div>
@@ -567,8 +675,8 @@ export default function Sales() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('sales.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={() => createOrder(false)} disabled={!form.client_name} variant="secondary">{t('sales.saveSale', { defaultValue: 'Save Sale' })}</Button>
-            <Button onClick={() => createOrder(true)} disabled={!form.client_name}>{t('sales.saveAndPrint', { defaultValue: 'Save & Print' })}</Button>
+            <Button onClick={() => createOrder(false)} disabled={!form.client_name.trim() || saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds)} variant="secondary">{t('sales.saveSale', { defaultValue: 'Save Sale' })}</Button>
+            <Button onClick={() => createOrder(true)} disabled={!form.client_name.trim() || saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds)}>{t('sales.saveAndPrint', { defaultValue: 'Save & Print' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

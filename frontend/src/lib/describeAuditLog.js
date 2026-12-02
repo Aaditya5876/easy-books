@@ -25,7 +25,6 @@ const MODULE_LABELS = {
   'ledger/entries': 'a Ledger Entry',
   cheques: 'a Cheque',
   'bank-guarantees': 'a Bank Guarantee',
-  'petty-cash': 'a Petty Cash voucher',
   'bank-accounts': 'a Bank Account',
   employees: 'an Employee',
   attendance: 'an Attendance record',

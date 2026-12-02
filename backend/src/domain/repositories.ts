@@ -213,17 +213,6 @@ export interface IBankGuaranteeRepository {
   update(id: string, companyId: string, data: any): Promise<any>;
 }
 
-// ─── Petty Cash ──────────────────────────────────────────────────────────────
-
-export const PETTY_CASH_REPOSITORY = Symbol('IPettyCashRepository');
-
-export interface IPettyCashRepository {
-  findAll(companyId: string): Promise<any[]>;
-  findById(id: string, companyId: string): Promise<any | null>;
-  create(data: any): Promise<any>;
-  remove(id: string, companyId: string): Promise<void>;
-}
-
 // ─── Credit Note ─────────────────────────────────────────────────────────────
 
 export const CREDIT_NOTE_REPOSITORY = Symbol('ICreditNoteRepository');

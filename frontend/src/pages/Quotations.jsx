@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 import { api } from '@/api/adapter';
 import { quotationApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
-import { getCurrentFiscalYear } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
 import PageHeader from '../components/shared/PageHeader';
 import DataTable from '../components/shared/DataTable';
@@ -25,9 +24,12 @@ import {
 import { Plus, Trash2, ArrowRight, ClipboardList } from 'lucide-react';
 import { useRole } from "@/lib/useRole";
 import { TaskLinkSelect, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
-import { QUOTATION_REMARKS, toQuotationPayload, quotationToForm } from '@/lib/quotations';
+import { QUOTATION_REMARKS, toQuotationPayload, quotationToForm, isQuotationExpired } from '@/lib/quotations';
 
 import { useCompanyUnits, unitOptions } from '@/lib/useCompanyUnits';
+import { useFromJob } from '@/lib/useFromJob';
+import ConvertQuotationDialog from '../components/shared/ConvertQuotationDialog';
+import { prefillParty } from '@/lib/tasks';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
 // (pending/sent/accepted…), which the API rejected.
@@ -60,12 +62,16 @@ export default function Quotations() {
   const companyId = getActiveCompanyId();
   const [quotations, setQuotations] = useState([]);
   const [clients, setClients] = useState([]);
+  // Stock items: a quotation line linked to one is deducted from stock when
+  // the quotation is turned into a sale ("To Sale"). Unlinked lines never were.
+  const [inventory, setInventory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [colFilters, setColFilters] = useState({ client_name: '', quotation_number: '', status: '' });
   const setCol = (key, val) => setColFilters(f => ({ ...f, [key]: val }));
   const [showNew, setShowNew] = useState(false);
   const [converting, setConverting] = useState(null);
+  const [convertFor, setConvertFor] = useState(null); // quotation whose To Sale dialog is open
   const [form, setForm] = useState(EMPTY_FORM);
   const UNITS = useCompanyUnits(); // this company's own unit list
   // Blank unit = the company's first unit.
@@ -126,12 +132,49 @@ export default function Quotations() {
     if (companyId) loadData();
   }, [companyId]);
 
+  // Opened from a Workflow job ("Create from this job"): the form starts
+  // linked to the job, with the job's client and the work filled in.
+  useFromJob(async (job) => {
+    await openNew();
+    const c = prefillParty(job, 'CLIENT');
+    setForm((f) => ({
+      ...f, task_id: job.taskId, client_name: c.name, client_contact: c.contact,
+      items: [{ ...f.items[0], description: job.title }],
+    }));
+  });
+
   async function loadData() {
     setLoading(true);
-    const data = await api.Quotation.filter({ company_id: companyId });
+    const [data, stock] = await Promise.all([
+      api.Quotation.filter({ company_id: companyId }),
+      api.InventoryItem.filter({ company_id: companyId }).catch(() => []),
+    ]);
     setQuotations(data);
+    setInventory(stock);
     setLoading(false);
     return data;
+  }
+
+  // Link a line to a stock item (or unlink it with '__none'): fills name, unit
+  // and selling price in one update.
+  function withStockItem(items, index, itemId) {
+    const next = [...items];
+    if (itemId === '__none') {
+      next[index] = { ...next[index], inventory_item_id: '' };
+      return next;
+    }
+    const inv = inventory.find(i => i.id === itemId);
+    if (!inv) return items;
+    const price = Number(inv.unit_selling_price) || 0;
+    next[index] = {
+      ...next[index],
+      inventory_item_id: inv.id,
+      description: inv.item_name || inv.description || next[index].description,
+      unit: inv.unit || next[index].unit,
+      unit_price: price,
+      total: (Number(next[index].quantity) || 0) * price,
+    };
+    return next;
   }
 
   async function loadClients() {
@@ -139,22 +182,9 @@ export default function Quotations() {
     setClients(clientData);
   }
 
-  function generateQuotationNumber(existing) {
-    const fyLabel = getCurrentFiscalYear();
-    const shortLabel = fyLabel.replace(/\d{2}(\d{2})\/(\d{2})(\d{2})/, '$1/$3');
-    const prefix = `QT-${shortLabel}-`;
-    const max = (existing || quotations)
-      .filter(q => q.quotation_number?.startsWith(prefix))
-      .reduce((m, q) => {
-        const n = parseInt(q.quotation_number?.replace(prefix, '') || '0');
-        return n > m ? n : m;
-      }, 0);
-    return `${prefix}${String(max + 1).padStart(3, '0')}`;
-  }
-
   async function openNew() {
-    const [data] = await Promise.all([loadData(), loadClients()]);
-    setForm({ ...EMPTY_FORM, date_ad: new Date().toISOString().split('T')[0], quotation_number: generateQuotationNumber(data) });
+    await Promise.all([loadData(), loadClients()]);
+    setForm({ ...EMPTY_FORM, date_ad: new Date().toISOString().split('T')[0] });
     setShowNew(true);
   }
 
@@ -289,10 +319,13 @@ export default function Quotations() {
     }
   }
 
-  async function convertToSale(quotation) {
+  // "To Sale" opens a small dialog (collect-by date, TDS, expired check).
+  async function convertToSale(quotation, opts = {}) {
     setConverting(quotation.id);
     try {
-      await quotationApi.convert(quotation.id);
+      await quotationApi.convert(quotation.id, opts);
+      setConvertFor(null);
+      toast.success(t('quotations.billed', { defaultValue: 'Sales bill created — see Sales' }));
       await loadData();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('quotations.convertFailed', { defaultValue: 'Failed to convert quotation to sale' }));
@@ -357,6 +390,11 @@ export default function Quotations() {
         // Converted is set by "To Sale" only; otherwise the user can expire / reactivate.
         row.status === 'CONVERTED' || !canEdit ? (
           <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[row.status] || 'bg-gray-100 text-gray-600'}`}>{statusLabel(row.status)}</span>
+        ) : isQuotationExpired(row) ? (
+          // Past Valid Until: still open, but To Sale asks for a confirmation.
+          <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300" title={String(row.valid_until).slice(0, 10)}>
+            {t('quotations.dateExpired', { defaultValue: 'Expired (date passed)' })}
+          </span>
         ) : (
           <select
             value={row.status || 'ACTIVE'}
@@ -374,7 +412,7 @@ export default function Quotations() {
         <Button
           size="sm"
           variant="outline"
-          onClick={e => { e.stopPropagation(); convertToSale(row); }}
+          onClick={e => { e.stopPropagation(); setConvertFor(row); }}
           disabled={converting === row.id}
           className="text-xs whitespace-nowrap"
         >
@@ -387,9 +425,9 @@ export default function Quotations() {
   if (loading) return <PageLoader />;
 
   // ── Reusable dialog body renderer ────────────────────────────────────────────
-  function DialogBody({ data, setData, onClientSelect, items, onUpdateItem, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat }) {
+  function DialogBody({ data, setData, onClientSelect, items, onUpdateItem, onPickStock, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat }) {
     return (
-      <div className="flex gap-6 overflow-hidden" style={{ maxHeight: 'calc(90vh - 130px)' }}>
+      <div className="flex flex-1 min-h-0 gap-6 overflow-hidden">
 
         {/* LEFT COLUMN */}
         <div className="w-80 shrink-0 flex flex-col gap-4 overflow-y-auto pr-1">
@@ -441,7 +479,10 @@ export default function Quotations() {
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.quotationNumber', { defaultValue: 'Quotation Number' })}</Label>
-                <Input value={data.quotation_number} onChange={e => setData(d => ({ ...d, quotation_number: e.target.value }))} />
+                {/* Numbered by the server in order, per fiscal year — never typed. */}
+                <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">
+                  {data.quotation_number || t('quotations.numberAuto', { defaultValue: 'Given automatically when saved' })}
+                </p>
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.validUntil', { defaultValue: 'Valid Until' })} <span className="text-muted-foreground">({t('quotations.optional', { defaultValue: 'optional' })})</span></Label>
@@ -502,7 +543,22 @@ export default function Quotations() {
             </div>
             <div className="space-y-2">
               {items.map((item, idx) => (
-                <div key={idx} className="flex gap-2 items-end p-3 bg-secondary/50 rounded-lg">
+                <div key={idx} className="flex flex-wrap gap-2 items-end p-3 bg-secondary/50 rounded-lg">
+                  {inventory.length > 0 && (
+                    <div className="w-full">
+                      <Select value={item.inventory_item_id || '__none'} onValueChange={v => onPickStock(idx, v)}>
+                        <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none">{t('quotations.notStockItem', { defaultValue: 'Not a stock item (service / custom)' })}</SelectItem>
+                          {inventory.map(inv => (
+                            <SelectItem key={inv.id} value={inv.id}>
+                              {inv.item_name || inv.description} · {t('quotations.inStock', { defaultValue: 'in stock: {{q}} {{unit}}', q: Number(inv.quantity ?? 0), unit: inv.unit || '' })}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                   <div className="flex-1 min-w-0">
                     {idx === 0 && <Label className="text-xs">{t('quotations.description', { defaultValue: 'Description' })}</Label>}
                     <Input value={item.description} onChange={e => onUpdateItem(idx, 'description', e.target.value)} placeholder={t('quotations.itemDescriptionPlaceholder', { defaultValue: 'Item or service description' })} />
@@ -642,7 +698,7 @@ export default function Quotations() {
 
       {/* ── Add Quotation Dialog ── */}
       <Dialog open={showNew} onOpenChange={setShowNew}>
-        <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card">
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ClipboardList className="w-5 h-5 text-primary" />
@@ -656,6 +712,7 @@ export default function Quotations() {
             onClientSelect={selectClientForForm}
             items={form.items}
             onUpdateItem={updateItem}
+            onPickStock={(idx, id) => setForm(f => ({ ...f, items: withStockItem(f.items, idx, id) }))}
             onAddItem={addItem}
             onRemoveItem={removeItem}
             laborItems={form.labor_items}
@@ -676,7 +733,7 @@ export default function Quotations() {
 
       {/* ── Edit Quotation Dialog ── */}
       <Dialog open={!!editQuotation} onOpenChange={open => { if (!open) setEditQuotation(null); }}>
-        <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card">
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ClipboardList className="w-5 h-5 text-primary" />
@@ -691,6 +748,7 @@ export default function Quotations() {
               onClientSelect={selectClientForEdit}
               items={editQuotation.items}
               onUpdateItem={updateEditItem}
+              onPickStock={(idx, id) => setEditQuotation(q => ({ ...q, items: withStockItem(q.items, idx, id) }))}
               onAddItem={addEditItem}
               onRemoveItem={removeEditItem}
               laborItems={editQuotation.labor_items}
@@ -709,6 +767,15 @@ export default function Quotations() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {convertFor && (
+        <ConvertQuotationDialog
+          quotation={convertFor}
+          busy={converting === convertFor.id}
+          onClose={() => setConvertFor(null)}
+          onConvert={(opts) => convertToSale(convertFor, opts)}
+        />
+      )}
     </div>
   );
 }

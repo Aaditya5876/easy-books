@@ -142,10 +142,14 @@ describe('Settings, ledger and reports', () => {
         expect(t.debit).toBeCloseTo(t.credit, 2);
       });
 
-      it('pending with no category chosen still falls back to Purchase Expenses', async () => {
+      // An expense from Transactions is never a purchase: with no account chosen
+      // it lands in General Expenses (purchases only come from Purchase bills).
+      it('pending with no category chosen falls back to General Expenses, not Purchase Expenses', async () => {
         const purchaseBefore = await balanceOf('Purchase Expenses');
+        const generalBefore = await balanceOf('General Expenses');
         expect((await admin.post('/api/v1/transactions', { dateAd: nepalToday(), type: 'CASH', category: 'EXPENSE', status: 'PENDING', amount: 700, description: 'Misc' })).status).toBe(201);
-        expect(await balanceOf('Purchase Expenses')).toBeCloseTo(purchaseBefore + 700, 2);
+        expect(await balanceOf('General Expenses')).toBeCloseTo(generalBefore + 700, 2);
+        expect(await balanceOf('Purchase Expenses')).toBeCloseTo(purchaseBefore, 2);
       });
     });
 

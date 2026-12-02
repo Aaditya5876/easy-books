@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { withoutDefaults } from './update-schema';
+import { withoutDefaults, optionalEmail } from './update-schema';
 
 export const CreateCompanySchema = z.object({
   name: z.string().min(1),
   address: z.string().optional(),
   phone: z.string().optional(),
-  email: z.string().email().optional(),
+  email: optionalEmail(), // blank = no email
   panVat: z.string().optional(),
   currency: z.string().default('NPR'),
   fiscalYearStart: z.string().optional(),

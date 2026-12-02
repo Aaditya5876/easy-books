@@ -13,3 +13,12 @@ export function withoutDefaults<T extends z.ZodRawShape>(shape: T): NoDefaults<T
     Object.entries(shape).map(([key, field]) => [key, field instanceof z.ZodDefault ? field.unwrap() : field]),
   ) as NoDefaults<T>;
 }
+
+// An optional email as the forms send it: blank ('' or spaces) means "no
+// email" and is saved as null (also clears it on edit); anything else must be
+// a real email address.
+export const optionalEmail = () =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : typeof v === 'string' ? v.trim() : v),
+    z.string().email().nullable().optional(),
+  );

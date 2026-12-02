@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { createWithEmployeeId } from './self-service-employee.util';
+import { BadRequestException, Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { CreateEmployeeDTO, UpdateEmployeeDTO } from '@easy-books/shared';
@@ -25,10 +26,21 @@ export class EmployeeServiceImpl {
     if (existing) throw new ConflictException(`Employee ID "${employeeId}" is already in use`);
   }
 
+  // Each row carries its app access: the login (matched by email, the same
+  // link attendance/leave use) — role, duties, suspended or not — or null for
+  // an employee who doesn't use the app.
   async findAll(companyId: string) {
-    return this.prisma.employee.findMany({
-      where: { companyId, deletedAt: null },
-      orderBy: { createdAt: 'desc' },
+    const [employees, members] = await Promise.all([
+      this.prisma.employee.findMany({ where: { companyId, deletedAt: null }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.user.findMany({
+        where: { userCompanies: { some: { companyId } }, role: { not: 'SUPER_ADMIN' } },
+        select: { id: true, email: true, role: true, staffTags: true, isActive: true, lastLoginAt: true },
+      }),
+    ]);
+    const byEmail = new Map(members.map((u) => [u.email.toLowerCase(), u]));
+    return employees.map((e) => {
+      const u = e.email ? byEmail.get(e.email.toLowerCase()) : undefined;
+      return { ...e, login: u ? { userId: u.id, role: u.role, staffTags: u.staffTags, isActive: u.isActive, lastLoginAt: u.lastLoginAt } : null };
     });
   }
 
@@ -38,7 +50,8 @@ export class EmployeeServiceImpl {
   async findAllDirectory(companyId: string) {
     return this.prisma.employee.findMany({
       where: { companyId, deletedAt: null },
-      select: { id: true, name: true, designation: true, department: true },
+      // Contact details only — never salary, PAN or bank data.
+      select: { id: true, name: true, designation: true, department: true, phone: true, email: true },
       orderBy: { name: 'asc' },
     });
   }
@@ -52,27 +65,58 @@ export class EmployeeServiceImpl {
   async create(dto: CreateEmployeeDTO) {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     const name = dto.name?.trim();
-    const employeeId = dto.employeeId?.trim();
-    await this.assertEmployeeIdFree(dto.companyId, employeeId);
-    const dateOfJoining = dto.dateOfJoining ? new Date(dto.dateOfJoining) : undefined;
-    return this.prisma.employee.create({ data: { ...dto, name, employeeId, dateOfJoining } as any });
+    const typed = dto.employeeId?.trim();
+    const dates = employeeDates(dto);
+    const panNumber = dto.panNumber?.trim() || null;
+    if (typed) {
+      await this.assertEmployeeIdFree(dto.companyId, typed);
+      return this.prisma.employee.create({ data: { ...dto, name, employeeId: typed, panNumber, ...dates } as any });
+    }
+    // No ID typed: the next free EMP-number (shared with auto-created records).
+    return createWithEmployeeId(this.prisma, dto.companyId, (employeeId) =>
+      this.prisma.employee.create({ data: { ...dto, name, employeeId, panNumber, ...dates } as any }));
   }
 
   async update(id: string, companyId: string, dto: UpdateEmployeeDTO) {
     const existing = await this.prisma.employee.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!existing) throw new NotFoundException('Employee not found');
     await assertTaskLink(this.prisma, companyId, dto.taskId);
-    const employeeId = dto.employeeId?.trim();
+    // A blank ID on edit keeps the current one (it can't be removed).
+    const employeeId = dto.employeeId?.trim() || undefined;
     if (employeeId !== undefined) {
       await this.assertEmployeeIdFree(companyId, employeeId, id);
     }
     const name = dto.name?.trim();
-    return this.prisma.employee.update({ where: { id }, data: { ...dto, ...(name !== undefined ? { name } : {}), ...(employeeId !== undefined ? { employeeId } : {}) } as any });
+    const { employeeId: _typedId, ...rest } = dto;
+    const dates = employeeDates(dto);
+    const joining = dates.dateOfJoining !== undefined ? dates.dateOfJoining : existing.dateOfJoining;
+    const last = dates.lastWorkingDate !== undefined ? dates.lastWorkingDate : existing.lastWorkingDate;
+    if (joining && last && last < joining) throw new BadRequestException("Last working day can't be before the joining date");
+    return this.prisma.employee.update({
+      where: { id },
+      data: {
+        ...rest, ...dates,
+        ...(dto.panNumber !== undefined ? { panNumber: dto.panNumber?.trim() || null } : {}),
+        ...(name !== undefined ? { name } : {}), ...(employeeId !== undefined ? { employeeId } : {}),
+      } as any,
+    });
   }
 
   async remove(id: string, companyId: string) {
     const emp = await this.prisma.employee.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!emp) throw new NotFoundException('Employee not found');
+    // Salary worked out but not paid yet would be hidden with them.
+    const unpaid = await this.prisma.payroll.count({ where: { companyId, employeeId: id, status: { in: ['PROCESSED', 'ON_HOLD', 'PENDING'] } } });
+    if (unpaid) throw new BadRequestException(`Can't delete ${emp.name}: ${unpaid} salary month(s) not paid yet — pay them in Payroll first`);
     return this.prisma.employee.update({ where: { id }, data: { deletedAt: new Date() } });
   }
+}
+
+// "2026-12-10" from the form → a date ('' / null clears it; missing keeps it).
+function employeeDates(dto: { dateOfJoining?: string | null; lastWorkingDate?: string | null }) {
+  const one = (v: string | null | undefined) => (v === undefined ? undefined : v ? new Date(`${v.slice(0, 10)}T00:00:00Z`) : null);
+  const out: { dateOfJoining?: Date | null; lastWorkingDate?: Date | null } = {};
+  if (dto.dateOfJoining !== undefined) out.dateOfJoining = one(dto.dateOfJoining);
+  if (dto.lastWorkingDate !== undefined) out.lastWorkingDate = one(dto.lastWorkingDate);
+  return out;
 }

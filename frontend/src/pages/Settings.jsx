@@ -10,12 +10,17 @@ import apiClient from '@/api/client';
 import { useAuth } from '@/lib/AuthContext';
 import { useRole } from "@/lib/useRole";
 import { usePreferences } from '@/lib/PreferencesContext';
-import { getActiveCompanyId, setActiveCompanyId } from '@/lib/companyContext';
+import { getActiveCompanyId, setActiveCompanyId, clearActiveCompany } from '@/lib/companyContext';
+import { notifyCompaniesChanged } from '@/lib/companyEvents';
 import { confirm, alertPopup } from '@/lib/confirm';
 import PageHeader from '../components/shared/PageHeader';
 import UnitListEditor from '../components/shared/UnitListEditor';
 import CompanyUnitsCard from '../components/settings/CompanyUnitsCard';
 import ItemFieldsCard from '../components/settings/ItemFieldsCard';
+import SubscriptionPanel from '../components/subscription/SubscriptionPanel';
+import ClientPlanDialog from '../components/subscription/ClientPlanDialog';
+import PriceListEditor from '../components/subscription/PriceListEditor';
+import { PlanBadge, PAYMENT_METHOD_DEFAULTS } from '../components/subscription/PlanParts';
 import { defaultUnitsFor } from '@easy-books/shared';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,7 +34,7 @@ import {
   Building2, Plus, Trash2, Save, ImagePlus, X, UserPlus, Copy, Check, Shield,
   Phone, Mail, MapPin, Hash, User, Palette, Type, Bell, RotateCcw, Upload,
   Recycle, RotateCw, Lock, AlertTriangle, Clock, Zap, QrCode, Power, PowerOff, Layers, KeyRound, ExternalLink,
-  Search, ChevronRight, ChevronDown, UserCircle
+  Search, ChevronRight, ChevronDown, UserCircle, CreditCard, Tags
 } from 'lucide-react';
 
 const SIDEBAR_PALETTE = ['#1e293b', '#1e3a5f', '#14532d', '#4c1d95', '#881337', '#7c2d12'];
@@ -72,7 +77,12 @@ const STAFF_TAGS = [
   { value: 'TRANSPORT', i18n: 'settings.staffTagTransport', label: 'Transport', desc: 'Routes and student assignments' },
   { value: 'HR', i18n: 'settings.staffTagHr', label: 'HR', desc: 'Employee records and attendance for all staff' },
   { value: 'FRONT_OFFICE', i18n: 'settings.staffTagFrontOffice', label: 'Front Office', desc: 'Admissions — set up student/parent portal access' },
+  { value: 'SALES', i18n: 'settings.staffTagSales', label: 'Sales / Counter', desc: 'Make sales bills, receive payments, close & bill tables — no editing, deleting or accounts' },
 ];
+// School duties vs business duties — each company only sees its own.
+const SCHOOL_TAGS = ['LIBRARY', 'HOSTEL', 'TRANSPORT', 'HR', 'FRONT_OFFICE'];
+const BUSINESS_TAGS = ['HR', 'SALES'];
+const staffTagsFor = (isSchool) => STAFF_TAGS.filter((tag) => (isSchool ? SCHOOL_TAGS : BUSINESS_TAGS).includes(tag.value));
 
 // Every toggleable module a company's package can include — mirrors backend
 // core/modules/module-keys.ts. 'BASE' is deliberately excluded: it's a no-op
@@ -310,9 +320,12 @@ export default function Settings() {
   // "unrestricted", which is what an empty enabledModules means to
   // ModuleAccessGuard) and gets its real package set from the Clients tab
   // right after, where the full tier + checklist editor already lives.
+  // startPlan: 'TRIAL' (free month of Premium) or a tier the client already paid for.
   const [provisionForm, setProvisionForm] = useState({
     companyName: '', product: 'SCHOOL', businessType: '', otherBusinessDesc: '', adminName: '', adminEmail: '',
+    startPlan: 'TRIAL', paymentMethod: 'CASH',
   });
+  const [planDialogCompany, setPlanDialogCompany] = useState(null);
   const [provisioning, setProvisioning] = useState(false);
 
   const [automation, setAutomation] = useState({
@@ -432,6 +445,7 @@ export default function Settings() {
     try {
       await companyApi.update(activeCompanyId, automation);
       setAutomationSaved(true);
+      notifyCompaniesChanged();
       setTimeout(() => setAutomationSaved(false), 2000);
     } catch {
       toast.error(t('settings.failedSaveAutomation', { defaultValue: 'Failed to save automation settings' }));
@@ -470,7 +484,7 @@ export default function Settings() {
         accountNumber: bankForm.accountNumber.trim(),
         accountType: bankForm.accountType.trim() || undefined,
         branch: bankForm.branch.trim() || undefined,
-        currentBalance: bankForm.currentBalance ? Number(bankForm.currentBalance) : 0,
+        openingBalance: bankForm.currentBalance ? Number(bankForm.currentBalance) : 0,
         paymentType: bankForm.paymentType,
       });
       setShowAddBank(false);
@@ -502,10 +516,13 @@ export default function Settings() {
 
   async function addCompany() {
     try {
-      await api.Company.create({ ...companyForm, is_active: true });
+      const created = await api.Company.create({ ...companyForm, is_active: true });
+      // Select the new company straight away (no "Set Active" step needed).
+      if (created?.id) setActiveCompanyId(created.id);
       setCompanyForm({ name: '', address: '', phone: '', email: '', pan_vat: '', registration_number: '', business_type: 'SCHOOL', default_unit_type: '', currency: 'NPR', logo_url: '' });
       setShowAddCompany(false);
       loadCompanies();
+      notifyCompaniesChanged();
     } catch (err) {
       const message = err?.response?.data?.message || t('settings.failedAddCompany', { defaultValue: 'Failed to add company' });
       // The company-limit message ("Contact GeoInfosys to add another") is
@@ -529,6 +546,7 @@ export default function Settings() {
     await api.Company.update(editingCompany.id, editingCompany);
     setEditingCompany(null);
     loadCompanies();
+    notifyCompaniesChanged();
   }
 
   async function deleteCompany(id) {
@@ -546,8 +564,10 @@ export default function Settings() {
     if (getActiveCompanyId() === id) {
       const remaining = companies.filter(c => c.id !== id);
       if (remaining.length > 0) setActiveCompanyId(remaining[0].id);
+      else clearActiveCompany();
     }
     loadCompanies();
+    notifyCompaniesChanged();
   }
 
   async function switchActiveCompany(company) {
@@ -574,6 +594,7 @@ export default function Settings() {
     }
     await companyApi.setActive(company.id, activating);
     loadCompanies();
+    notifyCompaniesChanged();
   }
 
   async function handleLogoUpload(e, isEditing = false) {
@@ -600,8 +621,12 @@ export default function Settings() {
     setInviteLoading(true);
     try {
       const res = await usersApi.invite(activeCompanyId, inviteForm);
-      if (res.data.tempPassword) setTempPassword(res.data.tempPassword);
-      else { setShowInvite(false); setInviteForm({ name: '', email: '', role: 'STAFF', staffTags: [] }); }
+      // The temporary password is shown only if the invite email failed.
+      if (res.data.tempPassword && !res.data.emailSent) setTempPassword(res.data.tempPassword);
+      else {
+        if (res.data.emailSent) toast.success(t('settings.userInvitedEmailed', { defaultValue: 'User invited — login details emailed to {{email}}', email: inviteForm.email }));
+        setShowInvite(false); setInviteForm({ name: '', email: '', role: 'STAFF', staffTags: [] });
+      }
       loadUsers();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('settings.failedInviteUser', { defaultValue: 'Failed to invite user' }));
@@ -739,6 +764,7 @@ export default function Settings() {
         }),
       ]);
       setPrefsSaved(true);
+      notifyCompaniesChanged();
       setTimeout(() => setPrefsSaved(false), 2000);
     } catch {
       toast.error(t('settings.failedSavePreferences', { defaultValue: 'Failed to save preferences' }));
@@ -871,6 +897,7 @@ export default function Settings() {
         return;
       }
       setAllClients(list => list.map(c => c.id === company.id ? { ...c, enabledModules: modules } : c));
+      notifyCompaniesChanged();
       discardClientPackageChange(company);
       toast.success(t('settings.packageSaved', { defaultValue: 'Package updated' }));
     } catch (err) {
@@ -900,6 +927,7 @@ export default function Settings() {
     try {
       await companyApi.setActive(company.id, activating);
       setAllClients(list => list.map(c => c.id === company.id ? { ...c, isActive: activating } : c));
+      notifyCompaniesChanged();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('settings.failedToggleActive', { defaultValue: 'Failed to update status' }));
     } finally {
@@ -955,6 +983,7 @@ export default function Settings() {
     try {
       await companyApi.setSubscriptionExpiry(company.id, expiresAt);
       setAllClients(list => list.map(c => c.id === company.id ? { ...c, subscriptionExpiresAt: expiresAt } : c));
+      notifyCompaniesChanged();
       discardSubscriptionExpiryChange(company.id);
       toast.success(t('settings.subscriptionSaved', { defaultValue: 'Subscription updated' }));
     } catch (err) {
@@ -975,7 +1004,9 @@ export default function Settings() {
     try {
       await api.Company.delete(company.id);
       setAllClients(list => list.filter(c => c.id !== company.id));
-      if (getActiveCompanyId() === company.id) loadCompanies();
+      if (getActiveCompanyId() === company.id) clearActiveCompany();
+      loadCompanies();
+      notifyCompaniesChanged();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('settings.failedDeleteCompany', { defaultValue: 'Failed to delete company' }));
     }
@@ -1056,6 +1087,7 @@ export default function Settings() {
         adminEmail: provisionForm.adminEmail,
         enabledModules: businessType === 'SCHOOL' ? ['BASE'] : [],
         ...(businessType !== 'SCHOOL' && provisionForm.units?.length ? { units: provisionForm.units } : {}),
+        ...(provisionForm.startPlan !== 'TRIAL' ? { plan: { planTier: provisionForm.startPlan, paymentMethod: provisionForm.paymentMethod } } : {}),
       });
       if (res.data.emailSent) {
         toast.success(t('settings.clientCreatedEmailed', { defaultValue: 'Client created — login details emailed to {{email}}', email: provisionForm.adminEmail }));
@@ -1065,9 +1097,13 @@ export default function Settings() {
         toast.error(t('settings.clientCreatedEmailFailed', { defaultValue: 'Client created, but the invite email failed to send — share this password manually' }));
         setTempPassword(res.data.tempPassword);
       }
-      setProvisionForm({ companyName: '', product: 'SCHOOL', businessType: '', otherBusinessDesc: '', adminName: '', adminEmail: '', units: [] });
+      setProvisionForm({ companyName: '', product: 'SCHOOL', businessType: '', otherBusinessDesc: '', adminName: '', adminEmail: '', units: [], startPlan: 'TRIAL', paymentMethod: 'CASH' });
+      // Step straight into the new client (no "Switch To" click needed): the
+      // header dropdown and sidebar follow via notifyCompaniesChanged().
+      if (res.data?.company?.id) setActiveCompanyId(res.data.company.id);
       loadCompanies();
       loadAllClients();
+      notifyCompaniesChanged();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('settings.provisionFailed', { defaultValue: 'Failed to create client' }));
     } finally {
@@ -1193,7 +1229,7 @@ export default function Settings() {
       <PageHeader title={t('settings.title', { defaultValue: 'Settings' })} subtitle={t('settings.subtitle', { defaultValue: 'Manage companies, users and preferences' })} />
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
+        <TabsList className="max-w-full overflow-x-auto justify-start">
           {/* SUPER_ADMIN never has a company of their own to switch between or
               edit — that's the whole point of Clients (below) instead — so
               this tab would only ever be empty and confusing for them. */}
@@ -1208,6 +1244,16 @@ export default function Settings() {
           <TabsTrigger value="users" onClick={loadUsers}>{t('settings.tabUsers', { defaultValue: 'Users' })}</TabsTrigger>
           <TabsTrigger value="preferences">{t('settings.tabPreferences', { defaultValue: 'Preferences' })}</TabsTrigger>
           <TabsTrigger value="automation" onClick={loadBankAccounts}>{t('settings.tabAutomation', { defaultValue: 'Automation' })}</TabsTrigger>
+          {user?.role === 'ADMIN' && (
+            <TabsTrigger value="subscription" className="gap-1.5">
+              <CreditCard className="w-3.5 h-3.5" />{t('subscription.tab', { defaultValue: 'Subscription' })}
+            </TabsTrigger>
+          )}
+          {isSuperAdmin && (
+            <TabsTrigger value="pricing" className="gap-1.5">
+              <Tags className="w-3.5 h-3.5" />{t('subscription.pricingTab', { defaultValue: 'Pricing' })}
+            </TabsTrigger>
+          )}
           {isAdmin && (
             <TabsTrigger value="recycle-bin" className="gap-1.5">
               <Recycle className="w-3.5 h-3.5" />{t('settings.tabRecycleBin', { defaultValue: 'Recycle Bin' })}
@@ -1334,11 +1380,14 @@ export default function Settings() {
                                 <span className="text-[10px] bg-secondary text-muted-foreground px-1.5 py-0.5 rounded-full shrink-0">
                                   {businessTypeLabel(c.businessType) || c.businessType}
                                 </span>
-                                {tier && (
-                                  <span className="text-[10px] border px-1.5 py-0.5 rounded-full text-muted-foreground shrink-0">
-                                    {t(`settings.package${tier}`, { defaultValue: tier.charAt(0) + tier.slice(1).toLowerCase() })}
-                                  </span>
-                                )}
+                                <PlanBadge
+                                  className="shrink-0 !text-[10px]"
+                                  sub={{
+                                    planTier: c.planTier, planStatus: c.planStatus, subscriptionExpiresAt: c.subscriptionExpiresAt,
+                                    isExpired: !!isExpired,
+                                    daysLeft: c.subscriptionExpiresAt ? Math.max(0, Math.ceil((new Date(c.subscriptionExpiresAt).getTime() - nowTick) / 86400000)) : null,
+                                  }}
+                                />
                                 {c.isActive === false && (
                                   <span className="text-[10px] bg-red-50 text-red-600 px-1.5 py-0.5 rounded-full font-medium shrink-0">
                                     {t('settings.deactivated', { defaultValue: 'Deactivated' })}
@@ -1388,6 +1437,9 @@ export default function Settings() {
                                         <KeyRound className="w-3.5 h-3.5 mr-1.5" />{t('settings.resetPassword', { defaultValue: 'Reset Password' })}
                                       </Button>
                                     )}
+                                    <Button size="sm" variant="outline" onClick={() => setPlanDialogCompany(c)}>
+                                      <CreditCard className="w-3.5 h-3.5 mr-1.5" />{t('subscription.managePlan', { defaultValue: 'Manage plan' })}
+                                    </Button>
                                     <Button size="sm" variant="outline" onClick={() => handleClientActiveToggle(c)}>
                                       {c.isActive === false
                                         ? <><Power className="w-3.5 h-3.5 mr-1.5" />{t('settings.reactivate', { defaultValue: 'Reactivate' })}</>
@@ -1402,7 +1454,7 @@ export default function Settings() {
                                     {/* Plan row */}
                                     <div className="flex flex-wrap items-center gap-4 px-3 py-2.5 bg-card">
                                       <div className="flex items-center gap-1.5">
-                                        <span className="text-xs font-medium text-muted-foreground">{t('settings.packageHeading', { defaultValue: 'Package' })}</span>
+                                        <span className="text-xs font-medium text-muted-foreground" title={t('subscription.modulesHint', { defaultValue: 'Which school modules are switched on — separate from the paid plan (Manage plan).' })}>{t('subscription.modulesHeading', { defaultValue: 'Modules' })}</span>
                                         {['BASE', 'STANDARD', 'PREMIUM'].map(pt => (
                                           <button
                                             key={pt}
@@ -1682,14 +1734,59 @@ export default function Settings() {
                     <Input type="email" required value={provisionForm.adminEmail} onChange={e => setProvisionForm(f => ({ ...f, adminEmail: e.target.value }))} />
                   </div>
                 </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label>{t('subscription.startWith', { defaultValue: 'Start with' })}</Label>
+                    <select
+                      className="w-full border rounded-md px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+                      value={provisionForm.startPlan}
+                      onChange={e => setProvisionForm(f => ({ ...f, startPlan: e.target.value }))}
+                    >
+                      <option value="TRIAL">{t('subscription.startTrial', { defaultValue: 'Free trial — 1 month of Premium' })}</option>
+                      {['BASIC', 'STANDARD', 'PREMIUM'].map(k => (
+                        <option key={k} value={k}>
+                          {t('subscription.startPaid', { tier: t(`subscription.tier${k.charAt(0) + k.slice(1).toLowerCase()}`, { defaultValue: k.charAt(0) + k.slice(1).toLowerCase() }), defaultValue: 'Paid — {{tier}} (1 year)' })}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {provisionForm.startPlan !== 'TRIAL' && (
+                    <div className="space-y-1.5">
+                      <Label>{t('subscription.paymentMethod', { defaultValue: 'Paid by' })}</Label>
+                      <select
+                        className="w-full border rounded-md px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+                        value={provisionForm.paymentMethod}
+                        onChange={e => setProvisionForm(f => ({ ...f, paymentMethod: e.target.value }))}
+                      >
+                        {Object.entries(PAYMENT_METHOD_DEFAULTS).map(([m, label]) => (
+                          <option key={m} value={m}>{t(`subscription.method_${m}`, { defaultValue: label })}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
                 <p className="text-xs text-muted-foreground -mt-1">
-                  {t('settings.packageSetAfterCreation', { defaultValue: 'Starts on the Base package — set their real package from the Clients list right after creating them.' })}
+                  {provisionForm.startPlan === 'TRIAL'
+                    ? t('subscription.provisionTrialHint', { defaultValue: 'When they pay, record the first purchase from the Clients list (Manage plan).' })
+                    : t('subscription.provisionPaidHint', { defaultValue: 'Records the installation fee from the price list and gives one year.' })}
                 </p>
                 <Button type="submit" disabled={provisioning} className="w-full">
                   {provisioning ? t('settings.creatingClient', { defaultValue: 'Creating…' }) : t('settings.createClientButton', { defaultValue: 'Create Client & Send Login' })}
                 </Button>
               </form>
             </div>
+          </TabsContent>
+        )}
+
+        {/* ── Subscription (company ADMIN) / Pricing (SUPER_ADMIN) ────────── */}
+        {user?.role === 'ADMIN' && (
+          <TabsContent value="subscription" className="mt-4">
+            <SubscriptionPanel companyId={activeCompanyId} />
+          </TabsContent>
+        )}
+        {isSuperAdmin && (
+          <TabsContent value="pricing" className="mt-4">
+            <PriceListEditor />
           </TabsContent>
         )}
 
@@ -1850,7 +1947,7 @@ export default function Settings() {
                             </select>
                             {u.role === 'STAFF' && (
                               <div className="flex flex-wrap justify-end gap-1 max-w-[220px]">
-                                {STAFF_TAGS.map(tag => (
+                                {staffTagsFor(isSchool).map(tag => (
                                   <button
                                     key={tag.value}
                                     type="button"
@@ -2015,7 +2112,8 @@ export default function Settings() {
                               Rs. {Math.abs(y.netProfit).toLocaleString('en-NP')}{y.netProfit < 0 ? ` ${t('settings.loss', { defaultValue: 'loss' })}` : ''}
                             </span>
                           </div>
-                          {isAdmin && !y.reopenedAt && (
+                          {/* Only the latest closed year can be reopened (later ones were closed on top of it). */}
+                          {isAdmin && (y.canReopen ?? !y.reopenedAt) && (
                             reopeningYear === y.fiscalYear ? (
                               <div className="flex gap-1.5 items-center pl-2">
                                 <Input
@@ -2043,6 +2141,9 @@ export default function Settings() {
                     <div className="rounded-md bg-amber-50 border border-amber-200 p-2.5 space-y-2">
                       <p className="text-xs font-medium text-amber-800">
                         {t('settings.fiscalYearEndedNotClosed', { defaultValue: 'Fiscal year {{fy}} has ended and isn\'t closed yet.', fy: fiscalYearStatus.preview.fiscalYear })}
+                      </p>
+                      <p className="text-[11px] text-amber-800">
+                        {t('settings.fiscalYearCloseLocks', { defaultValue: 'Closing moves this year’s profit to Retained Earnings and locks it: nothing dated in {{fy}} can be added or changed until it is reopened.', fy: fiscalYearStatus.preview.fiscalYear })}
                       </p>
                       <div className="grid grid-cols-3 gap-2 text-xs">
                         <div><p className="text-muted-foreground">{t('settings.income', { defaultValue: 'Income' })}</p><p className="font-medium tabular-nums">Rs. {fiscalYearStatus.preview.totalIncome.toLocaleString('en-NP')}</p></div>
@@ -2369,6 +2470,10 @@ export default function Settings() {
                           </span>
                         </p>
                         <p className="text-xs text-muted-foreground">{b.accountNumber}</p>
+                        {/* Balance from the books: opening balance + everything in and out through this account */}
+                        <p className={`text-xs font-mono font-semibold ${Number(b.currentBalance) < 0 ? 'text-red-600' : ''}`}>
+                          {t('settings.bankBalance', { defaultValue: 'Balance' })}: NPR {Number(b.currentBalance || 0).toLocaleString('en-IN')}
+                        </p>
                       </div>
                     </div>
                     <label className="cursor-pointer">
@@ -2582,6 +2687,15 @@ export default function Settings() {
         </TabsContent>
       </Tabs>
 
+      {isSuperAdmin && planDialogCompany && (
+        <ClientPlanDialog
+          company={planDialogCompany}
+          open={!!planDialogCompany}
+          onOpenChange={(o) => { if (!o) setPlanDialogCompany(null); }}
+          onSaved={(updated) => setAllClients(list => list.map(x => (x.id === updated.id ? { ...x, ...updated } : x)))}
+        />
+      )}
+
       {/* ── Add Bank Account Dialog ───────────────────────────────────────── */}
       <Dialog open={showAddBank} onOpenChange={v => { setShowAddBank(v); if (!v) setBankForm({ bankName: '', accountNumber: '', accountType: '', branch: '', currentBalance: '', paymentType: 'BANK' }); }}>
         <DialogContent className="max-w-sm">
@@ -2625,6 +2739,7 @@ export default function Settings() {
             <div className="space-y-1.5">
               <Label>{t('settings.openingBalanceLabel', { defaultValue: 'Opening Balance' })}</Label>
               <Input type="number" step="0.01" placeholder="0.00" value={bankForm.currentBalance} onChange={e => setBankForm(f => ({ ...f, currentBalance: e.target.value }))} />
+              <p className="text-[11px] text-muted-foreground">{t('settings.openingBalanceHint', { defaultValue: 'Money already in this account today. After this the balance moves by itself with every payment through it.' })}</p>
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setShowAddBank(false)}>{t('settings.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -2638,7 +2753,7 @@ export default function Settings() {
 
       {/* ── Add Company Dialog ────────────────────────────────────────────── */}
       <Dialog open={showAddCompany} onOpenChange={setShowAddCompany}>
-        <DialogContent className="glass-dialog max-w-3xl overflow-hidden">
+        <DialogContent className="glass-dialog max-w-3xl overflow-hidden flex flex-col">
           <div className="h-1 bg-gradient-to-r from-blue-800 to-blue-500 -mx-6 -mt-6 mb-4" />
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -2646,7 +2761,7 @@ export default function Settings() {
             </DialogTitle>
           </DialogHeader>
 
-          <div className="grid grid-cols-2 gap-6 max-h-[65vh] overflow-hidden mt-2">
+          <div className="grid flex-1 min-h-0 grid-cols-2 grid-rows-[minmax(0,1fr)] gap-6 overflow-hidden mt-2">
             {/* LEFT — Company Info */}
             <motion.div
               initial={{ opacity: 0, y: 8 }}
@@ -2756,7 +2871,7 @@ export default function Settings() {
 
       {/* ── Edit Company Dialog ───────────────────────────────────────────── */}
       <Dialog open={!!editingCompany} onOpenChange={() => setEditingCompany(null)}>
-        <DialogContent className="glass-dialog max-w-3xl overflow-hidden">
+        <DialogContent className="glass-dialog max-w-3xl overflow-hidden flex flex-col">
           <div className="h-1 bg-gradient-to-r from-blue-800 to-blue-500 -mx-6 -mt-6 mb-4" />
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -2765,7 +2880,7 @@ export default function Settings() {
           </DialogHeader>
 
           {editingCompany && (
-            <div className="grid grid-cols-2 gap-6 max-h-[65vh] overflow-hidden mt-2">
+            <div className="grid flex-1 min-h-0 grid-cols-2 grid-rows-[minmax(0,1fr)] gap-6 overflow-hidden mt-2">
               {/* LEFT — Company Info */}
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
@@ -2947,7 +3062,7 @@ export default function Settings() {
                 <div className="space-y-2">
                   <Label>{t('settings.staffDutiesLabel', { defaultValue: 'Duties (optional)' })}</Label>
                   <div className="flex flex-wrap gap-2">
-                    {STAFF_TAGS.map(tag => {
+                    {staffTagsFor(isSchool).map(tag => {
                       const active = inviteForm.staffTags.includes(tag.value);
                       return (
                         <button

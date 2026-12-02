@@ -38,10 +38,18 @@ export class PayrollController {
 
   @Patch(':id/mark-paid')
   @Roles('ADMIN')
-  @ApiOperation({ summary: 'Mark a payroll record as paid' })
+  @ApiOperation({ summary: 'Pay a payslip from Cash or a bank ({ paymentMethod, bankAccountId })' })
   @ApiQuery({ name: 'companyId', required: true })
-  markPaid(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.engine.markAsPaid(companyId, id);
+  markPaid(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: { paymentMethod?: string; bankAccountId?: string } = {}) {
+    return this.engine.markAsPaid(companyId, id, { paymentMethod: body?.paymentMethod, bankAccountId: body?.bankAccountId });
+  }
+
+  @Post('pay-month')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'Pay every worked-out, not-on-hold payslip of a month from Cash or a bank' })
+  @ApiQuery({ name: 'companyId', required: true })
+  payMonth(@Query('companyId') companyId: string, @Body() body: { companyId?: string; month: string; paymentMethod?: string; bankAccountId?: string }) {
+    return this.engine.payMonth(companyId || body.companyId || '', body.month, { paymentMethod: body.paymentMethod, bankAccountId: body.bankAccountId });
   }
 
   @Patch(':id/hold')

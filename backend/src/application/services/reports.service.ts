@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { adToBs, bsToAd } from '@easy-books/shared';
 
 function dateRangeWhere(dateFrom?: string, dateTo?: string) {
   if (!dateFrom && !dateTo) return {};
@@ -18,7 +19,7 @@ export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
   // A chronological journal — every voucher (Sales, Purchase, Payment, Payroll,
-  // Cheque, Petty Cash, Bank Guarantee, or a manual Transaction) reconstructed as
+  // Cheque, Bank Guarantee, or a manual Transaction) reconstructed as
   // one row from its LedgerEntry pair, instead of showing each leg separately.
   // TRANSACTION_MEMO entries are excluded — they're single-sided vendor/customer
   // tracking, not a real posted voucher (see LedgerPostingService.postPartyLedgerLineTx).
@@ -102,83 +103,170 @@ export class ReportsService {
     };
   }
 
-  // Shared by getTrialBalance/getBalanceSheet — the real, balanced net position
-  // of every account, re-summed directly from LedgerEntry rows and excluding
-  // only TRANSACTION_MEMO entries. NOT filtered by isSystem: a vendor/customer
-  // account is still a real, balanced leg of the books whenever it's used in an
-  // ordinary manual journal entry (e.g. via the Ledger "New Entry" dialog) —
-  // only the single-sided memo tracking entries (which have no offsetting leg
-  // anywhere) need to be excluded for the books to actually balance.
-  private async getNetAccountBalances(companyId: string) {
+  // ─── Statements by date ───────────────────────────────────────────────────────
+  // Every statement below is built from LedgerEntry rows (the books), by date.
+  // Single-sided vendor / customer memo lines are never real money and are left
+  // out. Dates are whole days: from 00:00 of `from` up to the end of `to`.
+
+  // Each account's net balance (in its own normal direction) from entries in a
+  // date window; `withOpening` adds the account's opening balance (for
+  // "as on a date" statements). `skip` leaves out reference types.
+  private async balancesIn(companyId: string, opts: { from?: string; to?: string; withOpening?: boolean; skip?: string[] }) {
     if (!companyId) throw new BadRequestException('companyId is required');
     const grouped = await this.prisma.ledgerEntry.groupBy({
       by: ['accountId'],
-      where: { companyId, referenceType: { not: 'TRANSACTION_MEMO' } },
+      where: { companyId, referenceType: { notIn: ['TRANSACTION_MEMO', ...(opts.skip ?? [])] }, ...dayWindow(opts.from, opts.to) },
       _sum: { debit: true, credit: true },
     });
-
-    const accounts = await this.prisma.ledgerAccount.findMany({
-      where: { id: { in: grouped.map((g) => g.accountId) }, companyId },
-    });
-    const accountById = new Map(accounts.map((a) => [a.id, a]));
-
-    return grouped
-      .map((g) => {
-        const account = accountById.get(g.accountId);
-        if (!account) return null;
-        const isDebitNormal = DEBIT_NORMAL_TYPES.has(account.accountType);
-        const debitSum = Number(g._sum.debit ?? 0);
-        const creditSum = Number(g._sum.credit ?? 0);
-        const opening = Number(account.openingBalance);
-        const net = isDebitNormal ? opening + debitSum - creditSum : opening - debitSum + creditSum;
-        return { account, isDebitNormal, net };
+    const accounts = await this.prisma.ledgerAccount.findMany({ where: { companyId } });
+    const sums = new Map(grouped.map((g) => [g.accountId, { debit: Number(g._sum.debit ?? 0), credit: Number(g._sum.credit ?? 0) }]));
+    return accounts
+      .map((account) => {
+        const s = sums.get(account.id) ?? { debit: 0, credit: 0 };
+        const debitNormal = DEBIT_NORMAL_TYPES.has(account.accountType);
+        const opening = opts.withOpening ? Number(account.openingBalance) : 0;
+        const net = round2(opening + (debitNormal ? s.debit - s.credit : s.credit - s.debit));
+        return { account, debitNormal, net };
       })
-      .filter((r): r is { account: (typeof accounts)[number]; isDebitNormal: boolean; net: number } => r !== null);
+      .filter((b) => Math.abs(b.net) >= 0.005);
   }
 
-  async getTrialBalance(companyId: string) {
-    const balances = await this.getNetAccountBalances(companyId);
+  // Profit & Loss for a period. Sales less returns, purchases less returns
+  // (gross profit), then other income and expenses (net profit). Year-end
+  // closing entries are left out: they move a year's profit to Retained
+  // Earnings, they are not income or expense themselves.
+  async getProfitAndLoss(companyId: string, from: string, to: string, compareFrom?: string, compareTo?: string) {
+    requireRange(from, to);
+    const current = await this.profitAndLoss(companyId, from, to);
+    const previous = compareFrom && compareTo ? await this.profitAndLoss(companyId, compareFrom, compareTo) : null;
+    return { ...current, previous };
+  }
 
+  private async profitAndLoss(companyId: string, from: string, to: string) {
+    const balances = (await this.balancesIn(companyId, { from, to, skip: CLOSING_TYPES }))
+      .filter((b) => b.account.accountType === 'INCOME' || b.account.accountType === 'EXPENSE');
+    const row = (b: (typeof balances)[number], sign = 1) => ({ accountId: b.account.id, name: b.account.accountName, amount: round2(sign * b.net) });
+    const named = (name: string) => balances.find((b) => b.account.accountName === name);
+    const taken = new Set<string>();
+    const pick = (name: string, sign = 1) => {
+      const b = named(name);
+      if (!b) return [];
+      taken.add(b.account.id);
+      return [row(b, sign)];
+    };
+    // Revenue: Sales Revenue less Sales Returns (an expense-type account).
+    const revenue = [...pick('Sales Revenue'), ...pick('Sales Returns', -1)];
+    // Cost of purchases: Purchase Expenses less Purchase Returns (an income-type account).
+    const purchases = [...pick('Purchase Expenses'), ...pick('Purchase Returns', -1)];
+    // Stock: what was on the shelf at the start, what was added as opening
+    // stock during the period, and what is left at the end (at purchase price).
+    // Cost of goods sold = opening stock + purchases + stock added − closing stock.
+    const stock = await this.stockForPeriod(companyId, from, to);
+    const otherIncome = balances.filter((b) => b.account.accountType === 'INCOME' && !taken.has(b.account.id)).map((b) => row(b));
+    const expenses = balances.filter((b) => b.account.accountType === 'EXPENSE' && !taken.has(b.account.id)).map((b) => row(b));
+    const sum = (rows: { amount: number }[]) => round2(rows.reduce((s, r) => s + r.amount, 0));
+    const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+    const netRevenue = sum(revenue);
+    const netPurchases = sum(purchases);
+    const costOfGoodsSold = round2(stock.opening + netPurchases + stock.added - stock.closing);
+    const grossProfit = round2(netRevenue - costOfGoodsSold);
+    const totalOtherIncome = sum(otherIncome);
+    const totalExpenses = sum(expenses);
+    return {
+      from, to,
+      revenue, netRevenue,
+      purchases, netPurchases,
+      stock, costOfGoodsSold,
+      grossProfit,
+      otherIncome: otherIncome.sort(byName), totalOtherIncome,
+      expenses: expenses.sort((a, b) => b.amount - a.amount), totalExpenses,
+      netProfit: round2(grossProfit + totalOtherIncome - totalExpenses),
+    };
+  }
+
+  // Profit month by month (BS months) for the charts.
+  async getMonthlyProfit(companyId: string, from: string, to: string) {
+    requireRange(from, to);
+    const entries = await this.prisma.ledgerEntry.findMany({
+      where: { companyId, referenceType: { notIn: ['TRANSACTION_MEMO', ...CLOSING_TYPES] }, ...dayWindow(from, to), account: { accountType: { in: ['INCOME', 'EXPENSE'] } } },
+      select: { dateAd: true, dateBs: true, debit: true, credit: true, account: { select: { accountType: true } } },
+    });
+    const months = new Map<string, { month: string; income: number; expense: number }>();
+    for (const e of entries) {
+      const month = (e.dateBs ?? adToBs(e.dateAd)).slice(0, 7);
+      const m = months.get(month) ?? { month, income: 0, expense: 0 };
+      if (e.account.accountType === 'INCOME') m.income += Number(e.credit) - Number(e.debit);
+      else m.expense += Number(e.debit) - Number(e.credit);
+      months.set(month, m);
+    }
+    // Each month's expense counts stock the same way as the P&L: purchases
+    // turn into cost only when the goods leave the shelf.
+    const out: { month: string; income: number; expense: number; profit: number }[] = [];
+    for (const m of [...months.values()].sort((a, b) => a.month.localeCompare(b.month))) {
+      const [y, mm] = m.month.split('-').map(Number);
+      const next = mm === 12 ? `${y + 1}-01-01` : `${y}-${String(mm + 1).padStart(2, '0')}-01`;
+      const start = bsDayIso(`${m.month}-01`);
+      const end = new Date(`${bsDayIso(next)}T00:00:00Z`);
+      end.setUTCDate(end.getUTCDate() - 1);
+      const stock = await this.stockForPeriod(companyId, start, end.toISOString().slice(0, 10));
+      const expense = round2(m.expense + stock.opening + stock.added - stock.closing);
+      out.push({ month: m.month, income: round2(m.income), expense, profit: round2(m.income - expense) });
+    }
+    return out;
+  }
+
+  // All accounts with their debit / credit balance as on a date.
+  async getTrialBalance(companyId: string, asOf?: string) {
+    const balances = await this.balancesIn(companyId, { to: asOf, withOpening: true });
     const rows = balances
-      .map(({ account, isDebitNormal, net }) => ({
+      .map(({ account, debitNormal, net }) => ({
         accountId: account.id,
         accountName: account.accountName,
         accountType: account.accountType,
-        debit: isDebitNormal ? Math.max(net, 0) : Math.max(-net, 0),
-        credit: isDebitNormal ? Math.max(-net, 0) : Math.max(net, 0),
+        debit: round2(debitNormal ? Math.max(net, 0) : Math.max(-net, 0)),
+        credit: round2(debitNormal ? Math.max(-net, 0) : Math.max(net, 0)),
       }))
-      .sort((a, b) => a.accountType.localeCompare(b.accountType) || a.accountName.localeCompare(b.accountName));
-
-    const totalDebit = rows.reduce((s, r) => s + r.debit, 0);
-    const totalCredit = rows.reduce((s, r) => s + r.credit, 0);
-
-    return { rows, totalDebit, totalCredit, balanced: Math.abs(totalDebit - totalCredit) < 0.01 };
+      .sort((a, b) => TYPE_ORDER.indexOf(a.accountType) - TYPE_ORDER.indexOf(b.accountType) || a.accountName.localeCompare(b.accountName));
+    const totalDebit = round2(rows.reduce((s, r) => s + r.debit, 0));
+    const totalCredit = round2(rows.reduce((s, r) => s + r.credit, 0));
+    return { asOf: asOf ?? null, rows, totalDebit, totalCredit, balanced: Math.abs(totalDebit - totalCredit) < 0.01 };
   }
 
-  // Assets = Liabilities + Equity + Retained Earnings — always true by
-  // construction (the fundamental accounting equation), AS LONG AS every real
-  // posting is a balanced pair, which getNetAccountBalances already ensures by
-  // excluding memo entries. Retained Earnings is synthetic (not a posted
-  // account) since this app has no real EQUITY postings — it's simply
-  // cumulative Income minus Expense, which is exactly what's needed to make
-  // the equation hold.
-  async getBalanceSheet(companyId: string) {
-    const balances = await this.getNetAccountBalances(companyId);
+  // Assets = Liabilities + Equity as on a date. Profit not yet closed into
+  // Retained Earnings (this year's, or any year never closed) shows as its
+  // own equity line, so the two sides always meet.
+  async getBalanceSheet(companyId: string, asOf?: string, compareAsOf?: string) {
+    const current = await this.balanceSheet(companyId, asOf);
+    const previous = compareAsOf ? await this.balanceSheet(companyId, compareAsOf) : null;
+    return { ...current, previous };
+  }
 
-    const byType = (type: string) => balances.filter((b) => b.account.accountType === type);
-    const toRows = (type: string) => byType(type).map((b) => ({ accountId: b.account.id, accountName: b.account.accountName, balance: b.net }));
-    const sumType = (type: string) => byType(type).reduce((s, b) => s + b.net, 0);
-
-    const assets = toRows('ASSET');
-    const liabilities = toRows('LIABILITY');
-    const equity = toRows('EQUITY');
-    const totalAssets = sumType('ASSET');
-    const totalLiabilities = sumType('LIABILITY');
-    const totalEquity = sumType('EQUITY');
-    const retainedEarnings = sumType('INCOME') - sumType('EXPENSE');
-    const totalLiabilitiesAndEquity = totalLiabilities + totalEquity + retainedEarnings;
-
+  private async balanceSheet(companyId: string, asOf?: string) {
+    const balances = await this.balancesIn(companyId, { to: asOf, withOpening: true });
+    const rows = (type: string) => balances
+      .filter((b) => b.account.accountType === type)
+      .map((b) => ({ accountId: b.account.id, accountName: b.account.accountName, balance: b.net }))
+      .sort((a, b) => assetOrder(a.accountName) - assetOrder(b.accountName) || a.accountName.localeCompare(b.accountName));
+    const total = (list: { balance: number }[]) => round2(list.reduce((s, r) => s + r.balance, 0));
+    // Stock on the shelf (at purchase price) replaces the "Opening Stock"
+    // account; the difference is profit the purchases-as-expense books miss.
+    const stockValue = await this.stockValueAt(companyId, asOf ?? todayNepal());
+    const openingStockAccount = balances.find((b) => b.account.accountName === 'Opening Stock')?.net ?? 0;
+    const assets = rows('ASSET').filter((r) => r.accountName !== 'Opening Stock');
+    if (stockValue > 0.005) assets.push({ accountId: 'stock-in-hand', accountName: 'Stock in hand', balance: stockValue });
+    assets.sort((a, b) => assetOrder(a.accountName) - assetOrder(b.accountName) || a.accountName.localeCompare(b.accountName));
+    const liabilities = rows('LIABILITY');
+    const equity = rows('EQUITY');
+    const income = balances.filter((b) => b.account.accountType === 'INCOME').reduce((s, b) => s + b.net, 0);
+    const expense = balances.filter((b) => b.account.accountType === 'EXPENSE').reduce((s, b) => s + b.net, 0);
+    // Profit not closed yet, counting stock still on the shelf.
+    const retainedEarnings = round2(income - expense + stockValue - openingStockAccount);
+    const totalAssets = total(assets);
+    const totalLiabilities = total(liabilities);
+    const totalEquity = total(equity);
+    const totalLiabilitiesAndEquity = round2(totalLiabilities + totalEquity + retainedEarnings);
     return {
+      asOf: asOf ?? null,
       assets, totalAssets,
       liabilities, totalLiabilities,
       equity, totalEquity,
@@ -188,72 +276,266 @@ export class ReportsService {
     };
   }
 
-  // Direct method: look at every entry that actually touched Cash in Hand/Bank
-  // Account, then classify each movement by what it was FOR — the offsetting
-  // leg's own `cashFlowActivity` tag (Fixed Assets = INVESTING, etc.), falling
-  // back to OPERATING (or FINANCING for EQUITY) when an account isn't tagged.
-  // A voucher with more than two legs attributes its full cash movement to the
-  // first non-cash leg — correct for the overwhelming majority (2-leg) case.
+  // ─── Stock valuation ─────────────────────────────────────────────────────────
+  // Stock on a day = each item's quantity then × its purchase price (the
+  // latest one). The quantity then is today's quantity less every logged
+  // stock move after that day (purchases, sales, returns, adjustments).
+  private async stockValueAt(companyId: string, day: string) {
+    const items = await this.prisma.inventoryItem.findMany({
+      where: { companyId },
+      select: { id: true, quantity: true, unitPurchasePrice: true, deletedAt: true },
+    });
+    if (!items.length) return 0;
+    const after = new Date(`${day.slice(0, 10)}T00:00:00Z`);
+    after.setUTCDate(after.getUTCDate() + 1);
+    const later = await this.prisma.inventoryAdjustment.groupBy({
+      by: ['inventoryItemId'],
+      where: { companyId, dateAd: { gte: after } },
+      _sum: { quantityChange: true },
+    });
+    const laterBy = new Map(later.map((l) => [l.inventoryItemId, Number(l._sum.quantityChange ?? 0)]));
+    let value = 0;
+    for (const item of items) {
+      if (item.deletedAt && item.deletedAt < after) continue; // gone by then
+      const qty = Number(item.quantity) - (laterBy.get(item.id) ?? 0);
+      if (qty > 0) value += qty * Number(item.unitPurchasePrice);
+    }
+    return round2(value);
+  }
+
+  // Stock for a P&L period: at the start (end of the day before), opening
+  // stock entered during it (items added with stock already on the shelf),
+  // and at the end.
+  private async stockForPeriod(companyId: string, from: string, to: string) {
+    const dayBefore = new Date(`${from.slice(0, 10)}T00:00:00Z`);
+    dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
+    const [opening, closing, added] = await Promise.all([
+      this.stockValueAt(companyId, dayBefore.toISOString().slice(0, 10)),
+      this.stockValueAt(companyId, to),
+      this.prisma.ledgerEntry.aggregate({
+        where: { companyId, referenceType: 'OPENING_STOCK', account: { accountName: 'Opening Stock' }, ...dayWindow(from, to) },
+        _sum: { debit: true, credit: true },
+      }),
+    ]);
+    return { opening, added: round2(Number(added._sum.debit ?? 0) - Number(added._sum.credit ?? 0)), closing };
+  }
+
+  // Cash flow for a period (direct method). Cash = Cash in Hand, every bank and
+  // wallet account (each company bank has its own), and the shared Bank
+  // Account / Digital Wallet. A cheque counts when it clears (that is when it
+  // reaches the bank). Each voucher's cash movement is split over its other
+  // legs by amount and grouped by what they were for: the account's
+  // cash-flow tag (Fixed Assets = investing), else owner's equity = financing,
+  // else operating. Moves between two cash accounts (cash deposited in the
+  // bank) are not cash flow.
   async getCashFlowStatement(companyId: string, dateFrom?: string, dateTo?: string) {
     if (!companyId) throw new BadRequestException('companyId is required');
-    const cashAccounts = await this.prisma.ledgerAccount.findMany({
-      where: { companyId, isSystem: true, accountType: 'ASSET', accountName: { in: ['Cash in Hand', 'Bank Account'] } },
+    const banks = await this.prisma.bankAccount.findMany({ where: { companyId, ledgerAccountId: { not: null } }, select: { ledgerAccountId: true } });
+    const named = await this.prisma.ledgerAccount.findMany({
+      where: { companyId, isSystem: true, accountType: 'ASSET', accountName: { in: ['Cash in Hand', 'Bank Account', 'Digital Wallet'] } },
+      select: { id: true },
     });
-    const cashAccountIds = cashAccounts.map((a) => a.id);
-    const closingCash = cashAccounts.reduce((s, a) => s + Number(a.currentBalance), 0);
+    const cashIds = [...new Set([...named.map((a) => a.id), ...banks.map((b) => b.ledgerAccountId!)])];
+    const empty = { from: dateFrom ?? null, to: dateTo ?? null, operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: 0, closingCash: 0, lines: { OPERATING: [], INVESTING: [], FINANCING: [] } };
+    if (!cashIds.length) return empty;
 
-    if (cashAccountIds.length === 0) {
-      return { operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: 0, closingCash: 0 };
-    }
+    const cashAt = async (before?: string, upTo?: string) => {
+      const sums = await this.prisma.ledgerEntry.aggregate({
+        where: { companyId, accountId: { in: cashIds }, referenceType: { not: 'TRANSACTION_MEMO' }, ...(before ? { dateAd: { lt: utcDay(before) } } : dayWindow(undefined, upTo)) },
+        _sum: { debit: true, credit: true },
+      });
+      const opening = (await this.prisma.ledgerAccount.findMany({ where: { id: { in: cashIds } }, select: { openingBalance: true } }))
+        .reduce((s, a) => s + Number(a.openingBalance), 0);
+      return round2(opening + Number(sums._sum.debit ?? 0) - Number(sums._sum.credit ?? 0));
+    };
+    const openingCash = dateFrom ? await cashAt(dateFrom) : round2((await this.prisma.ledgerAccount.findMany({ where: { id: { in: cashIds } }, select: { openingBalance: true } })).reduce((s, a) => s + Number(a.openingBalance), 0));
+    const closingCash = await cashAt(undefined, dateTo);
 
     const cashEntries = await this.prisma.ledgerEntry.findMany({
-      where: {
-        companyId,
-        accountId: { in: cashAccountIds },
-        referenceType: { not: 'TRANSACTION_MEMO' },
-        ...dateRangeWhere(dateFrom, dateTo),
-      },
+      where: { companyId, accountId: { in: cashIds }, referenceType: { not: 'TRANSACTION_MEMO' }, ...dayWindow(dateFrom, dateTo) },
+      select: { id: true, referenceType: true, referenceId: true, debit: true, credit: true },
     });
-
-    if (cashEntries.length === 0) {
-      return { operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: closingCash, closingCash };
-    }
-
-    const refPairs = cashEntries
-      .filter((e) => e.referenceType && e.referenceId)
-      .map((e) => ({ referenceType: e.referenceType as string, referenceId: e.referenceId as string }));
-
-    const otherLegs = refPairs.length === 0 ? [] : await this.prisma.ledgerEntry.findMany({
-      where: { companyId, OR: refPairs, accountId: { notIn: cashAccountIds } },
-      include: { account: true },
-    });
-    const legsByRef = new Map<string, typeof otherLegs>();
-    for (const leg of otherLegs) {
-      const key = `${leg.referenceType}:${leg.referenceId}`;
-      if (!legsByRef.has(key)) legsByRef.set(key, []);
-      legsByRef.get(key)!.push(leg);
-    }
-
-    const bucket = { OPERATING: 0, INVESTING: 0, FINANCING: 0 };
-    const defaultActivity = (accountType: string) => (accountType === 'EQUITY' ? 'FINANCING' : 'OPERATING') as keyof typeof bucket;
-
+    // Cash movement per voucher.
+    const vouchers = new Map<string, { referenceType: string | null; referenceId: string | null; movement: number }>();
     for (const e of cashEntries) {
-      const movement = Number(e.debit) - Number(e.credit); // + = cash in, - = cash out
-      const legs = legsByRef.get(`${e.referenceType}:${e.referenceId}`) ?? [];
-      const other = legs[0];
-      const activity = (other?.account.cashFlowActivity as keyof typeof bucket | undefined) ?? defaultActivity(other?.account.accountType ?? 'EXPENSE');
-      bucket[activity] += movement;
+      const key = e.referenceType && e.referenceId ? `${e.referenceType}:${e.referenceId}` : `entry:${e.id}`;
+      const v = vouchers.get(key) ?? { referenceType: e.referenceType, referenceId: e.referenceId, movement: 0 };
+      v.movement += Number(e.debit) - Number(e.credit);
+      vouchers.set(key, v);
+    }
+    const pairs = [...vouchers.values()].filter((v) => v.referenceType && v.referenceId).map((v) => ({ referenceType: v.referenceType!, referenceId: v.referenceId! }));
+    const legs = pairs.length ? await this.prisma.ledgerEntry.findMany({
+      where: { companyId, OR: pairs, accountId: { notIn: cashIds }, referenceType: { not: 'TRANSACTION_MEMO' } },
+      select: { referenceType: true, referenceId: true, debit: true, credit: true, account: { select: { accountName: true, accountType: true, cashFlowActivity: true } } },
+    }) : [];
+    const legsBy = new Map<string, typeof legs>();
+    for (const l of legs) {
+      const key = `${l.referenceType}:${l.referenceId}`;
+      legsBy.set(key, [...(legsBy.get(key) ?? []), l]);
     }
 
-    const netChange = bucket.OPERATING + bucket.INVESTING + bucket.FINANCING;
-
+    type Activity = 'OPERATING' | 'INVESTING' | 'FINANCING';
+    // Paying (or getting a refund on) a fixed asset's bill is investing, not paying a supplier.
+    const isPayment = (t: string | null) => t === 'PAYMENT' || t === 'PAYMENT_VOID';
+    const paymentIds = [...vouchers.values()].filter((v) => isPayment(v.referenceType) && v.referenceId).map((v) => v.referenceId!);
+    const assetPayments = new Set(paymentIds.length
+      ? (await this.prisma.payment.findMany({ where: { companyId, id: { in: paymentIds }, purchaseOrder: { isFixedAsset: true } }, select: { id: true } })).map((p) => p.id)
+      : []);
+    const lines = new Map<string, { activity: Activity; label: string; amount: number }>();
+    for (const [key, v] of vouchers) {
+      if (Math.abs(v.movement) < 0.005) continue; // e.g. cash deposited in the bank
+      if (isPayment(v.referenceType) && assetPayments.has(v.referenceId!)) {
+        add(lines, 'INVESTING', cashLabel('Fixed Assets'), v.movement);
+        continue;
+      }
+      // A return's refund is one line, whatever else the note booked.
+      if (v.referenceType === 'CREDIT_NOTE' || v.referenceType === 'DEBIT_NOTE') {
+        add(lines, 'OPERATING', v.referenceType === 'CREDIT_NOTE' ? 'Refunds to customers' : 'Refunds from suppliers', v.movement);
+        continue;
+      }
+      // The voucher's other accounts, netted, on the opposite side of the cash
+      // (cash in ↔ credited accounts, cash out ↔ debited accounts).
+      const net = new Map<string, { account: (typeof legs)[number]['account']; amount: number }>();
+      for (const l of legsBy.get(key) ?? []) {
+        const n = net.get(l.account.accountName) ?? { account: l.account, amount: 0 };
+        n.amount += Number(l.debit) - Number(l.credit);
+        net.set(l.account.accountName, n);
+      }
+      const opposite = [...net.values()].filter((n) => (v.movement > 0 ? n.amount < -0.005 : n.amount > 0.005));
+      const totalWeight = opposite.reduce((s, n) => s + Math.abs(n.amount), 0);
+      if (!opposite.length || totalWeight === 0) {
+        add(lines, 'OPERATING', 'Other', v.movement);
+        continue;
+      }
+      for (const n of opposite) {
+        const activity = (n.account.cashFlowActivity as Activity | null) ?? (n.account.accountType === 'EQUITY' ? 'FINANCING' : 'OPERATING');
+        add(lines, activity, cashLabel(n.account.accountName), v.movement * (Math.abs(n.amount) / totalWeight));
+      }
+    }
+    const grouped = { OPERATING: [] as { label: string; amount: number }[], INVESTING: [] as { label: string; amount: number }[], FINANCING: [] as { label: string; amount: number }[] };
+    for (const l of lines.values()) {
+      if (Math.abs(l.amount) >= 0.005) grouped[l.activity].push({ label: l.label, amount: round2(l.amount) });
+    }
+    for (const k of Object.keys(grouped) as Activity[]) grouped[k].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+    const total = (k: Activity) => round2(grouped[k].reduce((s, l) => s + l.amount, 0));
+    const operating = total('OPERATING');
+    const investing = total('INVESTING');
+    const financing = total('FINANCING');
     return {
-      operating: bucket.OPERATING,
-      investing: bucket.INVESTING,
-      financing: bucket.FINANCING,
-      netChange,
-      openingCash: closingCash - netChange,
-      closingCash,
+      from: dateFrom ?? null, to: dateTo ?? null,
+      operating, investing, financing,
+      netChange: round2(operating + investing + financing),
+      openingCash, closingCash,
+      lines: grouped,
     };
   }
+
+  // VAT register for IRD (बिक्री / खरिद खाता): every sale and purchase bill in
+  // the period with taxable amount and VAT, credit / debit notes as minus lines,
+  // and VAT to pay (sales VAT − purchase VAT − VAT paid at customs).
+  async getVatRegister(companyId: string, from: string, to: string) {
+    requireRange(from, to);
+    const window = dayWindow(from, to);
+    const [sales, creditNotes, purchases, debitNotes] = await Promise.all([
+      this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, ...window }, orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }] }),
+      this.prisma.creditNote.findMany({ where: { companyId, status: { notIn: ['CANCELLED', 'CLOSED'] }, ...window }, include: { client: { select: { name: true, panVat: true } } }, orderBy: { dateAd: 'asc' } }),
+
+      this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, ...window }, orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }] }),
+      this.prisma.debitNote.findMany({ where: { companyId, status: { notIn: ['CANCELLED', 'CLOSED'] }, ...window }, include: { vendor: { select: { name: true, panVat: true } } }, orderBy: { dateAd: 'asc' } }),
+    ]);
+    // The bills the returns were against (they may be outside the period).
+    const [noteSales, notePurchases] = await Promise.all([
+      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: creditNotes.map((c) => c.salesOrderId).filter((x): x is string => !!x) } }, select: { id: true, clientName: true, clientPanVat: true, invoiceNumber: true } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: debitNotes.map((d) => d.purchaseOrderId).filter((x): x is string => !!x) } }, select: { id: true, vendorName: true, vendorPanVat: true, orderNumber: true } }),
+    ]);
+    const saleById = new Map(noteSales.map((x) => [x.id, x]));
+    const purchaseById = new Map(notePurchases.map((x) => [x.id, x]));
+    const line = (date: Date, dateBs: string | null, number: string, party: string | null, pan: string | null, total: number, vat: number, extra: Record<string, unknown> = {}) => ({
+      dateAd: date, dateBs: dateBs ?? adToBs(date), number, party: party ?? '', pan: pan ?? '',
+      // A VAT bill's amount before VAT is taxable; a non-VAT bill is exempt (returns are minus).
+      total: round2(total), taxable: vat !== 0 ? round2(total - vat) : 0, exempt: vat !== 0 ? 0 : round2(total), vat: round2(vat), ...extra,
+    });
+    const salesRows = [
+      ...sales.map((s) => line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount))),
+      ...creditNotes.map((c) => {
+        const bill = c.salesOrderId ? saleById.get(c.salesOrderId) : undefined; // a walk-in sale has no client record
+        return line(c.dateAd, c.dateBs, c.creditNoteNumber, c.client?.name ?? bill?.clientName ?? null, c.client?.panVat ?? bill?.clientPanVat ?? null, -Number(c.amount), -Number(c.vatAmount), { isReturn: true, against: bill?.invoiceNumber ?? null });
+      }),
+    ].sort((a, b) => a.dateAd.getTime() - b.dateAd.getTime());
+    const purchaseRows = [
+      ...purchases.map((p) => line(p.dateAd, p.dateBs, p.vendorBillNumber || p.orderNumber, p.vendorName, p.vendorPanVat, Number(p.totalAmount), Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: round2(Number(p.customsVat ?? 0)) })),
+      ...debitNotes.map((d) => {
+        const bill = d.purchaseOrderId ? purchaseById.get(d.purchaseOrderId) : undefined;
+        return line(d.dateAd, d.dateBs, d.debitNoteNumber, d.vendor?.name ?? bill?.vendorName ?? null, d.vendor?.panVat ?? bill?.vendorPanVat ?? null, -Number(d.amount), -Number(d.vatAmount), { isReturn: true, customsVat: 0, against: bill?.orderNumber ?? null });
+      }),
+    ].sort((a, b) => a.dateAd.getTime() - b.dateAd.getTime());
+    const sum = (rows: Record<string, unknown>[], k: string) => round2(rows.reduce((s, r) => s + Number(r[k] ?? 0), 0));
+    const salesTotals = { total: sum(salesRows, 'total'), taxable: sum(salesRows, 'taxable'), exempt: sum(salesRows, 'exempt'), vat: sum(salesRows, 'vat') };
+    const purchaseTotals = { total: sum(purchaseRows, 'total'), taxable: sum(purchaseRows, 'taxable'), exempt: sum(purchaseRows, 'exempt'), vat: sum(purchaseRows, 'vat'), customsVat: sum(purchaseRows, 'customsVat') };
+    return {
+      from, to,
+      sales: salesRows, salesTotals,
+      purchases: purchaseRows, purchaseTotals,
+      vatPayable: round2(salesTotals.vat - purchaseTotals.vat - purchaseTotals.customsVat),
+    };
+  }
+}
+
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+// Year-end closing / reopening entries: not income or expense of the year.
+const CLOSING_TYPES = ['FISCAL_YEAR_CLOSE', 'FISCAL_YEAR_CLOSE_REOPEN'];
+const TYPE_ORDER = ['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE'];
+const utcDay = (d: string) => new Date(`${d.slice(0, 10)}T00:00:00Z`);
+// A BS date's AD day 'YYYY-MM-DD' (bsToAd gives local midnight: read its local calendar day).
+const bsDayIso = (bs: string) => {
+  const d = bsToAd(bs);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const todayNepal = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+
+// Whole days: from the start of `from` to the end of `to`.
+function dayWindow(from?: string, to?: string) {
+  if (!from && !to) return {};
+  const end = to ? utcDay(to) : null;
+  if (end) end.setUTCDate(end.getUTCDate() + 1);
+  return { dateAd: { ...(from ? { gte: utcDay(from) } : {}), ...(end ? { lt: end } : {}) } };
+}
+
+function requireRange(from?: string, to?: string) {
+  if (!from || !to || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw new BadRequestException('Choose the period (from and to dates)');
+  if (from.slice(0, 10) > to.slice(0, 10)) throw new BadRequestException("The period's start can't be after its end");
+}
+
+// Money first, then what is owed to us, then the rest; fixed assets with their depreciation last.
+function assetOrder(name: string) {
+  if (/cash|bank|wallet|\(\w+\)$/i.test(name)) return 0;
+  if (/receivable|cheques in hand/i.test(name)) return 1;
+  if (/stock in hand/i.test(name)) return 2;
+  if (/fixed assets|accumulated depreciation/i.test(name)) return 3;
+  return 2;
+}
+
+// What a cash movement was for, in words people use.
+function cashLabel(account: string) {
+  const labels: Record<string, string> = {
+    'Accounts Receivable': 'Received from customers',
+    'Accounts Payable': 'Paid to suppliers',
+    'Salary Payable': 'Salaries paid',
+    'Cheques in Hand': 'Customer cheques cleared',
+    'Cheques Issued (not cleared)': 'Our cheques cashed',
+    'Tax Payable': 'Salary tax deposited',
+    'TDS Payable': 'TDS deposited',
+    'Fixed Assets': 'Fixed assets bought / sold',
+    "Owner's Capital": 'Money put in by the owner',
+    "Owner's Drawings": 'Money taken by the owner',
+    'Opening Balance Equity': 'Opening balance',
+  };
+  return labels[account] ?? account;
+}
+
+function add(lines: Map<string, { activity: 'OPERATING' | 'INVESTING' | 'FINANCING'; label: string; amount: number }>, activity: 'OPERATING' | 'INVESTING' | 'FINANCING', label: string, amount: number) {
+  const key = `${activity}:${label}`;
+  const l = lines.get(key) ?? { activity, label, amount: 0 };
+  l.amount += amount;
+  lines.set(key, l);
 }

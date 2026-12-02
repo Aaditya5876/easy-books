@@ -1,49 +1,45 @@
-import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
-import { CreateCreditNoteSchema } from '@easy-books/shared';
 import { Controller, Get, Post, Patch, Body, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
-import { CreditNoteServiceImpl } from '../../../../application/services/credit-note.service.impl';
+import { CreateCreditNoteSchema, CreateCreditNoteDTO } from '@easy-books/shared';
+import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
+import { BillReturnService } from '../../../../application/services/bill-return.service';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
 
+// Credit notes: a customer returns goods or was overcharged on a sale.
 @ApiTags('Credit Notes')
 @ApiBearerAuth()
 @Roles('ACCOUNTANT', 'ADMIN')
 @Controller('api/v1/credit-notes')
 export class CreditNoteController {
-  constructor(private readonly service: CreditNoteServiceImpl) {}
+  constructor(private readonly service: BillReturnService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Get all credit notes' })
+  @ApiOperation({ summary: 'List credit notes (optionally for one bill)' })
   @ApiQuery({ name: 'companyId', required: true })
-  findAll(@Query('companyId') companyId: string) {
-    return this.service.findAll(companyId);
+  @ApiQuery({ name: 'salesOrderId', required: false })
+  findAll(@Query('companyId') companyId: string, @Query('salesOrderId') orderId?: string) {
+    return this.service.list('CREDIT', companyId, orderId || undefined);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get credit note by id' })
+  @ApiOperation({ summary: 'Get a credit note' })
   @ApiQuery({ name: 'companyId', required: true })
   findById(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.findById(id, companyId);
+    return this.service.findById('CREDIT', companyId, id);
   }
 
   @Post()
-  @ApiOperation({ summary: 'Create a credit note' })
+  @ApiOperation({ summary: 'Create a credit note against a sale (lines returned, or an amount before VAT)' })
   @ApiQuery({ name: 'companyId', required: true })
-  create(@Query('companyId') companyId: string, @Body(new ZodValidationPipe(CreateCreditNoteSchema)) body: any) {
-    return this.service.create(companyId, body);
+  create(@Query('companyId') companyId: string, @Body(new ZodValidationPipe(CreateCreditNoteSchema)) body: CreateCreditNoteDTO) {
+    const { salesOrderId, ...rest } = body;
+    return this.service.create('CREDIT', companyId, { orderId: salesOrderId, ...rest });
   }
 
-  @Patch(':id/apply')
-  @ApiOperation({ summary: 'Mark credit note as applied' })
+  @Patch(':id/cancel')
+  @ApiOperation({ summary: 'Cancel a credit note: ledger, stock and the bill go back' })
   @ApiQuery({ name: 'companyId', required: true })
-  apply(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.apply(id, companyId);
-  }
-
-  @Patch(':id/close')
-  @ApiOperation({ summary: 'Close a credit note' })
-  @ApiQuery({ name: 'companyId', required: true })
-  close(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.close(id, companyId);
+  cancel(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.cancel('CREDIT', companyId, id);
   }
 }

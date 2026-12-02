@@ -102,7 +102,7 @@ describe('Workflow, dashboard overview, recycle bin', () => {
       expect(quote.body.taskId).toBe(task.id);
       const converted = await admin.post(`/api/v1/quotations/${quote.body.id}/convert`);
       expect(converted.status).toBe(201);
-      const convertedSale = await ctx.prisma.salesOrder.findFirst({ where: { companyId, notes: { contains: 'Q-LINK-1' } } });
+      const convertedSale = await ctx.prisma.salesOrder.findFirst({ where: { companyId, notes: { contains: quote.body.quotationNumber } } });
       expect(convertedSale!.taskId).toBe(task.id);
 
       const purchase = await admin.post('/api/v1/purchases', {

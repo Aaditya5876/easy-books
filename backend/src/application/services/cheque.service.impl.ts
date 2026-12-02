@@ -2,8 +2,15 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { TransactionServiceImpl } from './transaction.service.impl';
-import { adToBs } from '@easy-books/shared';
+import { undoPaymentTx, assertChequeDue } from '../../../core/utils/cheques';
+import { nepalDateKey } from '../../../core/utils/nepal-time';
 
+// Cheques come from money that moved by cheque — a bill payment ("Receive /
+// Record Payment" or "Paid now" by Cheque) or a Transaction. Received ones go
+// In hand (ISSUED) → Deposited → Cleared (money in the bank); ours go Issued →
+// Cleared (money out of the bank). Bounced / Cancelled undo the payment: the
+// bill is owed again. Nothing but Cancel can happen before the cheque's date
+// (the bank won't pay it), and a customer's cheque only bounces once deposited.
 @Injectable()
 export class ChequeServiceImpl {
   constructor(
@@ -12,15 +19,16 @@ export class ChequeServiceImpl {
     private readonly transactionService: TransactionServiceImpl,
   ) {}
 
-  async findAll(companyId: string, filters?: { status?: string; isReceivable?: boolean }) {
+  async findAll(companyId: string, filters?: { status?: string; isReceivable?: boolean; bankAccountId?: string }) {
     return this.prisma.cheque.findMany({
       where: {
         companyId,
         ...(filters?.status ? { status: filters.status as any } : {}),
         ...(filters?.isReceivable !== undefined ? { isReceivable: filters.isReceivable } : {}),
+        ...(filters?.bankAccountId ? { bankAccountId: filters.bankAccountId } : {}),
       },
-      include: { bankAccount: { select: { bankName: true, accountNumber: true } } },
-      orderBy: { dateAd: 'desc' },
+      include: { bankAccount: { select: { id: true, bankName: true, accountNumber: true } } },
+      orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
     });
   }
 
@@ -30,92 +38,84 @@ export class ChequeServiceImpl {
     return cheque;
   }
 
-  async create(companyId: string, data: {
-    chequeNumber: string;
-    partyName: string;
-    amount: number;
-    dateAd: string;
-    isReceivable: boolean;
-    bankAccountId?: string;
-    referenceType?: string;
-    referenceId?: string;
-    notes?: string;
-  }) {
-    const dateAd = new Date(data.dateAd);
-    return this.prisma.cheque.create({
-      data: {
-        companyId,
-        chequeNumber: data.chequeNumber,
-        partyName: data.partyName,
-        amount: data.amount,
-        dateAd,
-        dateBs: adToBs(dateAd),
-        isReceivable: data.isReceivable,
-        bankAccountId: data.bankAccountId,
-        referenceType: data.referenceType,
-        referenceId: data.referenceId,
-        notes: data.notes,
-        status: 'ISSUED',
-      },
-    });
+  // A cheque on its own (not tied to a bill or a transaction) had no party or
+  // bill to settle, so it is no longer made by hand.
+  async create(): Promise<never> {
+    throw new BadRequestException('Record a cheque by paying a bill by Cheque (Purchase → Record Payment, Sales → Receive Payment) or from Transactions');
   }
 
-  async updateStatus(id: string, companyId: string, status: string, notes?: string) {
+  async updateStatus(id: string, companyId: string, status: string, opts: { notes?: string; bankAccountId?: string } = {}) {
     const cheque = await this.prisma.cheque.findFirst({ where: { id, companyId } });
     if (!cheque) throw new NotFoundException('Cheque not found');
 
-    const validTransitions: Record<string, string[]> = {
-      ISSUED: ['DEPOSITED', 'CANCELLED'],
-      DEPOSITED: ['CLEARED', 'BOUNCED'],
-      BOUNCED: ['DEPOSITED', 'CANCELLED'],
-    };
-
+    // Our own cheque is never "deposited" — it is cashed by the vendor (Cleared).
+    // A bill's cheque that bounced is finished: the bill is owed again and a new
+    // payment is recorded for whatever comes next.
+    const forBill = !!cheque.paymentId || cheque.referenceType === 'SALES_ORDER' || cheque.referenceType === 'PURCHASE_ORDER';
+    const afterBounce = forBill ? [] : ['DEPOSITED', 'CANCELLED'];
+    const validTransitions: Record<string, string[]> = cheque.isReceivable
+      ? { ISSUED: ['DEPOSITED', 'CLEARED', 'CANCELLED'], DEPOSITED: ['CLEARED', 'BOUNCED'], BOUNCED: afterBounce }
+      : { ISSUED: ['CLEARED', 'BOUNCED', 'CANCELLED'], DEPOSITED: ['CLEARED', 'BOUNCED'], BOUNCED: afterBounce };
     if (!validTransitions[cheque.status]?.includes(status)) {
-      throw new BadRequestException(`Cannot transition cheque from ${cheque.status} to ${status}`);
+      if (cheque.isReceivable && cheque.status === 'ISSUED' && status === 'BOUNCED') {
+        throw new BadRequestException('Deposit the cheque first — it bounces when the bank refuses it. If the customer took it back, cancel it.');
+      }
+      throw new BadRequestException(`A ${cheque.status.toLowerCase()} cheque can't be marked ${status.toLowerCase()}`);
+    }
+    if (status === 'DEPOSITED' || status === 'CLEARED' || status === 'BOUNCED') assertChequeDue(cheque, nepalDateKey());
+
+    const notes = opts.notes ? { notes: opts.notes } : {};
+
+    // ── A bill payment's cheque ──
+    if (cheque.paymentId || cheque.referenceType === 'SALES_ORDER' || cheque.referenceType === 'PURCHASE_ORDER') {
+      return this.prisma.$transaction(async (tx) => {
+        // Which bank the money goes into / comes out of.
+        const needsBank = status === 'DEPOSITED' || status === 'CLEARED';
+        const bankAccountId = needsBank
+          ? await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, opts.bankAccountId ?? cheque.bankAccountId, 'CHEQUE')
+          : cheque.bankAccountId;
+        if (status === 'CLEARED') {
+          await this.ledgerPosting.postChequeClearTx(tx, companyId, {
+            id: cheque.id, number: cheque.chequeNumber, partyName: cheque.partyName, amount: Number(cheque.amount),
+            received: cheque.isReceivable, bankAccountId, date: new Date(),
+          });
+        }
+        if ((status === 'BOUNCED' || status === 'CANCELLED') && cheque.paymentId) {
+          const what = `Cheque #${cheque.chequeNumber} ${status === 'BOUNCED' ? 'bounced' : 'cancelled'} — ${cheque.partyName}`;
+          await undoPaymentTx(tx, companyId, cheque.paymentId, (t, c, pid, date) => this.ledgerPosting.voidPaymentTx(t, c, pid, date, what));
+        }
+        return tx.cheque.update({
+          where: { id },
+          data: {
+            status: status as any, bankAccountId, ...notes,
+            ...(status === 'CLEARED' ? { clearedAt: new Date() } : {}),
+            ...(status === 'BOUNCED' ? { bouncedAt: new Date() } : {}),
+          },
+        });
+      });
     }
 
     const chequeUpdateData = {
       status: status as any,
       ...(status === 'CLEARED' ? { clearedAt: new Date() } : {}),
-      ...(notes ? { notes } : {}),
+      ...(status === 'BOUNCED' ? { bouncedAt: new Date() } : {}),
+      ...(opts.bankAccountId ? { bankAccountId: opts.bankAccountId } : {}),
+      ...notes,
     };
-    const isLinkedToTransaction = cheque.referenceType === 'TRANSACTION' && !!cheque.referenceId;
 
-    if (!isLinkedToTransaction) {
-      // Standalone cheque (no linked Transaction) — the status change and its
-      // ledger posting must succeed or fail together, same as any other atomic
-      // fix in this codebase: a thrown ledger error must not leave the cheque
-      // stuck as "Cleared" with nothing posted.
-      return this.prisma.$transaction(async (tx) => {
-        const updated = await tx.cheque.update({ where: { id }, data: chequeUpdateData });
-        if (status === 'CLEARED') {
-          await this.ledgerPosting.postChequeClearedTx(tx, companyId, id);
-        }
-        return updated;
-      });
+    // ── A Transaction's cheque: the transaction's status drives the ledger ──
+    if (cheque.referenceType === 'TRANSACTION' && cheque.referenceId) {
+      const updated = await this.prisma.cheque.update({ where: { id }, data: chequeUpdateData });
+      if (status === 'CLEARED') await this.transactionService.update(cheque.referenceId, companyId, { status: 'COMPLETED' });
+      if (status === 'CANCELLED') await this.transactionService.update(cheque.referenceId, companyId, { status: 'CANCELLED' });
+      return updated;
     }
 
-    // Linked to a Transaction — the Transaction's own status is the source of
-    // truth for ledger postings (TransactionServiceImpl.update() is atomic on
-    // its own), so the cheque row itself is just a status label here.
-    const updated = await this.prisma.cheque.update({ where: { id }, data: chequeUpdateData });
-
-    if (status === 'CLEARED') {
-      try {
-        // Go through TransactionServiceImpl.update() (not a raw prisma write) so the
-        // COMPLETED transition actually posts its ledger entry.
-        await this.transactionService.update(cheque.referenceId!, companyId, { status: 'COMPLETED' });
-      } catch (e) {
-        // ignore if transaction not found — still attempt cheque ledger posting
-        await this.ledgerPosting.postChequeCleared(companyId, id);
-      }
-    }
-
-    if (status === 'CANCELLED' || status === 'BOUNCED') {
-      const txStatus = status === 'CANCELLED' ? 'CANCELLED' : 'PENDING';
-      await this.transactionService.update(cheque.referenceId!, companyId, { status: txStatus });
-    }
-
-    return updated;
+    // ── An old stand-alone cheque (made before cheques came from payments) ──
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.cheque.update({ where: { id }, data: chequeUpdateData });
+      if (status === 'CLEARED') await this.ledgerPosting.postChequeClearedTx(tx, companyId, id);
+      return updated;
+    });
   }
 }

@@ -26,16 +26,5 @@ export const CreateBankGuaranteeSchema = z.object({
   notes: z.string().optional(),
 });
 
-export const CreatePettyCashVoucherSchema = z.object({
-  voucherNo: z.string().min(1),
-  dateAd: z.string(),
-  amount: z.number().positive(),
-  description: z.string().min(1),
-  category: z.string().optional(),
-  paidTo: z.string().optional(),
-  approvedBy: z.string().optional(),
-});
-
 export type CreateChequeDTO = z.infer<typeof CreateChequeSchema>;
 export type CreateBankGuaranteeDTO = z.infer<typeof CreateBankGuaranteeSchema>;
-export type CreatePettyCashVoucherDTO = z.infer<typeof CreatePettyCashVoucherSchema>;

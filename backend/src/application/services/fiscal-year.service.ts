@@ -3,7 +3,7 @@ import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { NotificationServiceImpl } from './notification.service.impl';
-import { currentBsFiscalYear, fiscalYearAdRange, isFiscalYearEnded } from '@easy-books/shared';
+import { bsFiscalYearOfAd, currentBsFiscalYear, fiscalYearAdRange, isFiscalYearEnded } from '@easy-books/shared';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -30,24 +30,19 @@ export class FiscalYearService {
   async getStatus(companyId: string) {
     const current = currentBsFiscalYear();
     const { startAd: currentStart } = fiscalYearAdRange(current);
-    const prevYearNum = parseInt(current.split('-')[0], 10) - 1;
-    const previous = `${prevYearNum}-${String(prevYearNum + 1).slice(-2)}`;
 
     const closes = await this.prisma.fiscalYearClose.findMany({
       where: { companyId },
       orderBy: { fiscalYear: 'desc' },
     });
-    // A reopened year is open again — it must not block re-closing the same
-    // fiscal year once it's genuinely ready.
-    const activelyClosedYears = new Set(closes.filter((c) => !c.reopenedAt).map((c) => c.fiscalYear));
-
-    const previousClosed = activelyClosedYears.has(previous);
-    const previousEnded = isFiscalYearEnded(previous);
+    // The year to close next: the oldest one that has ended and is not closed.
+    const target = await this.nextYearToClose(companyId);
     let preview: { fiscalYear: string; totalIncome: number; totalExpense: number; netProfit: number } | null = null;
-    if (previousEnded && !previousClosed) {
-      const totals = await this.computePnlTotals(companyId);
-      preview = { fiscalYear: previous, ...totals };
+    if (target) {
+      const { totalIncome, totalExpense, netProfit } = await this.computePnlTotals(companyId, target);
+      preview = { fiscalYear: target, totalIncome, totalExpense, netProfit };
     }
+    const latestClosed = closes.find((c) => !c.reopenedAt)?.fiscalYear ?? null;
 
     return {
       currentFiscalYear: current,
@@ -59,19 +54,38 @@ export class FiscalYearService {
         totalExpense: Number(c.totalExpense),
         netProfit: Number(c.netProfit),
         reopenedAt: c.reopenedAt,
+        // Only the latest closed year can be reopened (later years were closed on top of it).
+        canReopen: !c.reopenedAt && c.fiscalYear === latestClosed,
       })),
-      closeable: previewIsCloseable(previousEnded, previousClosed),
+      closeable: !!target,
       preview,
     };
   }
 
-  // Every Income/Expense account's net balance right now — since a prior
-  // close (if any) already zeroed them out, "all-time cumulative" and
-  // "since the last close" are the same query. No date filtering needed.
-  private async computePnlTotals(companyId: string) {
+  // Oldest fiscal year that has ended, has entries, and is not closed — years
+  // are closed in order. null when there is nothing to close.
+  private async nextYearToClose(companyId: string): Promise<string | null> {
+    const first = await this.prisma.ledgerEntry.findFirst({ where: { companyId }, orderBy: { dateAd: 'asc' }, select: { dateAd: true } });
+    if (!first) return null;
+    const closed = new Set((await this.prisma.fiscalYearClose.findMany({ where: { companyId, reopenedAt: null }, select: { fiscalYear: true } })).map((c) => c.fiscalYear));
+    let y = parseInt(bsFiscalYearOfAd(first.dateAd).split('-')[0], 10);
+    const currentStart = parseInt(currentBsFiscalYear().split('-')[0], 10);
+    for (; y < currentStart; y++) {
+      const fy = `${y}-${String(y + 1).slice(-2)}`;
+      if (!closed.has(fy) && isFiscalYearEnded(fy)) return fy;
+    }
+    return null;
+  }
+
+  // Every Income/Expense account's net balance at the END of `fiscalYear`:
+  // only entries dated up to its last day count (this year's sales must not
+  // be swept into last year). Earlier years were already closed to zero, so
+  // "everything up to that day" is that year's profit.
+  private async computePnlTotals(companyId: string, fiscalYear: string) {
+    const { endAd } = fiscalYearAdRange(fiscalYear);
     const grouped = await this.prisma.ledgerEntry.groupBy({
       by: ['accountId'],
-      where: { companyId, referenceType: { not: 'TRANSACTION_MEMO' } },
+      where: { companyId, referenceType: { not: 'TRANSACTION_MEMO' }, dateAd: { lte: endAd } },
       _sum: { debit: true, credit: true },
     });
     const accounts = await this.prisma.ledgerAccount.findMany({
@@ -121,9 +135,11 @@ export class FiscalYearService {
     }
     const already = await this.prisma.fiscalYearClose.findUnique({ where: { companyId_fiscalYear: { companyId, fiscalYear } } });
     if (already && !already.reopenedAt) throw new BadRequestException(`Fiscal year ${fiscalYear} is already closed`);
+    const target = await this.nextYearToClose(companyId);
+    if (target && target !== fiscalYear) throw new BadRequestException(`Close ${target} first — years are closed in order`);
 
-    const { totalIncome, totalExpense, netProfit, lines } = await this.computePnlTotals(companyId);
-    const { endAd } = fiscalYearAdRange(fiscalYear);
+    const { totalIncome, totalExpense, netProfit, lines } = await this.computePnlTotals(companyId, fiscalYear);
+    const { startAd, endAd } = fiscalYearAdRange(fiscalYear);
     const retainedEarnings = await this.posting.getOrCreateSystemAccount(companyId, 'Retained Earnings', 'EQUITY');
 
     const close = await this.prisma.$transaction(async (tx) => {
@@ -133,10 +149,10 @@ export class FiscalYearService {
       const record = already
         ? await tx.fiscalYearClose.update({
             where: { id: already.id },
-            data: { closedAt: new Date(), closedByUserId: userId, totalIncome, totalExpense, netProfit, reopenedAt: null, reopenedByUserId: null },
+            data: { closedAt: new Date(), closedByUserId: userId, totalIncome, totalExpense, netProfit, startAd, endAd, reopenedAt: null, reopenedByUserId: null },
           })
         : await tx.fiscalYearClose.create({
-            data: { companyId, fiscalYear, closedByUserId: userId, totalIncome, totalExpense, netProfit },
+            data: { companyId, fiscalYear, closedByUserId: userId, totalIncome, totalExpense, netProfit, startAd, endAd },
           });
 
       for (const line of lines) {
@@ -189,6 +205,10 @@ export class FiscalYearService {
     const close = await this.prisma.fiscalYearClose.findUnique({ where: { companyId_fiscalYear: { companyId, fiscalYear } } });
     if (!close) throw new NotFoundException(`Fiscal year ${fiscalYear} was never closed`);
     if (close.reopenedAt) throw new BadRequestException(`Fiscal year ${fiscalYear} is already reopened`);
+    const later = await this.prisma.fiscalYearClose.findFirst({ where: { companyId, reopenedAt: null, fiscalYear: { gt: fiscalYear } }, select: { fiscalYear: true } });
+    if (later) throw new BadRequestException(`Reopen ${later.fiscalYear} first — only the latest closed year can be reopened`);
+    // The reversal is dated on the year's last day, so the year's profit comes back to that year (not this one).
+    const { endAd } = fiscalYearAdRange(fiscalYear);
 
     const closingEntries = await this.prisma.ledgerEntry.findMany({
       where: { companyId, referenceType: 'FISCAL_YEAR_CLOSE', referenceId: close.id },
@@ -209,7 +229,7 @@ export class FiscalYearService {
           debitAccountId: wasDebit ? retainedEarnings.id : entry.accountId,
           creditAccountId: wasDebit ? entry.accountId : retainedEarnings.id,
           amount,
-          dateAd: new Date().toISOString(),
+          dateAd: endAd.toISOString(),
           description: `Reopen fiscal year ${fiscalYear} — reversing close`,
           referenceType: 'FISCAL_YEAR_CLOSE_REOPEN',
           referenceId: close.id,
@@ -237,8 +257,4 @@ export class FiscalYearService {
 
     return { fiscalYear, reopenedAt: new Date() };
   }
-}
-
-function previewIsCloseable(previousEnded: boolean, previousClosed: boolean) {
-  return previousEnded && !previousClosed;
 }

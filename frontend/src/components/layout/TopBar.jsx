@@ -4,11 +4,12 @@ import { useTheme } from 'next-themes';
 import { api, apiAuth } from '@/api/adapter';
 import { notificationsApi, companyApi } from '@/api';
 import { fileUrl } from '@/lib/fileUrl';
+import { expiryTimerDelay } from '@/lib/subscription';
 import {
   Search, Bell, Settings, LogOut, Building2, ChevronDown, Plus, Menu,
   Wrench, Calculator, RefreshCw, CalendarDays, UserCircle, CalendarCheck,
   UsersRound, Banknote, Sun, Moon, X, Package, Users, UserCheck, Globe,
-  Sparkles, AlertTriangle, ShieldCheck, Send, HelpCircle,
+  Sparkles, AlertTriangle, ShieldCheck, Send, HelpCircle, Clock,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -21,7 +22,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { getActiveCompanyId, setActiveCompanyId, isCompanyAccessible } from '@/lib/companyContext';
+import { getActiveCompanyId, setActiveCompanyId, clearActiveCompany, isCompanyAccessible } from '@/lib/companyContext';
+import { onCompaniesChanged } from '@/lib/companyEvents';
 import { getTodayBS } from '@/lib/nepaliDate';
 import { useRole } from '@/lib/useRole';
 
@@ -37,6 +39,14 @@ const ROLE_LABEL_KEY = {
 
 export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
   const navigate = useNavigate();
+  const [planNoticeDismissed, setPlanNoticeDismissed] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem('easybooks:plan-notice-dismissed') || '[]'); } catch { return []; }
+  });
+  const dismissPlanNotice = (key) => setPlanNoticeDismissed((list) => {
+    const next = [...list, key];
+    try { sessionStorage.setItem('easybooks:plan-notice-dismissed', JSON.stringify(next)); } catch { /* private mode */ }
+    return next;
+  });
   const { isAdmin, isAccountant, isSuperAdmin, canViewPayroll } = useRole();
   const { t, i18n } = useTranslation();
   const { resolvedTheme, setTheme } = useTheme();
@@ -63,6 +73,9 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
 
   useEffect(() => {
     loadData();
+    // Company created / deleted / renamed / switched elsewhere (Settings):
+    // reload the dropdown instead of waiting for a page refresh.
+    return onCompaniesChanged(() => { loadData(); });
   }, []);
 
   useEffect(() => {
@@ -92,8 +105,9 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       });
     };
 
-    const delay = expirationTime - Date.now();
-    if (delay <= 0) {
+    const delay = expiryTimerDelay(expirationTime);
+    if (delay === null) return undefined; // too far off to time — see expiryTimerDelay
+    if (delay === 0) {
       showExpiryModal();
       return undefined;
     }
@@ -163,6 +177,8 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       let resolved = activeId ? companyList.find(c => c.id === activeId) : null;
       if (activeId && !resolved) {
         resolved = await api.Company.get(activeId).catch(() => null);
+        // Gone (deleted) — forget it instead of showing a dead company.
+        if (!resolved) clearActiveCompany();
       }
       // Deliberately NOT nulled out when inaccessible (deactivated/expired) —
       // SUPER_ADMIN bypasses CompanyAccessGuard entirely and needs to keep
@@ -187,9 +203,23 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     if (!resolved) {
       resolved = companyList.find(isCompanyAccessible) || companyList[0] || null;
       if (resolved) setActiveCompanyId(resolved.id);
+      else clearActiveCompany();
     }
     setActiveCompany(resolved);
     if (resolved && isCompanyAccessible(resolved)) {
+      loadSearchData(resolved, me);
+    }
+    // Pre-load unread count so the badge is right before the dropdown ever opens
+    if (import.meta.env.VITE_ENABLE_NOTIFICATIONS === 'true') {
+      notificationsApi.unreadCount()
+        .then(res => setUnreadCount(res?.data ?? 0))
+        .catch(() => {});
+    }
+  }
+
+  function loadSearchData(resolved = activeCompanyRef.current, me = user) {
+    if (!resolved || !isCompanyAccessible(resolved)) return;
+    {
       // Pre-load search data in background — Clients/Vendors/Inventory are
       // business-ERP-only modules (don't exist for school companies) and are
       // also role-gated to STAFF/ACCOUNTANT/ADMIN, so skip entirely for school
@@ -206,12 +236,6 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
           setSearchData({ clients: cls, vendors: vens, inventory: inv });
         }).catch(() => {});
       }
-    }
-    // Pre-load unread count so the badge is right before the dropdown ever opens
-    if (import.meta.env.VITE_ENABLE_NOTIFICATIONS === 'true') {
-      notificationsApi.unreadCount()
-        .then(res => setUnreadCount(res?.data ?? 0))
-        .catch(() => {});
     }
   }
 
@@ -291,10 +315,13 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     if (n.link) navigate(n.link);
   }
 
+  // Every page holds data loaded for the company it opened with, so switching
+  // reloads the app on the dashboard (a page's own screen may not exist in
+  // the other company, e.g. school vs business).
   function switchCompany(company) {
     setActiveCompany(company);
     setActiveCompanyId(company.id);
-    window.location.reload();
+    window.location.href = '/';
   }
 
   function handleCompanyClick(company) {
@@ -386,6 +413,8 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     ACCESS_SUSPENDED: { Icon: AlertTriangle, bg: 'bg-red-50', color: 'text-red-500' },
     ACCESS_RESTORED: { Icon: ShieldCheck, bg: 'bg-green-50', color: 'text-green-500' },
     SUBSCRIPTION_RENEWAL_REQUESTED: { Icon: Send, bg: 'bg-blue-50', color: 'text-blue-500' },
+    // Bills to pay / money to collect: due soon or overdue (nightly).
+    BILL_DUE: { Icon: Clock, bg: 'bg-amber-50', color: 'text-amber-600' },
   };
 
   function timeAgo(iso) {
@@ -402,6 +431,13 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
   const activeCompanyIsActive = activeCompany?.is_active ?? activeCompany?.isActive;
   const activeCompanyExpiresAt = activeCompany?.subscription_expires_at ?? activeCompany?.subscriptionExpiresAt;
   const activeCompanyIsAccessible = isCompanyAccessible(activeCompany);
+  // Plan running out soon (admin only): the free trial, or a bought plan in
+  // its last 7 days. Dismissible for the session.
+  const planDaysLeft = activeCompanyExpiresAt ? Math.ceil((new Date(activeCompanyExpiresAt).getTime() - Date.now()) / 86400000) : null;
+  const planIsTrial = (activeCompany?.planStatus ?? activeCompany?.plan_status) === 'TRIAL';
+  const planNoticeKey = activeCompany ? `easybooks:plan-notice:${activeCompany.id}:${activeCompanyExpiresAt}` : '';
+  const showPlanNotice = isAdmin && !isSuperAdmin && activeCompanyIsAccessible && planDaysLeft != null && planDaysLeft > 0
+    && (planIsTrial || planDaysLeft <= 7) && !planNoticeDismissed.includes(planNoticeKey);
 
   return (
     <>
@@ -424,9 +460,12 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     >
       {/* Left side */}
       <div className="flex items-center gap-3">
+        {/* Phones: opens the sidebar */}
         <button
+          type="button"
           onClick={onMobileMenuToggle}
-          className="hidden"
+          aria-label="Menu"
+          className="md:hidden -ml-1 rounded-md p-2 hover:bg-muted"
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -492,11 +531,12 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       </div>
 
       {/* Right side */}
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1 md:gap-2">
         {/* Tools */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground">
+            {/* Phones: hidden to keep the bar on screen (the tools are desktop helpers) */}
+            <Button variant="ghost" size="icon" className="hidden md:inline-flex text-muted-foreground hover:text-foreground">
               <Wrench className="w-4 h-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -523,7 +563,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
         {canViewPayroll && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground">
+              <Button variant="ghost" size="icon" className="hidden md:inline-flex text-muted-foreground hover:text-foreground">
                 <UsersRound className="w-4 h-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -546,7 +586,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
           variant="ghost"
           size="icon"
           onClick={() => navigate('/help')}
-          className="text-muted-foreground hover:text-foreground"
+          className="hidden md:inline-flex text-muted-foreground hover:text-foreground"
           title={t('guide.ui.helpBadge', { defaultValue: 'Help & Guide' })}
           data-tour="help"
         >
@@ -611,7 +651,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => setSearchOpen(true)}
+            onClick={() => { loadSearchData(); setSearchOpen(true); }}
             className="text-muted-foreground hover:text-foreground"
           >
             <Search className="w-4 h-4" />
@@ -635,7 +675,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
           variant="ghost"
           size="icon"
           onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-          className="text-muted-foreground hover:text-foreground"
+          className="hidden md:inline-flex text-muted-foreground hover:text-foreground"
         >
           {resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </Button>
@@ -739,6 +779,27 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
         </DropdownMenu>
       </div>
     </header>
+
+    {showPlanNotice && (
+      <div className={`px-4 lg:px-6 py-1.5 border-b flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${planIsTrial && planDaysLeft > 7 ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+        <Clock className="w-4 h-4 shrink-0" />
+        <span className="font-medium">
+          {planIsTrial
+            ? (planDaysLeft === 1
+              ? t('subscription.bannerTrialOne', { defaultValue: 'Free trial: last day.' })
+              : t('subscription.bannerTrial', { n: planDaysLeft, defaultValue: 'Free trial: {{n}} days left.' }))
+            : (planDaysLeft === 1
+              ? t('subscription.bannerPlanOne', { defaultValue: 'Your plan expires tomorrow.' })
+              : t('subscription.bannerPlan', { n: planDaysLeft, defaultValue: 'Your plan expires in {{n}} days.' }))}
+        </span>
+        <button type="button" className="underline font-medium" onClick={() => navigate('/settings', { state: { tab: 'subscription' } })}>
+          {planIsTrial ? t('subscription.bannerChoosePlan', { defaultValue: 'Choose a plan' }) : t('subscription.bannerRenew', { defaultValue: 'Renew' })}
+        </button>
+        <button type="button" className="ml-auto opacity-70 hover:opacity-100" aria-label={t('subscription.dismiss', { defaultValue: 'Dismiss' })} onClick={() => dismissPlanNotice(planNoticeKey)}>
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    )}
 
     {/* Suspended/expired banner — the company stays fully visible (name,
         cached data, nav) per design: losing access shouldn't feel like the

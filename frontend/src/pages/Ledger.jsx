@@ -21,11 +21,13 @@ import EmptyState from '../components/EmptyState';
 import { useRole } from '@/lib/useRole';
 import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/components/ui/use-toast';
+import { ledgerTabFor } from '@/lib/ledgerTabs';
+import VoucherLedger from '../components/ledger/VoucherLedger';
 
-// Maps a tab key to the underlying LedgerAccount.accountType it holds — kept in
-// sync with createAccount()'s accountTypeMap, which is what actually sets this
-// field when a party account is created.
-const TAB_ACCOUNT_TYPE = { purchase: 'LIABILITY', sales: 'INCOME', expense: 'EXPENSE' };
+// Bills & entries (default) or the account balances; remembered per browser.
+const MODE_KEY = 'ledger.mode';
+const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'accounts' ? 'accounts' : 'bills'; } catch { return 'bills'; } };
+const saveMode = (m) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode — fine */ } };
 
 export default function Ledger() {
   const { t } = useTranslation();
@@ -35,7 +37,6 @@ export default function Ledger() {
   const isSchool = user?.defaultCompany?.businessType === 'SCHOOL';
   const { toast } = useToast();
   const [accounts, setAccounts] = useState([]);
-  const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('purchase');
   const [search, setSearch] = useState('');
@@ -44,6 +45,9 @@ export default function Ledger() {
   const [showNewAccount, setShowNewAccount] = useState(false);
   const [selectedAccount, setSelectedAccount] = useState(null); // single click — selection only
   const [showAccountDetail, setShowAccountDetail] = useState(null); // double click — opens detail
+  const [mode, setModeState] = useState(readMode); // 'bills' | 'accounts'
+  const setMode = (m) => { setModeState(m); saveMode(m); };
+  const [entriesVersion, setEntriesVersion] = useState(0); // bumps after a save so the open account reloads
   const [showNewEntry, setShowNewEntry] = useState(false);
 
   // Context menu (right-click)
@@ -158,15 +162,14 @@ export default function Ledger() {
     // only the party-specific accounts a user created by hand, matched by their
     // underlying accountType (purchase=LIABILITY, sales=INCOME, expense=EXPENSE) —
     // see createAccount()'s accountTypeMap below.
-    const [allAccs, ents] = await Promise.all([
-      api.LedgerAccount.filter({ company_id: companyId }),
-      api.LedgerEntry.filter({ company_id: companyId }, '-created_date', 50),
-    ]);
-    const visibleAccounts = activeTab === 'system'
-      ? allAccs.filter(a => a.is_system)
-      : allAccs.filter(a => !a.is_system && (a.account_type || '').toUpperCase() === TAB_ACCOUNT_TYPE[activeTab]);
+    // An account's entries are loaded when it is opened (FloatingAccountDetail),
+    // all of them, paged — not the company's latest 50.
+    const allAccs = await api.LedgerAccount.filter({ company_id: companyId });
+    // The app's own accounts appear with the work that fills them (e.g.
+    // Purchase Expenses / Accounts Payable under Purchase) — see ledgerTabs.js.
+    const visibleAccounts = allAccs.filter(a => ledgerTabFor(a) === activeTab);
     setAccounts(visibleAccounts);
-    setEntries(ents);
+    setEntriesVersion(v => v + 1);
     setAllAccounts(allAccs);
     setLoading(false);
   }
@@ -267,9 +270,6 @@ export default function Ledger() {
   // When ADMIN searches and gets no results, offer hidden account lookup
   const searchIsEmpty = search.trim().length > 0 && filteredAccounts.length === 0;
 
-  const accountEntries = showAccountDetail
-    ? [...entries.filter(e => e.account_id === showAccountDetail.id)].reverse()
-    : [];
 
   // Fixed / Variable for expense accounts — feeds the dashboard's expense split.
   const costBehaviorColumn = {
@@ -291,7 +291,14 @@ export default function Ledger() {
 
   const accountColumns = [
     { key: 'account_name', label: t('ledger.accountName', { defaultValue: 'Account Name' }), filterValue: colFilters.account_name, onFilterChange: v => setCol('account_name', v), render: (row) => (
-      <span className="font-medium text-foreground">{row.account_name}</span>
+      <span className="font-medium text-foreground">
+        {row.account_name}
+        {row.is_system && (
+          <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground" title={t('ledger.autoAccountHint', { defaultValue: 'Kept up to date automatically by bills, payments and payroll' })}>
+            {t('ledger.autoAccount', { defaultValue: 'Auto' })}
+          </span>
+        )}
+      </span>
     )},
     { key: 'contact_name', label: t('ledger.contact', { defaultValue: 'Contact' }), filterValue: colFilters.contact_name, onFilterChange: v => setCol('contact_name', v) },
     { key: 'contact_phone', label: t('ledger.phone', { defaultValue: 'Phone' }) },
@@ -335,6 +342,37 @@ export default function Ledger() {
     }))
     .filter(g => g.accounts.length > 0);
 
+  const modeSwitch = (
+    <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={t('ledger.view', { defaultValue: 'View' })}>
+      {[['bills', t('ledger.modeBills', { defaultValue: 'Bills & entries' })], ['accounts', t('ledger.modeChartOfAccounts', { defaultValue: 'Chart of accounts' })]].map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => setMode(key)}
+          className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${mode === key ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  // Default view: the bills themselves (one row per bill), each opening to
+  // its Dr/Cr lines — see VoucherLedger.
+  if (mode === 'bills') {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <PageHeader
+          title={t('ledger.title', { defaultValue: 'Ledger' })}
+          subtitle={t('ledger.subtitleBills', { defaultValue: 'Every bill and its accounting entries — click a row to see its Dr/Cr lines' })}
+        >
+          {modeSwitch}
+        </PageHeader>
+        <VoucherLedger />
+      </div>
+    );
+  }
+
   if (loading) return <PageLoader />;
 
   return (
@@ -346,14 +384,16 @@ export default function Ledger() {
         onSearchChange={setSearch}
         onAdd={activeTab === 'system' ? undefined : () => setShowNewAccount(true)}
         addLabel={t('ledger.newAccount', { defaultValue: 'New Account' })}
-      />
+      >
+        {modeSwitch}
+      </PageHeader>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="bg-secondary">
           <TabsTrigger value="purchase">{t('ledger.purchaseAccount', { defaultValue: 'Purchase Account' })}</TabsTrigger>
           <TabsTrigger value="sales">{t('ledger.salesAccount', { defaultValue: 'Sales Account' })}</TabsTrigger>
           <TabsTrigger value="expense">{t('ledger.expensesAccount', { defaultValue: 'Expenses Account' })}</TabsTrigger>
-          <TabsTrigger value="system">{t('ledger.systemAccounts', { defaultValue: 'System Accounts' })}</TabsTrigger>
+          <TabsTrigger value="system">{t('ledger.cashBankOther', { defaultValue: 'Cash, Bank & Other' })}</TabsTrigger>
         </TabsList>
 
         <TabsContent value={activeTab} className="mt-4">
@@ -361,10 +401,10 @@ export default function Ledger() {
             <EmptyState
               icon={BookOpen}
               title={activeTab === 'system'
-                ? t('ledger.noSystemAccountsYet', { defaultValue: 'No system accounts yet' })
+                ? t('ledger.noCashBankYet', { defaultValue: 'Nothing here yet' })
                 : t('ledger.noAccountsYet', { defaultValue: 'No accounts yet' })}
               description={activeTab === 'system'
-                ? t('ledger.noSystemAccountsYetHint', { defaultValue: 'These are created automatically the first time a Transaction, Payroll, or Cheque posts to the ledger.' })
+                ? t('ledger.noCashBankYetHint', { defaultValue: 'Cash in Hand, Bank Account, wages and taxes owed appear here automatically the first time money moves.' })
                 : t('ledger.noAccountsYetHint', { defaultValue: 'Add your first ledger account to start tracking balances.' })}
               action={activeTab === 'system' ? undefined : (
                 <Button onClick={() => setShowNewAccount(true)}>
@@ -583,7 +623,7 @@ export default function Ledger() {
       {showAccountDetail && (
         <FloatingAccountDetail
           account={showAccountDetail}
-          entries={accountEntries}
+          refreshKey={entriesVersion}
           onClose={() => { setShowAccountDetail(null); setShowNewEntry(false); }}
           showNewEntry={showNewEntry}
           setShowNewEntry={setShowNewEntry}

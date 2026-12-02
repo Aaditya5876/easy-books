@@ -9,6 +9,7 @@ import { PinoLoggerModule } from '../../core/utils/logger';
 import { BullRootModule, QUEUES_ENABLED } from '../../core/queue/bull.client';
 import { AuthModule } from './identity-admin/auth.module';
 import { CompanyModule } from './identity-admin/company.module';
+import { SubscriptionModule } from './identity-admin/subscription.module';
 import { UserModule } from './identity-admin/user.module';
 import { AuditLogModule } from './identity-admin/audit-log.module';
 import { RecycleBinModule } from './identity-admin/recycle-bin.module';
@@ -31,6 +32,7 @@ import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { SalesModule } from './business/sales.module';
 import { PurchaseModule } from './business/purchase.module';
 import { PaymentModule } from './business/payment.module';
+import { TdsModule } from './business/tds.module';
 import { CreditDebitNoteModule } from './business/credit-debit-note.module';
 import { ClientModule } from './business/client.module';
 import { VendorModule } from './business/vendor.module';
@@ -62,10 +64,12 @@ import { PrismaService } from '../../core/db/psql/prisma.client';
     PinoLoggerModule,
     AuthModule,
     CompanyModule,
+    SubscriptionModule,
     InventoryModule,
     SalesModule,
     PurchaseModule,
     PaymentModule,
+    TdsModule,
     CreditDebitNoteModule,
     EmployeeModule,
     AttendanceModule,

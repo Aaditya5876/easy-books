@@ -137,20 +137,4 @@ export const VAT_RATE = 0.13;
 export const SSF_EMPLOYEE_RATE = 0.11; // 11% of basic salary
 export const SSF_EMPLOYER_RATE = 0.20; // 20% of basic salary
 
-// PIT slabs (Nepal Personal Income Tax — married/unmarried)
-// These are approximate — exact slabs are per IRD Nepal
-export const PIT_SLABS_UNMARRIED = [
-  { upTo: 500000, rate: 0.01 },
-  { upTo: 700000, rate: 0.10 },
-  { upTo: 1000000, rate: 0.20 },
-  { upTo: 2000000, rate: 0.30 },
-  { upTo: Infinity, rate: 0.36 },
-];
-
-export const PIT_SLABS_MARRIED = [
-  { upTo: 600000, rate: 0.01 },
-  { upTo: 800000, rate: 0.10 },
-  { upTo: 1100000, rate: 0.20 },
-  { upTo: 2100000, rate: 0.30 },
-  { upTo: Infinity, rate: 0.36 },
-];
+// Income tax slabs live in @easy-books/shared (income-tax.ts), FY 2083/84.

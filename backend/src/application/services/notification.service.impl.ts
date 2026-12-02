@@ -38,6 +38,9 @@ const CATEGORY_BY_TYPE: Partial<Record<NotificationType, PreferenceCategory>> = 
   LEAVE_REQUEST: 'reminders',
   PAYROLL_PAID: 'reminders',
   SYSTEM_AUTOMATION: 'system',
+  BILL_DUE: 'reminders',
+  // Settings → Notifications → Transaction Alerts promises expiring bank guarantees.
+  BANK_GUARANTEE_EXPIRING: 'transactions',
 };
 
 @Injectable()

@@ -37,19 +37,42 @@ export const inventoryApi = {
 // Sales
 export const salesApi = {
   list: () => apiClient.get('/api/v1/sales', { params: { companyId: companyId() } }),
+  // Dashboard reminder: overdue and due-this-week money clients still owe.
+  toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/sales', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/sales/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
+  // { amount, paymentMethod, dateAd, referenceNumber? } — pass { idempotencyKey } so a retry never records it twice.
+  recordPayment: (id: string, data: object, config?: object) =>
+    apiClient.post(`/api/v1/sales/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
 };
 
 // Purchases
 export const purchaseApi = {
   list: () => apiClient.get('/api/v1/purchases', { params: { companyId: companyId() } }),
+  // Dashboard reminder: overdue and due-this-week bills still to pay.
+  toPay: () => apiClient.get('/api/v1/purchases/to-pay', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/purchases/${id}`, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/purchases', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/purchases/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/purchases/${id}`, { params: { companyId: companyId() } }),
+  // { amount, paymentMethod, dateAd, referenceNumber? } — pass { idempotencyKey } so a retry never records it twice.
+  recordPayment: (id: string, data: object, config?: object) =>
+    apiClient.post(`/api/v1/purchases/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
+};
+
+// Returns against a bill: credit notes (sales) and debit notes (purchases).
+// create body: { salesOrderId | purchaseOrderId, dateAd, reason, lines?: [{ orderItemId, quantity }], amount?, refund?: { amount, paymentMethod } }
+export const creditNoteApi = {
+  listForBill: (salesOrderId: string) => apiClient.get('/api/v1/credit-notes', { params: { companyId: companyId(), salesOrderId } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/credit-notes', data, { ...config, params: { companyId: companyId() } }),
+  cancel: (id: string) => apiClient.patch(`/api/v1/credit-notes/${id}/cancel`, {}, { params: { companyId: companyId() } }),
+};
+export const debitNoteApi = {
+  listForBill: (purchaseOrderId: string) => apiClient.get('/api/v1/debit-notes', { params: { companyId: companyId(), purchaseOrderId } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/debit-notes', data, { ...config, params: { companyId: companyId() } }),
+  cancel: (id: string) => apiClient.patch(`/api/v1/debit-notes/${id}/cancel`, {}, { params: { companyId: companyId() } }),
 };
 
 // Clients
@@ -59,6 +82,8 @@ export const clientApi = {
   create: (data: object, config?: object) => apiClient.post('/api/v1/clients', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/clients/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/clients/${id}`, { params: { companyId: companyId() } }),
+  // Opening balance, bills, payments and returns with a running balance.
+  statement: (id: string) => apiClient.get(`/api/v1/clients/${id}/statement`, { params: { companyId: companyId() } }),
 };
 
 // Vendors
@@ -68,6 +93,8 @@ export const vendorApi = {
   create: (data: object, config?: object) => apiClient.post('/api/v1/vendors', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/vendors/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/vendors/${id}`, { params: { companyId: companyId() } }),
+  // Opening balance, bills, payments and returns with a running balance.
+  statement: (id: string) => apiClient.get(`/api/v1/vendors/${id}/statement`, { params: { companyId: companyId() } }),
 };
 
 // Employees
@@ -125,7 +152,10 @@ export const payrollApi = {
   calculate: (employeeId: string, month: string) =>
     apiClient.post('/api/v1/payroll/calculate', { companyId: companyId(), employeeId, month }),
   process: (month: string) => apiClient.post('/api/v1/payroll/process', { companyId: companyId(), month }),
-  markPaid: (id: string) => apiClient.patch(`/api/v1/payroll/${id}/mark-paid`, {}, { params: { companyId: companyId() } }),
+  // pay: { paymentMethod: CASH | BANK_TRANSFER | QR, bankAccountId? }
+  markPaid: (id: string, pay: object = {}) => apiClient.patch(`/api/v1/payroll/${id}/mark-paid`, pay, { params: { companyId: companyId() } }),
+  // "Pay all": every worked-out, not-on-hold payslip of the month.
+  payMonth: (month: string, pay: object = {}) => apiClient.post('/api/v1/payroll/pay-month', { month, ...pay }, { params: { companyId: companyId() } }),
   setHold: (id: string, isOnHold: boolean, holdReason?: string) =>
     apiClient.patch(`/api/v1/payroll/${id}/hold`, { isOnHold, holdReason }, { params: { companyId: companyId() } }),
   adjust: (id: string, otherDeductions: number) =>
@@ -134,10 +164,23 @@ export const payrollApi = {
 };
 
 // Ledger
+// TDS kept back (e-TDS report) and tax deposited with IRD.
+export const tdsApi = {
+  report: (month: string) => apiClient.get('/api/v1/tds/report', { params: { companyId: companyId(), month } }),
+  deposit: (data: object, config?: object) => apiClient.post('/api/v1/tds/deposit', data, { ...(config || {}), params: { companyId: companyId() } }),
+};
+
 export const ledgerApi = {
+  // Bills / expenses / cash book with totals, and one voucher's Dr/Cr lines.
+  vouchers: {
+    list: (params: { kind: string; month?: string; q?: string; status?: string; page?: number; pageSize?: number }) => apiClient.get('/api/v1/ledger/vouchers', { params: { companyId: companyId(), ...params } }),
+    detail: (refType: string, refId: string) => apiClient.get('/api/v1/ledger/vouchers/detail', { params: { companyId: companyId(), refType, refId } }),
+  },
   accounts: {
     list: () => apiClient.get('/api/v1/ledger/accounts', { params: { companyId: companyId() } }),
     get: (id: string) => apiClient.get(`/api/v1/ledger/accounts/${id}`, { params: { companyId: companyId() } }),
+    // The account's own entries with the party of each line (paged, searchable).
+    entries: (id: string, params: { q?: string; page?: number; pageSize?: number } = {}) => apiClient.get(`/api/v1/ledger/accounts/${id}/entries`, { params: { companyId: companyId(), ...params } }),
     create: (data: object, config?: object) => apiClient.post('/api/v1/ledger/accounts', data, config),
     update: (id: string, data: object) => apiClient.put(`/api/v1/ledger/accounts/${id}`, data, { params: { companyId: companyId() } }),
     remove: (id: string) => apiClient.delete(`/api/v1/ledger/accounts/${id}`, { params: { companyId: companyId() } }),
@@ -174,7 +217,8 @@ export const quotationApi = {
   create: (data: object, config?: object) => apiClient.post('/api/v1/quotations', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/quotations/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/quotations/${id}`, { params: { companyId: companyId() } }),
-  convert: (id: string) => apiClient.post(`/api/v1/quotations/${id}/convert`, {}, { params: { companyId: companyId() } }),
+  // body: { dueDate?, tdsRate?, acceptExpired? } — see the backend convertToSalesOrder.
+  convert: (id: string, body: object = {}) => apiClient.post(`/api/v1/quotations/${id}/convert`, body, { params: { companyId: companyId() } }),
 };
 
 // Memos
@@ -187,6 +231,44 @@ export const memoApi = {
 };
 
 // Bank Accounts
+// Fixed assets: bought through a purchase bill, depreciated by "Run depreciation", sold / scrapped by Dispose.
+export const fixedAssetApi = {
+  list: () => apiClient.get('/api/v1/fixed-assets', { params: { companyId: companyId() } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/fixed-assets', data, { ...config, params: { companyId: companyId() } }),
+  update: (id: string, data: object) => apiClient.patch(`/api/v1/fixed-assets/${id}`, data, { params: { companyId: companyId() } }),
+  remove: (id: string) => apiClient.delete(`/api/v1/fixed-assets/${id}`, { params: { companyId: companyId() } }),
+  previewDepreciation: (asOfDateAd: string) =>
+    apiClient.get('/api/v1/fixed-assets/depreciation/preview', { params: { companyId: companyId(), asOfDateAd } }),
+  runDepreciation: (asOfDateAd: string) =>
+    apiClient.post('/api/v1/fixed-assets/run-depreciation', { asOfDateAd }, { params: { companyId: companyId() } }),
+  runs: () => apiClient.get('/api/v1/fixed-assets/depreciation/runs', { params: { companyId: companyId() } }),
+  undoLastRun: () => apiClient.post('/api/v1/fixed-assets/depreciation/undo-last', {}, { params: { companyId: companyId() } }),
+  dispose: (id: string, data: object) => apiClient.post(`/api/v1/fixed-assets/${id}/dispose`, data, { params: { companyId: companyId() } }),
+};
+
+// Bank guarantees given (our bank, margin + commission) and received (a vendor's bank).
+export const bankGuaranteeApi = {
+  list: (params: { direction?: string; status?: string } = {}) =>
+    apiClient.get('/api/v1/bank-guarantees', { params: { companyId: companyId(), ...params } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/bank-guarantees', data, { ...config, params: { companyId: companyId() } }),
+  update: (id: string, data: object) => apiClient.patch(`/api/v1/bank-guarantees/${id}`, data, { params: { companyId: companyId() } }),
+  extend: (id: string, data: { expiryDateAd: string; commission?: number }) =>
+    apiClient.post(`/api/v1/bank-guarantees/${id}/extend`, data, { params: { companyId: companyId() } }),
+  release: (id: string) => apiClient.post(`/api/v1/bank-guarantees/${id}/release`, {}, { params: { companyId: companyId() } }),
+  expire: (id: string) => apiClient.post(`/api/v1/bank-guarantees/${id}/expire`, {}, { params: { companyId: companyId() } }),
+  claim: (id: string, data: { amount: number; dateAd?: string; bankAccountId?: string }) =>
+    apiClient.post(`/api/v1/bank-guarantees/${id}/claim`, data, { params: { companyId: companyId() } }),
+};
+
+// Cheques from bill payments and transactions: In hand / Issued → Deposited → Cleared, or Bounced / Cancelled.
+export const chequeApi = {
+  list: (params: { isReceivable?: boolean; status?: string; bankAccountId?: string } = {}) =>
+    apiClient.get('/api/v1/cheques', { params: { companyId: companyId(), ...params } }),
+  // status: DEPOSITED | CLEARED | BOUNCED | CANCELLED; bankAccountId for deposit / clear.
+  setStatus: (id: string, data: { status: string; bankAccountId?: string; notes?: string }) =>
+    apiClient.patch(`/api/v1/cheques/${id}/status`, data, { params: { companyId: companyId() } }),
+};
+
 export const bankAccountApi = {
   list: () => apiClient.get('/api/v1/bank-accounts', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/bank-accounts/${id}`, { params: { companyId: companyId() } }),
@@ -277,9 +359,21 @@ export const companyApi = {
   // SUPER_ADMIN only — set (ISO string) or clear (null) a company's automatic subscription expiry.
   setSubscriptionExpiry: (id: string, expiresAt: string | null) => apiClient.patch(`/api/v1/companies/${id}/subscription`, { expiresAt }),
   // ADMIN only — "Request Renewal" button shown once a company loses access. Notifies every SUPER_ADMIN.
-  requestRenewal: (id: string) => apiClient.post(`/api/v1/companies/${id}/request-renewal`),
+  // Optional wish: { period: 'QUARTERLY', planTier: 'STANDARD' } (Settings → Subscription).
+  requestRenewal: (id: string, wish?: { period?: string; planTier?: string }) => apiClient.post(`/api/v1/companies/${id}/request-renewal`, wish ?? {}),
   // ADMIN only — claim the one-time three-day extension after expiry.
   extendSubscription: (id: string) => apiClient.post(`/api/v1/companies/${id}/extend-subscription`),
+};
+
+// OneBook plans. Keyed on the company id (not the companyId param) so an admin
+// whose plan ran out can still open Settings → Subscription.
+export const subscriptionApi = {
+  get: (id: string) => apiClient.get(`/api/v1/subscriptions/company/${id}`),
+  // SUPER_ADMIN only from here down.
+  prices: () => apiClient.get('/api/v1/subscriptions/prices'),
+  updatePrice: (priceId: string, data: object) => apiClient.put(`/api/v1/subscriptions/prices/${priceId}`, data),
+  activate: (id: string, data: object) => apiClient.post(`/api/v1/subscriptions/company/${id}/activate`, data),
+  renew: (id: string, data: object) => apiClient.post(`/api/v1/subscriptions/company/${id}/renew`, data),
 };
 
 // File Upload
@@ -582,7 +676,8 @@ export const usersApi = {
   remove: (userId: string, cid: string) =>
     apiClient.delete(`/api/v1/users/${userId}`, { params: { companyId: cid } }),
   // SUPER_ADMIN only — sales-led onboarding: new company + its first ADMIN login.
-  provisionClient: (data: { companyName: string; businessType: string; adminName: string; adminEmail: string; enabledModules?: string[] }) =>
+  // plan (optional): the client already paid — start on that plan instead of the free trial.
+  provisionClient: (data: { companyName: string; businessType: string; adminName: string; adminEmail: string; enabledModules?: string[]; units?: string[]; plan?: object }) =>
     apiClient.post('/api/v1/users/provision-client', data),
   // SUPER_ADMIN only — how many companies this user may self-serve create.
   updateMaxCompanies: (userId: string, maxCompanies: number) =>
@@ -660,8 +755,16 @@ export const aiApi = {
 // Day Book / Party Statement / Balance Sheet / Cash Flow exist on the backend
 // but have no frontend consumer right now.
 
+// Financial statements from the books. Dates are AD 'YYYY-MM-DD'.
 export const reportsApi = {
-  trialBalance: () => apiClient.get('/api/v1/reports/trial-balance', { params: { companyId: companyId() } }),
+  trialBalance: (asOf?: string) => apiClient.get('/api/v1/reports/trial-balance', { params: { companyId: companyId(), asOf } }),
+  balanceSheet: (asOf?: string, compareAsOf?: string) => apiClient.get('/api/v1/reports/balance-sheet', { params: { companyId: companyId(), asOf, compareAsOf } }),
+  profitAndLoss: (from: string, to: string, compareFrom?: string, compareTo?: string) =>
+    apiClient.get('/api/v1/reports/profit-and-loss', { params: { companyId: companyId(), from, to, compareFrom, compareTo } }),
+  cashFlow: (from: string, to: string) => apiClient.get('/api/v1/reports/cash-flow', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
+  dayBook: (from: string, to: string) => apiClient.get('/api/v1/reports/day-book', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
+  vatRegister: (from: string, to: string) => apiClient.get('/api/v1/reports/vat-register', { params: { companyId: companyId(), from, to } }),
+  monthlyProfit: (from: string, to: string) => apiClient.get('/api/v1/reports/monthly-profit', { params: { companyId: companyId(), from, to } }),
 };
 
 export const fiscalYearApi = {

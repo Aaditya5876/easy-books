@@ -60,7 +60,6 @@ export function toQuotationPayload(form, { isEdit = false, converted = false } =
     clientAddress: text(form.client_address),
     clientPanVat: text(form.client_pan),
     dateAd: day(form.date_ad),
-    quotationNumber: text(form.quotation_number) || '',
     paymentMethod: String(form.payment_type || 'cash').toUpperCase(),
     isVat: !!form.is_vat,
     items: quotationItems(form.items),
@@ -93,4 +92,11 @@ export function quotationToForm(q) {
     items: items.length ? items : [{ description: '', quantity: 1, unit: 'Piece', unit_price: 0, total: 0 }],
     labor_items: labor,
   };
+}
+
+// Still open but past its Valid Until date (the last valid day still counts).
+// `today` is YYYY-MM-DD in the shop's own date (defaults to this browser's).
+export function isQuotationExpired(q, today = new Date().toLocaleDateString('en-CA')) {
+  if (!q?.valid_until || q.status !== 'ACTIVE') return false;
+  return String(q.valid_until).slice(0, 10) < today;
 }

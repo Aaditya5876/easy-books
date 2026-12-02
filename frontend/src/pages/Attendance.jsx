@@ -1,3 +1,4 @@
+import { toast } from 'sonner';
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -61,11 +62,18 @@ export default function Attendance() {
   }
 
   async function save() {
-    await api.Attendance.create({ ...form, company_id: companyId });
+    // The server refuses future dates and days outside someone's employment — say why.
+    try {
+      await api.Attendance.create({ ...form, company_id: companyId });
+    } catch (err) {
+      const m = err?.response?.data?.message;
+      toast.error(typeof m === 'string' ? m : t('attendance.saveFailed', { defaultValue: 'Could not save the attendance' }));
+      return;
+    }
     setForm({
       employee_id: '',
       employee_name: '',
-      date: new Date().toISOString().split('T')[0],
+      date: new Date().toLocaleDateString('en-CA'),
       check_in_time: '',
       check_out_time: '',
       status: 'PRESENT',

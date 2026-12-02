@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toQuotationPayload, quotationToForm, quotationTotal } from './quotations';
+import { toQuotationPayload, quotationToForm, quotationTotal, isQuotationExpired } from './quotations';
 
 const form = {
   task_id: '', client_name: ' Hari Stores ', client_contact: '980', client_address: '', client_pan: '123',
@@ -17,7 +17,8 @@ describe('quotation payload', () => {
     expect(toQuotationPayload(form)).toEqual({
       remark: 'QUOTED', description: 'Valid 30 days', validUntil: null,
       clientName: 'Hari Stores', clientContact: '980', clientAddress: null, clientPanVat: '123',
-      dateAd: '2026-11-16', quotationNumber: 'QT-1', paymentMethod: 'CHEQUE', isVat: true,
+      // No quotationNumber: the server numbers quotations.
+      dateAd: '2026-11-16', paymentMethod: 'CHEQUE', isVat: true,
       items: [{ description: 'Brake pad', quantity: 2, unit: 'Piece', unitPrice: 500 }],
       laborItems: [{ description: 'Fitting', amount: 300 }],
       totalAmount: 1469,
@@ -46,5 +47,18 @@ describe('quotation payload', () => {
     });
     expect(f.items[0]).toMatchObject({ unit: 'Piece', total: 1000 });
     expect(quotationTotal({ ...f, is_vat: false })).toBe(1150);
+  });
+});
+
+describe('isQuotationExpired (past Valid Until, still open)', () => {
+  const today = '2026-11-29';
+  it('the day after Valid Until it is expired; on the day itself it is not', () => {
+    expect(isQuotationExpired({ status: 'ACTIVE', valid_until: '2026-11-28T00:00:00.000Z' }, today)).toBe(true);
+    expect(isQuotationExpired({ status: 'ACTIVE', valid_until: '2026-11-29' }, today)).toBe(false);
+  });
+  it('no date, already billed, or marked expired by hand: not "date expired"', () => {
+    expect(isQuotationExpired({ status: 'ACTIVE', valid_until: null }, today)).toBe(false);
+    expect(isQuotationExpired({ status: 'CONVERTED', valid_until: '2026-01-01' }, today)).toBe(false);
+    expect(isQuotationExpired({ status: 'EXPIRED', valid_until: '2026-01-01' }, today)).toBe(false);
   });
 });

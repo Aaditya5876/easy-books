@@ -3,9 +3,19 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
-import { adToBs } from '@easy-books/shared';
+import { nextDocumentNumber } from '../../../core/utils/doc-number';
+import { NotificationServiceImpl } from './notification.service.impl';
+import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
+import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
+import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
+import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
+import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
+import { resolveClientTx } from '../../../core/utils/bill-party';
+import { createBillJobTx } from '../../../core/utils/task-number';
+import { recordPaymentChequeTx } from '../../../core/utils/cheques';
 
 interface OrderItem {
   inventoryItemId?: string;
@@ -27,21 +37,23 @@ interface CreateSalesOrderInput {
   dateAd: string;
   isVat: boolean;
   laborCharges?: number;
-  paymentMethod?: string;
   issuedBy?: string;
   notes?: string;
   attachments?: unknown; // [{ url }] from /api/v1/upload — see core/utils/bill-attachments.ts
   items: OrderItem[];
+  // Received on the spot? Missing = udharo. See core/utils/bill-payment.ts (parsePayNow).
+  payment?: unknown;
+  // "Also create a workflow job" — a job filled from this bill, saved with it.
+  createJob?: boolean;
+  // TDS % the customer keeps back when paying (see core/utils/tax-input.ts).
+  tdsRate?: unknown;
+  // When what is still owed is due.
+  dueDate?: unknown;
 }
 
-interface RecordPaymentInput {
+interface RecordPaymentInput extends Record<string, unknown> {
   companyId: string;
   salesOrderId: string;
-  amount: number;
-  paymentMethod: string;
-  referenceNumber?: string;
-  dateAd: string;
-  notes?: string;
 }
 
 @Injectable()
@@ -49,6 +61,7 @@ export class SalesServiceImpl {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
+    private readonly notifications: NotificationServiceImpl,
   ) {}
 
   async findAll(companyId: string, filters?: { status?: string; clientId?: string }) {
@@ -67,7 +80,7 @@ export class SalesServiceImpl {
   async findOne(id: string, companyId: string) {
     const order = await this.prisma.salesOrder.findFirst({
       where: { id, companyId },
-      include: { items: true, payments: true, client: true },
+      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, client: true },
     });
     if (!order) throw new NotFoundException('Sales order not found');
     return order;
@@ -80,25 +93,46 @@ export class SalesServiceImpl {
     const { companyId, items, isVat, laborCharges = 0, ...rest } = dto;
 
     if (!items || items.length === 0) throw new BadRequestException('Order must have at least one item');
+    if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
+    const payNow = parsePayNow(dto.payment);
+    const dateAd = parseDate(dto.dateAd, 'Bill date');
+    const tdsRate = parseTdsRate(dto.tdsRate);
+    // Received in full: nothing is owed, so there is no due date.
+    const dueDate = payNow.type === 'FULL' ? null : parseDueDate(dto.dueDate, dateAd);
     await assertTaskLink(this.prisma, companyId, rest.taskId);
 
     // ── Validate stock availability ────────────────────────────────────────────
     await this.validateStock(companyId, items);
     const attachmentUrls = billAttachmentUrls(companyId, dto.attachments);
 
-    // ── Generate invoice number ────────────────────────────────────────────────
-    const invoiceNumber = await this.generateInvoiceNumber(companyId);
-
     // ── Calculate totals ──────────────────────────────────────────────────────
     const { computedItems, subtotal, discountTotal } = this.computeItems(items);
     const vatAmount = isVat ? Number(((subtotal - discountTotal + laborCharges) * VAT_RATE).toFixed(2)) : 0;
     const totalAmount = Number((subtotal - discountTotal + laborCharges + vatAmount).toFixed(2));
-
-    const dateAd = new Date(dto.dateAd);
+    // A customer who keeps back TDS pays the total less the TDS.
+    const tdsAmount = billTds({ totalAmount, vatAmount, tdsRate });
+    const netReceivable = round2(totalAmount - tdsAmount);
+    const receivedNow = payNowAmount(payNow, netReceivable); // refuses receiving more than the customer owes
     const dateBs = adToBs(dateAd);
 
+    // ── Generate invoice number ────────────────────────────────────────────────
+    const invoiceNumber = await this.generateInvoiceNumber(companyId);
+
     // ── Create order + items in one transaction ────────────────────────────────
+    const moves: (StockMove | null)[] = [];
     const order = await this.prisma.$transaction(async (tx) => {
+      // Anyone who still owes us must be a tracked client; a fully paid
+      // walk-in sale doesn't create one.
+      const client = await resolveClientTx(tx, companyId, {
+        id: rest.clientId, name: rest.clientName, contact: rest.clientContact, address: rest.clientAddress, panVat: rest.clientPanVat,
+      }, receivedNow < netReceivable - 0.005);
+      const taskId = dto.createJob
+        ? await createBillJobTx(tx, companyId, {
+            kind: 'SALE', number: invoiceNumber, partyType: 'CLIENT', partyId: client.id, partyName: client.name,
+            partyContact: rest.clientContact, items: computedItems, totalAmount,
+          })
+        : rest.taskId;
+
       const created = await tx.salesOrder.create({
         data: {
           companyId,
@@ -112,14 +146,17 @@ export class SalesServiceImpl {
           vatAmount,
           totalAmount,
           paidAmount: 0,
+          tdsRate,
+          tdsAmount,
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, client.paymentTerms),
           status: 'PENDING',
-          taskId: rest.taskId,
-          clientId: rest.clientId,
-          clientName: rest.clientName,
+          taskId,
+          clientId: client.id,
+          clientName: client.name,
           clientContact: rest.clientContact,
           clientAddress: rest.clientAddress,
           clientPanVat: rest.clientPanVat,
-          paymentMethod: (rest.paymentMethod ?? 'CASH') as any,
+          paymentMethod: payNow.type === 'CREDIT' ? 'CREDIT' : payNow.paymentMethod,
           issuedBy: rest.issuedBy,
           notes: rest.notes,
           items: {
@@ -134,11 +171,10 @@ export class SalesServiceImpl {
       // pass the earlier check and drive stock negative.
       for (const item of computedItems) {
         if (item.inventoryItemId) {
-          const taken = await tx.inventoryItem.updateMany({
-            where: { id: item.inventoryItemId, companyId, quantity: { gte: item.quantity } },
-            data: { quantity: { decrement: item.quantity } },
-          });
-          if (taken.count === 0) throw new BadRequestException(`Not enough stock for "${item.description}"`);
+          moves.push(await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: -item.quantity, label: item.description,
+            reason: `Sale #${invoiceNumber} — ${client.name}`, date: dateAd,
+          }));
         }
       }
 
@@ -155,57 +191,99 @@ export class SalesServiceImpl {
 
       // Ledger in the same transaction: a bill without its ledger entries (or
       // entries without a bill) can never be left behind.
+      // DR Accounts Receivable / CR Sales, then (if received now) DR Cash|Bank / CR Accounts Receivable.
       await this.ledgerPosting.postSalesOrder(companyId, created.id, tx);
+      if (payNow.type !== 'CREDIT' && receivedNow > 0) {
+        await this.applyPaymentTx(tx, companyId, created.id, {
+          amount: receivedNow, paymentMethod: payNow.paymentMethod, dateAd, referenceNumber: payNow.referenceNumber,
+          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate,
+        });
+      }
       if (inTx) await inTx(tx, created);
 
-      return created;
+      return tx.salesOrder.findUniqueOrThrow({ where: { id: created.id }, include: { items: true, payments: true } });
     }, { timeout: 15000 });
 
+    await notifyLowStock(this.notifications, companyId, moves);
     return order;
   }
 
+  // Dashboard reminder: money clients still owe — overdue and due within a
+  // week, with totals (see core/utils/bills-due.ts).
+  async toCollect(companyId: string) {
+    const bills = await this.prisma.salesOrder.findMany({
+      where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } },
+      select: { id: true, invoiceNumber: true, clientName: true, clientId: true, dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true, returnedAmount: true },
+    });
+    const today = nepalToday();
+    const rows = withDue(bills, today).map((b) => ({
+      id: b.id, invoiceNumber: b.invoiceNumber, clientName: b.clientName, clientId: b.clientId,
+      dueDate: b.dueDate, due: b.due, daysLeft: b.daysLeft, daysOverdue: b.daysOverdue,
+    }));
+    return { today, ...bucketDue(rows) };
+  }
+
   async recordPayment(dto: RecordPaymentInput) {
+    const payment = parseBillPayment(dto);
     const order = await this.prisma.salesOrder.findFirst({
-      where: { id: dto.salesOrderId, companyId: dto.companyId },
+      where: { id: dto.salesOrderId, companyId: dto.companyId, deletedAt: null },
     });
     if (!order) throw new NotFoundException('Sales order not found');
     // Early, friendly check; the authoritative one is inside the transaction.
-    if (Number(order.paidAmount) + dto.amount > Number(order.totalAmount) + 0.005) {
-      throw new BadRequestException('Payment exceeds order total');
-    }
+    tdsForBillPayment(order, payment.amount);
 
-    return this.prisma.$transaction(async (tx) => {
-      // Increment (not "set to what I read"): the row stays locked until this
-      // transaction ends, so a racing payment waits and then sees this one.
-      const after = await tx.salesOrder.update({
-        where: { id: dto.salesOrderId },
-        data: { paidAmount: { increment: dto.amount } },
-        select: { paidAmount: true, totalAmount: true },
-      });
-      const paid = Number(after.paidAmount);
-      const total = Number(after.totalAmount);
-      if (paid > total + 0.005) throw new BadRequestException('Payment exceeds order total');
-      await tx.salesOrder.update({
-        where: { id: dto.salesOrderId },
-        data: { status: (paid >= total - 0.005 ? 'COMPLETED' : 'PARTIALLY_PAID') as any },
-      });
+    return this.prisma.$transaction((tx) => this.applyPaymentTx(tx, dto.companyId, order.id, payment));
+  }
 
-      const p = await tx.payment.create({
-        data: {
-          companyId: dto.companyId,
-          salesOrderId: dto.salesOrderId,
-          amount: dto.amount,
-          paymentMethod: dto.paymentMethod as any,
-          referenceNumber: dto.referenceNumber,
-          dateAd: new Date(dto.dateAd),
-          dateBs: adToBs(new Date(dto.dateAd)),
-          notes: dto.notes,
-        },
-      });
-
-      await this.ledgerPosting.postPaymentReceived(dto.companyId, p.id, tx);
-      return p;
+  // Adds a received payment to a bill: Paid goes up, the status follows the
+  // money, and the ledger gets DR Cash (or Bank) / CR Accounts Receivable.
+  // `amount` is the cash received; TDS the customer keeps back is on top of it
+  // (shared tdsForPayment) — DR TDS Receivable, tax already paid for us.
+  private async applyPaymentTx(tx: Prisma.TransactionClient, companyId: string, salesOrderId: string, payment: BillPayment) {
+    // Take the row lock first (held until this transaction ends), then work
+    // out the TDS from what is really there — a racing payment waits.
+    const bill = await tx.salesOrder.update({
+      where: { id: salesOrderId },
+      data: { updatedAt: new Date() },
+      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true, clientName: true, invoiceNumber: true },
     });
+    const { tds, settles } = tdsForBillPayment(bill, payment.amount);
+    const paid = round2(Number(bill.paidAmount) + settles);
+    await tx.salesOrder.update({
+      where: { id: salesOrderId },
+      data: { paidAmount: paid, tdsWithheld: { increment: tds }, status: billStatus(paid, netOfReturns(bill).totalAmount) },
+    });
+
+    // Which of the company's banks (the only one is picked when not chosen).
+    // A customer's cheque gets its bank when it is deposited (Cheques page).
+    const bankAccountId = payment.paymentMethod === 'CHEQUE' && !payment.bankAccountId
+      ? null
+      : await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, payment.bankAccountId, payment.paymentMethod);
+    const p = await tx.payment.create({
+      data: {
+        companyId,
+        salesOrderId,
+        amount: payment.amount,
+        tdsAmount: tds,
+        paymentMethod: payment.paymentMethod,
+        referenceNumber: payment.referenceNumber,
+        bankAccountId,
+        dateAd: payment.dateAd,
+        dateBs: adToBs(payment.dateAd),
+        notes: payment.notes,
+      },
+    });
+
+    // Paid by cheque: tracked until it clears (Cheques page); a bounce undoes this payment.
+    if (payment.paymentMethod === 'CHEQUE') {
+      await recordPaymentChequeTx(tx, companyId, {
+        paymentId: p.id, received: true, chequeNumber: payment.referenceNumber!, partyName: bill.clientName,
+        amount: payment.amount, chequeDate: payment.chequeDate ?? payment.dateAd, issueDate: payment.dateAd, bankAccountId,
+        referenceType: 'SALES_ORDER', referenceId: salesOrderId, billNumber: bill.invoiceNumber,
+      });
+    }
+    await this.ledgerPosting.postPaymentReceived(companyId, p.id, tx);
+    return p;
   }
 
   async update(id: string, companyId: string, data: any) {
@@ -216,14 +294,43 @@ export class SalesServiceImpl {
     // Only descriptive fields are editable: totals, paidAmount and status are
     // derived from items and recorded payments, never taken from the request.
     const edit: any = {};
-    for (const k of ['clientId', 'clientName', 'clientContact', 'clientAddress', 'clientPanVat', 'paymentMethod', 'notes']) {
+    for (const k of ['clientName', 'clientContact', 'clientAddress', 'clientPanVat', 'notes']) {
       if (data?.[k] !== undefined) edit[k] = data[k];
+    }
+    if (data?.clientId !== undefined) {
+      if (data.clientId) {
+        const client = await this.prisma.client.findFirst({ where: { id: data.clientId, companyId, deletedAt: null }, select: { id: true } });
+        if (!client) throw new BadRequestException('Client not found in this company');
+      }
+      edit.clientId = data.clientId || null;
     }
     if (data?.dateAd) {
       edit.dateAd = new Date(data.dateAd);
       edit.dateBs = adToBs(edit.dateAd);
     }
-    return this.prisma.salesOrder.update({ where: { id }, data: edit });
+    if (data?.dueDate !== undefined) {
+      edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+      edit.dueReminder = null; // a new due date: reminders start over
+    }
+    // The bill's ledger entries follow its date and party name (money can't
+    // change here, so nothing else in the ledger needs to). Payments keep
+    // their own dates.
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.salesOrder.update({ where: { id }, data: edit });
+      if (edit.dateAd) {
+        await tx.ledgerEntry.updateMany({
+          where: { companyId, referenceType: 'SALES_ORDER', referenceId: id },
+          data: { dateAd: edit.dateAd, dateBs: edit.dateBs },
+        });
+      }
+      if (edit.clientName !== undefined && edit.clientName !== order.clientName) {
+        await tx.ledgerEntry.updateMany({
+          where: { companyId, referenceType: 'SALES_ORDER', referenceId: id, description: `Sales Invoice #${order.invoiceNumber} — ${order.clientName}` },
+          data: { description: `Sales Invoice #${order.invoiceNumber} — ${updated.clientName}` },
+        });
+      }
+      return updated;
+    });
   }
 
   async remove(id: string, companyId: string) {
@@ -235,14 +342,18 @@ export class SalesServiceImpl {
     if (['COMPLETED', 'PARTIALLY_PAID'].includes(order.status)) {
       throw new BadRequestException('Cannot delete an order that has payments recorded');
     }
+    if (await this.prisma.creditNote.count({ where: { companyId, salesOrderId: id, status: { not: 'CANCELLED' } } })) {
+      throw new BadRequestException('This bill has credit notes — cancel them first');
+    }
 
-    // Restore stock and soft-delete
+    // Restore stock, take its ledger entries back out, and soft-delete
     await this.prisma.$transaction(async (tx) => {
+      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'SALES_ORDER', id);
       for (const item of order.items) {
         if (item.inventoryItemId) {
-          await tx.inventoryItem.update({
-            where: { id: item.inventoryItemId },
-            data: { quantity: { increment: Number(item.quantity) } },
+          await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: Number(item.quantity), label: item.description,
+            reason: `Sale #${order.invoiceNumber} deleted — stock put back`,
           });
         }
       }
@@ -252,34 +363,10 @@ export class SalesServiceImpl {
 
   // ─── Private helpers ──────────────────────────────────────────────────────────
 
+  // INV/2083-84/0001 (JBL/2083-84/0001 with an abbreviation), restarting each fiscal year.
   private async generateInvoiceNumber(companyId: string): Promise<string> {
-    const todayBsStr = adToBs(new Date());
-    const bsYear = parseInt(todayBsStr.split('-')[0]);
-    const bsMonth = parseInt(todayBsStr.split('-')[1]);
-    const fyStart = bsMonth >= 4 ? bsYear : bsYear - 1;
-    const currentFiscalYear = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
-
-    const updated = await (this.prisma.$transaction as any)(async (tx: any) => {
-      const company = await tx.company.findUnique({
-        where: { id: companyId },
-        select: { abbreviation: true, invoiceSequence: true, sequenceFiscalYear: true },
-      });
-      if (!company) throw new BadRequestException('Company not found');
-      const needsReset = company.sequenceFiscalYear !== currentFiscalYear;
-      return tx.company.update({
-        where: { id: companyId },
-        data: {
-          invoiceSequence: needsReset ? 1 : { increment: 1 },
-          sequenceFiscalYear: currentFiscalYear,
-        },
-        select: { abbreviation: true, invoiceSequence: true },
-      });
-    }, { isolationLevel: 'Serializable' });
-
-    const abbr = (updated.abbreviation ?? 'INV').toUpperCase();
-    const seq = String(updated.invoiceSequence).padStart(4, '0');
-
-    return `${abbr}/${currentFiscalYear}/${seq}`;
+    const n = await nextDocumentNumber(this.prisma, companyId, 'invoice');
+    return `${n.abbreviation ?? 'INV'}/${n.fy}/${n.seq}`;
   }
 
   private async validateStock(companyId: string, items: OrderItem[]) {
@@ -311,7 +398,8 @@ export class SalesServiceImpl {
       discountTotal += discountAmount;
 
       return {
-        inventoryItemId: item.inventoryItemId ?? null,
+        // '' from a form line that isn't a stock item means "no stock item".
+        inventoryItemId: item.inventoryItemId || null,
         description: item.description,
         quantity: item.quantity,
         unit: item.unit,

@@ -37,8 +37,9 @@ export class QuotationController {
   @Roles('ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Convert a quotation to a sales order' })
   @ApiQuery({ name: 'companyId', required: true })
-  convertToSalesOrder(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.convertToSalesOrder(id, companyId);
+  convertToSalesOrder(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: Record<string, unknown> = {}) {
+    // Optional: { dueDate, tdsRate, acceptExpired } — see QuotationServiceImpl.convertToSalesOrder.
+    return this.service.convertToSalesOrder(id, companyId, body ?? {});
   }
 
   @Put(':id')
