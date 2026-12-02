@@ -1,833 +1,410 @@
-import { useState, useEffect, useMemo } from 'react';
-import { api } from '@/api/adapter';
-import { getActiveCompanyId } from '@/lib/companyContext';
-import { useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { reportsApi } from '@/api';
-import { bsMonthName } from '@/lib/periods';
+import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import {
-  BarChart, Bar, LineChart, Line, AreaChart, Area,
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend,
-  ResponsiveContainer, PieChart, Pie, Cell, ComposedChart,
+  Bar, BarChart, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
+import { reportsApi } from '@/api';
+import PageHeader from '../components/shared/PageHeader';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { apiErrorMessage } from '@/lib/bills';
+import { cn } from '@/lib/utils';
+import {
+  bsMonthName, capToToday, fiscalYearOfBs, fiscalYearOptions, fiscalYearPeriod, monthPeriod, monthsOfFiscalYear,
+  todayAd, todayBs,
+} from '@/lib/periods';
 
-// ─── Color palette ────────────────────────────────────────────────────────────
+// Reports & Analysis: charts worked out on the server from the books, bills,
+// payments and stock (GET /reports/analysis + /reports/monthly-profit), for a
+// fiscal year, a BS month or any dates. Who owes whom and slow stock are as of today.
 const COLORS = {
-  income:  'hsl(160, 60%, 45%)',
-  expense: 'hsl(0, 84%, 60%)',
-  profit:  'hsl(217, 71%, 53%)',
-  primary: 'hsl(217, 71%, 53%)',
-  amber:   'hsl(38, 92%, 50%)',
-  violet:  'hsl(280, 65%, 60%)',
+  income: 'hsl(160, 60%, 40%)',
+  expense: 'hsl(0, 72%, 55%)',
+  profit: 'hsl(217, 71%, 50%)',
+  last: 'hsl(217, 25%, 70%)',
 };
-const PIE_COLORS = [
-  'hsl(217,71%,53%)',
-  'hsl(160,60%,45%)',
-  'hsl(38,92%,50%)',
-  'hsl(0,84%,60%)',
-  'hsl(280,65%,60%)',
-];
-const AGING_COLORS = [
-  'hsl(160,60%,45%)',
-  'hsl(38,92%,50%)',
-  'hsl(38,70%,50%)',
-  'hsl(0,84%,60%)',
-];
-const STATUS_COLORS = {
-  pending:  COLORS.primary,
-  sent:     COLORS.amber,
-  accepted: COLORS.income,
-  rejected: COLORS.expense,
-  expired:  'hsl(0,0%,60%)',
+// Not due yet → 90+ days late: green to red.
+const AGING_COLORS = ['hsl(160,55%,42%)', 'hsl(45,90%,48%)', 'hsl(30,90%,52%)', 'hsl(12,80%,52%)', 'hsl(0,72%,45%)'];
+
+const npr = (v) => `NPR ${(Number(v) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+// Axis ticks: 15k, 2.5L, 1.2Cr
+const short = (v) => {
+  const a = Math.abs(v);
+  if (a >= 1e7) return `${+(v / 1e7).toFixed(1)}Cr`;
+  if (a >= 1e5) return `${+(v / 1e5).toFixed(1)}L`;
+  if (a >= 1e3) return `${+(v / 1e3).toFixed(0)}k`;
+  return String(v);
 };
+const trim = (s, n = 16) => (s && s.length > n ? `${s.slice(0, n)}…` : s);
 
-// ─── Loading skeleton ──────────────────────────────────────────────────────────
-function LoadingSkeleton() {
-  return (
-    <div className="space-y-6">
-      {[...Array(3)].map((_, i) => (
-        <div key={i} className="grid grid-cols-2 gap-6">
-          {[0, 1].map(j => (
-            <div key={j} className="glass-card rounded-xl p-6 h-72 animate-pulse bg-muted/30" />
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ─── Section header ────────────────────────────────────────────────────────────
-function SectionHeader({ title }) {
-  return (
-    <div className="flex items-center gap-2 mb-4">
-      <div className="w-1 h-5 bg-primary rounded-full" />
-      <h2 className="text-base font-semibold">{title}</h2>
-    </div>
-  );
-}
-
-// ─── Empty state ───────────────────────────────────────────────────────────────
-function EmptyChart() {
-  return (
-    <div className="flex items-center justify-center h-[200px] text-muted-foreground text-sm">
-      No data for this period
-    </div>
-  );
-}
-
-// ─── Shared tooltip formatter ──────────────────────────────────────────────────
-const nprFormatter = (v) => `NPR ${Number(v).toLocaleString()}`;
-
-// ─── Date range filter helper ──────────────────────────────────────────────────
-// The period of the range buttons as AD dates, up to today.
-function rangeDates(range) {
-  const now = new Date();
-  const iso = (d) => d.toLocaleDateString('en-CA');
-  const to = iso(now);
-  if (range === 'month') return { from: iso(new Date(now.getFullYear(), now.getMonth(), 1)), to };
-  if (range === 'quarter') return { from: iso(new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1)), to };
-  if (range === 'year') return { from: iso(new Date(now.getFullYear(), 0, 1)), to };
-  return { from: '2000-01-01', to };
-}
-
-function makeFilterByRange(range) {
-  return function filterByRange(items, dateKey = 'date_ad') {
-    const now = new Date();
-    return items.filter(item => {
-      if (!item[dateKey]) return range === 'all';
-      const d = new Date(item[dateKey]);
-      if (range === 'month')   return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-      if (range === 'quarter') {
-        const q = Math.floor(now.getMonth() / 3);
-        return Math.floor(d.getMonth() / 3) === q && d.getFullYear() === now.getFullYear();
-      }
-      if (range === 'year') return d.getFullYear() === now.getFullYear();
-      return true;
-    });
-  };
-}
-
-// ─── Main component ────────────────────────────────────────────────────────────
 export default function Reports() {
-  const [range, setRange]             = useState('month');
-  const [loading, setLoading]         = useState(true);
-  const [sales, setSales]             = useState([]);
-  const [purchases, setPurchases]     = useState([]);
-  const [transactions, setTransactions] = useState([]);
-  const [inventory, setInventory]     = useState([]);
-  const [quotations, setQuotations]   = useState([]);
+  const { t } = useTranslation();
+  const [mode, setMode] = useState('fy'); // fy | month | custom
+  const [fy, setFy] = useState(fiscalYearOfBs(todayBs()));
+  const [month, setMonth] = useState(todayBs().slice(0, 7));
+  const [custom, setCustom] = useState({ from: fiscalYearPeriod(fiscalYearOfBs(todayBs())).from, to: todayAd() });
+  const period = useMemo(() => {
+    if (mode === 'month') return capToToday(monthPeriod(month));
+    if (mode === 'custom') return custom;
+    return capToToday(fiscalYearPeriod(fy));
+  }, [mode, fy, month, custom]);
 
-  const companyId = getActiveCompanyId();
+  const monthLabel = (m) => t(`tds.month${String(m).padStart(2, '0')}`, { defaultValue: bsMonthName(`2000-${String(m).padStart(2, '0')}`).split(' ')[0] });
 
-  // ── Data loading ─────────────────────────────────────────────────────────────
-  useEffect(() => {
-    async function load() {
-      if (!companyId) { setLoading(false); return; }
-      // Promise.allSettled, not Promise.all — Transaction is ACCOUNTANT/ADMIN-only
-      // on the backend, so a STAFF viewer 403s on that one call alone. With
-      // Promise.all that single rejection sinks the whole page (setLoading(false)
-      // never runs, page hangs on the skeleton forever); settle each independently
-      // so STAFF still sees every section they do have access to.
-      const [s, p, t, inv, q] = await Promise.allSettled([
-        api.SalesOrder.filter({ company_id: companyId }),
-        api.PurchaseOrder.filter({ company_id: companyId }),
-        api.Transaction.filter({ company_id: companyId }),
-        api.InventoryItem.filter({ company_id: companyId }),
-        api.Quotation.filter({ company_id: companyId }),
-      ]);
-      setSales(s.value || []);
-      setPurchases(p.value || []);
-      setTransactions(t.value || []);
-      setInventory(inv.value || []);
-      setQuotations(q.value || []);
-      setLoading(false);
-    }
-    load();
-  }, [companyId]);
-
-  // ── Range-filtered slices ─────────────────────────────────────────────────────
-  const filterByRange  = useMemo(() => makeFilterByRange(range), [range]);
-  const filteredSales  = useMemo(() => filterByRange(sales),        [sales, filterByRange]);
-  const filteredPurchases = useMemo(() => filterByRange(purchases),  [purchases, filterByRange]);
-  const filteredTx     = useMemo(() => filterByRange(transactions),  [transactions, filterByRange]);
-
-  // ════════════════════════════════════════════════════════════════════════════
-  // SECTION 1 — Profit & Loss
-  // ════════════════════════════════════════════════════════════════════════════
-
-  // Chart 1: monthly P&L — from the books (sales, purchases, returns,
-  // expenses, salaries, depreciation), not just Transactions. By BS month.
-  const plRange = useMemo(() => rangeDates(range), [range]);
-  const { data: monthlyFromBooks = [] } = useQuery({
-    queryKey: ['monthly-profit', plRange.from, plRange.to],
-    queryFn: () => reportsApi.monthlyProfit(plRange.from, plRange.to).then((r) => (Array.isArray(r.data) ? r.data : [])),
+  const { data: monthly = [] } = useQuery({
+    queryKey: ['monthly-profit', period.from, period.to],
+    queryFn: () => reportsApi.monthlyProfit(period.from, period.to).then((r) => (Array.isArray(r.data) ? r.data : [])),
+    enabled: period.from <= period.to,
   });
-  const monthlyPL = useMemo(() => monthlyFromBooks.map((m) => ({ ...m, month: bsMonthName(m.month).split(' ')[0] })), [monthlyFromBooks]);
+  const { data: a, isLoading, error } = useQuery({
+    queryKey: ['report-analysis', period.from, period.to],
+    queryFn: () => reportsApi.analysis(period.from, period.to).then((r) => r.data),
+    enabled: period.from <= period.to,
+  });
 
-  // Chart 2: profit added up month by month.
-  const cumulativeCF = useMemo(() => {
-    let running = 0;
-    return monthlyFromBooks.map((m) => {
-      running += m.profit;
-      return { date: bsMonthName(m.month).split(' ')[0], balance: running };
-    });
-  }, [monthlyFromBooks]);
+  const plData = useMemo(() => monthly.map((m) => ({ ...m, label: monthLabel(Number(m.month.split('-')[1])) })), [monthly, t]);
+  const agingLabel = (key) => ({
+    NOT_DUE: t('analysis.notDue', { defaultValue: 'Not due yet' }),
+    D1_30: t('analysis.late1_30', { defaultValue: '1–30 days late' }),
+    D31_60: t('analysis.late31_60', { defaultValue: '31–60 days late' }),
+    D61_90: t('analysis.late61_90', { defaultValue: '61–90 days late' }),
+    D90_PLUS: t('analysis.late90', { defaultValue: '90+ days late' }),
+  }[key]);
 
-  // ════════════════════════════════════════════════════════════════════════════
-  // SECTION 2 — Receivables & Payables
-  // ════════════════════════════════════════════════════════════════════════════
-
-  // Chart 3: receivable aging
-  const receivableAging = useMemo(() => {
-    const today = new Date();
-    const buckets = { '0-30 days': 0, '31-60 days': 0, '61-90 days': 0, '90+ days': 0 };
-    filteredSales.forEach(s => {
-      if (!s.date_ad) return;
-      const days   = Math.floor((today - new Date(s.date_ad)) / 86400000);
-      const amount = s.total_amount || 0;
-      if      (days <= 30) buckets['0-30 days']  += amount;
-      else if (days <= 60) buckets['31-60 days'] += amount;
-      else if (days <= 90) buckets['61-90 days'] += amount;
-      else                 buckets['90+ days']   += amount;
-    });
-    return Object.entries(buckets)
-      .map(([name, value]) => ({ name, value: Math.round(value) }))
-      .filter(b => b.value > 0);
-  }, [filteredSales]);
-
-  // Chart 4: payable aging (same logic, purchase orders)
-  const payableAging = useMemo(() => {
-    const today = new Date();
-    const buckets = { '0-30 days': 0, '31-60 days': 0, '61-90 days': 0, '90+ days': 0 };
-    filteredPurchases.forEach(p => {
-      if (!p.date_ad) return;
-      const days   = Math.floor((today - new Date(p.date_ad)) / 86400000);
-      const amount = p.total_amount || 0;
-      if      (days <= 30) buckets['0-30 days']  += amount;
-      else if (days <= 60) buckets['31-60 days'] += amount;
-      else if (days <= 90) buckets['61-90 days'] += amount;
-      else                 buckets['90+ days']   += amount;
-    });
-    return Object.entries(buckets)
-      .map(([name, value]) => ({ name, value: Math.round(value) }))
-      .filter(b => b.value > 0);
-  }, [filteredPurchases]);
-
-  // ════════════════════════════════════════════════════════════════════════════
-  // SECTION 3 — Sales Intelligence
-  // ════════════════════════════════════════════════════════════════════════════
-
-  // Chart 5: top 10 clients
-  const topClients = useMemo(() => {
-    const map = {};
-    filteredSales.forEach(s => {
-      const k = s.client_name || 'Unknown';
-      map[k] = (map[k] || 0) + (s.total_amount || 0);
-    });
-    return Object.entries(map)
-      .sort(([, a], [, b]) => b - a)
-      .slice(0, 10)
-      .map(([name, value]) => ({
-        name:  name.length > 14 ? name.slice(0, 14) + '…' : name,
-        value: Math.round(value),
-      }));
-  }, [filteredSales]);
-
-  // Chart 6: year-over-year sales (uses ALL sales, not filtered)
-  const yoySales = useMemo(() => {
-    const now      = new Date();
-    const curYear  = now.getFullYear();
-    const prevYear = curYear - 1;
-    const months   = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    return months.map((month, i) => {
-      const cur  = sales.filter(s => { const d = new Date(s.date_ad || ''); return d.getFullYear() === curYear  && d.getMonth() === i; }).reduce((acc, x) => acc + (x.total_amount || 0), 0);
-      const prev = sales.filter(s => { const d = new Date(s.date_ad || ''); return d.getFullYear() === prevYear && d.getMonth() === i; }).reduce((acc, x) => acc + (x.total_amount || 0), 0);
-      return { month, [curYear]: Math.round(cur), [prevYear]: Math.round(prev) };
-    });
-  }, [sales]);
-
-  const curYear  = new Date().getFullYear();
-  const prevYear = curYear - 1;
-
-  // Chart 7: quotation funnel (all quotations, not filtered)
-  const quotationFunnel = useMemo(() => {
-    const statuses = ['pending', 'sent', 'accepted', 'rejected', 'expired'];
-    return statuses.map(s => ({
-      status: s.charAt(0).toUpperCase() + s.slice(1),
-      statusKey: s,
-      count: quotations.filter(q => q.status === s).length,
-      value: quotations.filter(q => q.status === s).reduce((sum, q) => sum + (q.total_amount || 0), 0),
-    }));
-  }, [quotations]);
-
-  // ════════════════════════════════════════════════════════════════════════════
-  // SECTION 4 — Purchase & Vendor
-  // ════════════════════════════════════════════════════════════════════════════
-
-  // Chart 8: top 10 vendors
-  const topVendors = useMemo(() => {
-    const map = {};
-    filteredPurchases.forEach(p => {
-      const k = p.vendor_name || 'Unknown';
-      map[k] = (map[k] || 0) + (p.total_amount || 0);
-    });
-    return Object.entries(map)
-      .sort(([, a], [, b]) => b - a)
-      .slice(0, 10)
-      .map(([name, value]) => ({
-        name:  name.length > 14 ? name.slice(0, 14) + '…' : name,
-        value: Math.round(value),
-      }));
-  }, [filteredPurchases]);
-
-  // Chart 9: purchase vs sales ratio (all data)
-  const purchaseSalesRatio = useMemo(() => {
-    const map = {};
-    sales.forEach(s => {
-      const m = (s.date_ad || '').slice(0, 7);
-      if (!m) return;
-      if (!map[m]) map[m] = { month: new Date(m + '-01').toLocaleDateString('en-US', { month: 'short' }), sales: 0, purchases: 0 };
-      map[m].sales += s.total_amount || 0;
-    });
-    purchases.forEach(p => {
-      const m = (p.date_ad || '').slice(0, 7);
-      if (!m) return;
-      if (!map[m]) map[m] = { month: new Date(m + '-01').toLocaleDateString('en-US', { month: 'short' }), sales: 0, purchases: 0 };
-      map[m].purchases += p.total_amount || 0;
-    });
-    return Object.entries(map)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([, v]) => ({ ...v, sales: Math.round(v.sales), purchases: Math.round(v.purchases) }));
-  }, [sales, purchases]);
-
-  // ════════════════════════════════════════════════════════════════════════════
-  // SECTION 5 — Inventory
-  // ════════════════════════════════════════════════════════════════════════════
-
-  // Chart 10: fast vs slow movers
-  const itemMovers = useMemo(() => {
-    const map = {};
-    filteredSales.forEach(order => {
-      (order.items || []).forEach(item => {
-        const k = item.description || 'Unknown';
-        map[k] = (map[k] || 0) + (item.quantity || 0);
-      });
-    });
-    return Object.entries(map)
-      .sort(([, a], [, b]) => b - a)
-      .slice(0, 10)
-      .map(([name, qty]) => ({
-        name: name.length > 14 ? name.slice(0, 14) + '…' : name,
-        qty,
-      }));
-  }, [filteredSales]);
-
-  // Chart 11: stock at risk
-  const stockAtRisk = useMemo(() => {
-    const soldRecently = new Set();
-    const cutoff = new Date(Date.now() - 90 * 86400000);
-    sales
-      .filter(s => new Date(s.date_ad || '') > cutoff)
-      .forEach(order => { (order.items || []).forEach(item => soldRecently.add(item.description)); });
-    return inventory
-      .filter(i => !soldRecently.has(i.description) && (i.quantity || 0) * (i.unit_cost || i.unit_selling_price || 0) > 10000)
-      .map(i => ({
-        name:  i.description,
-        qty:   i.quantity,
-        value: Math.round((i.quantity || 0) * (i.unit_cost || i.unit_selling_price || 0)),
-      }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8);
-  }, [inventory, sales]);
-
-  // ════════════════════════════════════════════════════════════════════════════
-  // SECTION 6 — Payment Behaviour
-  // ════════════════════════════════════════════════════════════════════════════
-
-  // Chart 12: payment method breakdown
-  const paymentMethods = useMemo(() => {
-    const map = {};
-    filteredTx.forEach(t => {
-      const m = t.payment_method || 'Cash';
-      map[m] = (map[m] || 0) + (t.amount || 0);
-    });
-    return Object.entries(map).map(([name, value]) => ({
-      name:  name.charAt(0).toUpperCase() + name.slice(1),
-      value: Math.round(value),
-    }));
-  }, [filteredTx]);
-
-  // Chart 13: avg payment delay per client
-  const paymentDelay = useMemo(() => {
-    const clientDelays = {};
-    sales.forEach(s => {
-      if (!s.client_name || !s.date_ad) return;
-      const saleDate = new Date(s.date_ad);
-      const payment  = transactions.find(t =>
-        t.category === 'income' &&
-        t.party_name === s.client_name &&
-        new Date(t.date_ad || '') >= saleDate
-      );
-      if (payment && payment.date_ad) {
-        const delay = Math.floor((new Date(payment.date_ad) - saleDate) / 86400000);
-        if (!clientDelays[s.client_name]) clientDelays[s.client_name] = [];
-        clientDelays[s.client_name].push(delay);
-      }
-    });
-    return Object.entries(clientDelays)
-      .map(([name, delays]) => ({
-        name:    name.length > 14 ? name.slice(0, 14) + '…' : name,
-        avgDays: Math.round(delays.reduce((a, b) => a + b, 0) / delays.length),
-      }))
-      .sort((a, b) => b.avgDays - a.avgDays)
-      .slice(0, 8);
-  }, [sales, transactions]);
-
-  // ════════════════════════════════════════════════════════════════════════════
-  // RENDER
-  // ════════════════════════════════════════════════════════════════════════════
   return (
     <div className="space-y-8 animate-fade-in">
+      <PageHeader
+        title={t('analysis.title', { defaultValue: 'Reports & Analysis' })}
+        subtitle={(
+          <>
+            {t('analysis.subtitle', { defaultValue: 'How the business is doing, from your bills and books' })}{' · '}
+            <Link to="/financial-statements" className="underline">{t('analysis.fsLink', { defaultValue: 'Financial Statements' })}</Link>
+          </>
+        )}
+      />
 
-      {/* ── Page header + date range tabs ────────────────────────────────── */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-end gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Reports & Analysis</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Deep insights into your business ·{' '}
-            {/* The formal statements (P&L, Balance Sheet, Cash Flow, VAT register) */}
-            <Link to="/financial-statements" className="underline">Financial Statements</Link>
-          </p>
+          <Label className="text-xs">{t('fs.period', { defaultValue: 'Period' })}</Label>
+          <Select value={mode} onValueChange={setMode}>
+            <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="fy">{t('fs.byYear', { defaultValue: 'Fiscal year' })}</SelectItem>
+              <SelectItem value="month">{t('fs.byMonth', { defaultValue: 'Month' })}</SelectItem>
+              <SelectItem value="custom">{t('fs.byDates', { defaultValue: 'Dates' })}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-        <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-          {['month', 'quarter', 'year', 'all'].map(r => (
-            <button
-              key={r}
-              onClick={() => setRange(r)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                range === r
-                  ? 'bg-background shadow text-foreground'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {r === 'month' ? 'This Month' : r === 'quarter' ? 'This Quarter' : r === 'year' ? 'This Year' : 'All Time'}
-            </button>
-          ))}
-        </div>
+        {mode === 'fy' && (
+          <div>
+            <Label className="text-xs">{t('fs.fiscalYear', { defaultValue: 'Fiscal year' })}</Label>
+            <Select value={fy} onValueChange={setFy}>
+              <SelectTrigger className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>{fiscalYearOptions().map((y) => <SelectItem key={y} value={y}>{y}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+        )}
+        {mode === 'month' && (
+          <div>
+            <Label className="text-xs">{t('fs.month', { defaultValue: 'Month' })}</Label>
+            <Select value={month} onValueChange={setMonth}>
+              <SelectTrigger className="h-8 w-40 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {fiscalYearOptions().flatMap((y) => monthsOfFiscalYear(y)).sort().reverse().map((m) => <SelectItem key={m} value={m}>{bsMonthName(m)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {mode === 'custom' && (
+          <>
+            <div>
+              <Label className="text-xs">{t('fs.from', { defaultValue: 'From' })}</Label>
+              <Input type="date" className="h-8 text-xs" value={custom.from} max={custom.to} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} />
+            </div>
+            <div>
+              <Label className="text-xs">{t('fs.to', { defaultValue: 'To' })}</Label>
+              <Input type="date" className="h-8 text-xs" value={custom.to} max={todayAd()} onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))} />
+            </div>
+          </>
+        )}
+        <p className="text-xs text-muted-foreground pb-2">{period.from} – {period.to}</p>
       </div>
 
-      {loading ? <LoadingSkeleton /> : (
+      {error ? (
+        <p className="text-sm text-destructive">{apiErrorMessage(error, t('analysis.failed', { defaultValue: 'Could not load the reports' }))}</p>
+      ) : isLoading || !a ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {[0, 1, 2, 3].map((i) => <div key={i} className="glass-card rounded-xl h-64 animate-pulse bg-muted/30" />)}
+        </div>
+      ) : (
         <>
-
-          {/* ════════════════════════════════════════════════════════════════
-              SECTION 1 — Profit & Loss
-          ════════════════════════════════════════════════════════════════ */}
-          <section>
-            <SectionHeader title="Profit & Loss" />
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-              {/* Chart 1 — Income vs Expense vs Net Profit */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Income vs Expense vs Net Profit</p>
-                {monthlyPL.length === 0 ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={260}>
-                    <ComposedChart data={monthlyPL} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
-                      <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={v => `${(v/1000).toFixed(0)}k`} />
-                      <Tooltip formatter={nprFormatter} />
-                      <Legend />
-                      <Bar dataKey="income"  name="Income"     fill={COLORS.income}  radius={[3,3,0,0]} />
-                      <Bar dataKey="expense" name="Expense"    fill={COLORS.expense} radius={[3,3,0,0]} />
-                      <Line dataKey="profit" name="Net Profit" stroke={COLORS.profit} strokeWidth={2} dot={false} />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-
-              {/* Chart 2 — Cumulative Cash Flow */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Cumulative Profit</p>
-                {cumulativeCF.length === 0 ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={260}>
-                    <AreaChart data={cumulativeCF} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <defs>
-                        <linearGradient id="cfGradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%"  stopColor="hsl(217,71%,53%)" stopOpacity={0.15} />
-                          <stop offset="95%" stopColor="hsl(217,71%,53%)" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
-                      <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={v => `${(v/1000).toFixed(0)}k`} />
-                      <Tooltip formatter={nprFormatter} />
-                      <Area
-                        dataKey="balance"
-                        name="Profit so far"
-                        stroke="hsl(217,71%,53%)"
-                        fill="url(#cfGradient)"
-                        strokeWidth={2}
-                        dot={false}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* ════════════════════════════════════════════════════════════════
-              SECTION 2 — Receivables & Payables
-          ════════════════════════════════════════════════════════════════ */}
-          <section>
-            <SectionHeader title="Receivables & Payables" />
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-              {/* Chart 3 — Receivable Aging */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Receivable Aging</p>
-                {receivableAging.length === 0 ? <EmptyChart /> : (
-                  <>
-                    <ResponsiveContainer width="100%" height={220}>
-                      <PieChart>
-                        <Pie
-                          data={receivableAging}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={55}
-                          outerRadius={85}
-                          dataKey="value"
-                          paddingAngle={3}
-                        >
-                          {receivableAging.map((_, i) => (
-                            <Cell key={i} fill={AGING_COLORS[i % AGING_COLORS.length]} />
-                          ))}
-                        </Pie>
-                        <Tooltip formatter={nprFormatter} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                    <div className="mt-3 space-y-1">
-                      {receivableAging.map((entry, i) => (
-                        <div key={entry.name} className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1.5">
-                            <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: AGING_COLORS[i % AGING_COLORS.length] }} />
-                            {entry.name}
-                          </span>
-                          <span className="font-medium">NPR {entry.value.toLocaleString()}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Chart 4 — Payable Aging */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Payable Aging</p>
-                {payableAging.length === 0 ? <EmptyChart /> : (
-                  <>
-                    <ResponsiveContainer width="100%" height={220}>
-                      <PieChart>
-                        <Pie
-                          data={payableAging}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={55}
-                          outerRadius={85}
-                          dataKey="value"
-                          paddingAngle={3}
-                        >
-                          {payableAging.map((_, i) => (
-                            <Cell key={i} fill={AGING_COLORS[i % AGING_COLORS.length]} />
-                          ))}
-                        </Pie>
-                        <Tooltip formatter={nprFormatter} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                    <div className="mt-3 space-y-1">
-                      {payableAging.map((entry, i) => (
-                        <div key={entry.name} className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1.5">
-                            <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: AGING_COLORS[i % AGING_COLORS.length] }} />
-                            {entry.name}
-                          </span>
-                          <span className="font-medium">NPR {entry.value.toLocaleString()}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* ════════════════════════════════════════════════════════════════
-              SECTION 3 — Sales Intelligence
-          ════════════════════════════════════════════════════════════════ */}
-          <section>
-            <SectionHeader title="Sales Intelligence" />
-
-            {/* Charts 5 & 6 — top row */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-
-              {/* Chart 5 — Top 10 Clients */}
-              <div className="glass-card rounded-xl p-6 lg:col-span-1">
-                <p className="text-sm font-medium mb-4">Top 10 Clients by Revenue</p>
-                {topClients.length === 0 ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <BarChart
-                      data={topClients}
-                      layout="vertical"
-                      margin={{ top: 4, right: 16, left: 0, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} className="opacity-30" />
-                      <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={v => `${(v/1000).toFixed(0)}k`} />
-                      <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 10 }} />
-                      <Tooltip formatter={nprFormatter} />
-                      <Bar dataKey="value" name="Revenue" fill={COLORS.primary} radius={[0,3,3,0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-
-              {/* Chart 6 — Year-over-Year Sales */}
-              <div className="glass-card rounded-xl p-6 lg:col-span-2">
-                <p className="text-sm font-medium mb-4">Year-over-Year Sales</p>
-                {yoySales.every(d => d[curYear] === 0 && d[prevYear] === 0) ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <BarChart data={yoySales} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
-                      <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={v => `${(v/1000).toFixed(0)}k`} />
-                      <Tooltip formatter={nprFormatter} />
-                      <Legend />
-                      <Bar dataKey={curYear}  name={String(curYear)}  fill={COLORS.primary}           radius={[3,3,0,0]} />
-                      <Bar dataKey={prevYear} name={String(prevYear)} fill={COLORS.primary} fillOpacity={0.5} radius={[3,3,0,0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </div>
-
-            {/* Chart 7 — Quotation Funnel */}
-            <div className="glass-card rounded-xl p-6">
-              <p className="text-sm font-medium mb-4">Quotation Funnel</p>
-              {quotationFunnel.every(d => d.count === 0) ? <EmptyChart /> : (
-                <ResponsiveContainer width="100%" height={220}>
-                  <BarChart
-                    data={quotationFunnel}
-                    layout="vertical"
-                    margin={{ top: 4, right: 16, left: 0, bottom: 0 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" horizontal={false} className="opacity-30" />
-                    <XAxis type="number" tick={{ fontSize: 11 }} />
-                    <YAxis type="category" dataKey="status" width={70} tick={{ fontSize: 11 }} />
-                    <Tooltip
-                      formatter={(v, name) => {
-                        if (name === 'count') return [v, 'Count'];
-                        return [`NPR ${Number(v).toLocaleString()}`, 'Value'];
-                      }}
-                    />
+          <Section title={t('analysis.secProfit', { defaultValue: 'Profit' })}>
+            <Card
+              className="lg:col-span-2"
+              title={t('analysis.monthlyProfit', { defaultValue: 'Income, expenses and profit by month' })}
+              note={t('analysis.monthlyProfitNote', { defaultValue: 'From your books: sales after returns; costs = goods sold (stock counted), expenses, salaries and depreciation.' })}
+            >
+              {plData.length === 0 ? <Empty t={t} /> : (
+                <ResponsiveContainer width="100%" height={260}>
+                  <ComposedChart data={plData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} tickFormatter={short} />
+                    <Tooltip formatter={(v) => npr(v)} />
                     <Legend />
-                    <Bar
-                      dataKey="count"
-                      name="count"
-                      radius={[0, 3, 3, 0]}
-                    >
-                      {quotationFunnel.map((entry) => (
-                        <Cell key={entry.statusKey} fill={STATUS_COLORS[entry.statusKey] || COLORS.primary} />
-                      ))}
-                    </Bar>
-                  </BarChart>
+                    <Bar dataKey="income" name={t('analysis.income', { defaultValue: 'Income' })} fill={COLORS.income} radius={[3, 3, 0, 0]} />
+                    <Bar dataKey="expense" name={t('analysis.expenses', { defaultValue: 'Expenses' })} fill={COLORS.expense} radius={[3, 3, 0, 0]} />
+                    <Line dataKey="profit" name={t('analysis.profit', { defaultValue: 'Profit' })} stroke={COLORS.profit} strokeWidth={2} />
+                  </ComposedChart>
                 </ResponsiveContainer>
               )}
-            </div>
-          </section>
+            </Card>
+          </Section>
 
-          {/* ════════════════════════════════════════════════════════════════
-              SECTION 4 — Purchase & Vendor
-          ════════════════════════════════════════════════════════════════ */}
-          <section>
-            <SectionHeader title="Purchase & Vendor" />
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Section title={t('analysis.secOwed', { defaultValue: 'Money owed (as of today)' })}>
+            <AgingCard
+              t={t} agingLabel={agingLabel} data={a.receivables}
+              title={t('analysis.whoOwesMe', { defaultValue: 'Customers owe you' })}
+              lateTitle={t('analysis.mostLateCustomers', { defaultValue: 'Late the most' })}
+              empty={t('analysis.nothingOwedToYou', { defaultValue: 'Nobody owes you anything.' })}
+            />
+            <AgingCard
+              t={t} agingLabel={agingLabel} data={a.payables}
+              title={t('analysis.whomIOwe', { defaultValue: 'You owe suppliers' })}
+              lateTitle={t('analysis.mostLateSuppliers', { defaultValue: 'Late the most' })}
+              empty={t('analysis.nothingYouOwe', { defaultValue: 'You owe nothing.' })}
+            />
+          </Section>
 
-              {/* Chart 8 — Top 10 Vendors */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Top 10 Vendors by Spend</p>
-                {topVendors.length === 0 ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <BarChart
-                      data={topVendors}
-                      layout="vertical"
-                      margin={{ top: 4, right: 16, left: 0, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} className="opacity-30" />
-                      <XAxis type="number" tick={{ fontSize: 10 }} tickFormatter={v => `${(v/1000).toFixed(0)}k`} />
-                      <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 10 }} />
-                      <Tooltip formatter={nprFormatter} />
-                      <Bar dataKey="value" name="Spend" fill={COLORS.amber} radius={[0,3,3,0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
+          <Section title={t('analysis.secParties', { defaultValue: 'Customers and suppliers' })}>
+            <Card
+              title={t('analysis.topCustomers', { defaultValue: 'Top 10 customers' })}
+              note={t('analysis.partyNote', { defaultValue: 'Bills in this period, after returns, without VAT.' })}
+            >
+              <HBar data={a.topCustomers} dataKey="amount" color={COLORS.profit} t={t} />
+            </Card>
+            <Card
+              title={t('analysis.topSuppliers', { defaultValue: 'Top 10 suppliers' })}
+              note={t('analysis.partyNote', { defaultValue: 'Bills in this period, after returns, without VAT.' })}
+            >
+              <HBar data={a.topSuppliers} dataKey="amount" color={COLORS.expense} t={t} />
+            </Card>
+          </Section>
 
-              {/* Chart 9 — Purchase vs Sales Ratio */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Purchase vs Sales Trend</p>
-                {purchaseSalesRatio.length === 0 ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={240}>
-                    <LineChart data={purchaseSalesRatio} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
-                      <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                      <YAxis tick={{ fontSize: 11 }} tickFormatter={v => `${(v/1000).toFixed(0)}k`} />
-                      <Tooltip formatter={nprFormatter} />
-                      <Legend />
-                      <Line dataKey="sales"     name="Sales"     stroke={COLORS.income}  strokeWidth={2} dot={false} />
-                      <Line dataKey="purchases" name="Purchases" stroke={COLORS.expense} strokeWidth={2} dot={false} />
-                    </LineChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* ════════════════════════════════════════════════════════════════
-              SECTION 5 — Inventory
-          ════════════════════════════════════════════════════════════════ */}
-          <section>
-            <SectionHeader title="Inventory" />
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-              {/* Chart 10 — Fast vs Slow Movers */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Fast vs Slow Movers (Top 10 by Qty Sold)</p>
-                {itemMovers.length === 0 ? <EmptyChart /> : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <BarChart
-                      data={itemMovers}
-                      layout="vertical"
-                      margin={{ top: 4, right: 16, left: 0, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} className="opacity-30" />
-                      <XAxis type="number" tick={{ fontSize: 10 }} />
-                      <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 10 }} />
-                      <Tooltip />
-                      <Bar dataKey="qty" name="Qty Sold" fill={COLORS.primary} radius={[0,3,3,0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-
-              {/* Chart 11 — Stock Value at Risk */}
-              <div className="glass-card rounded-xl p-6">
-                <div className="flex items-start justify-between mb-3">
-                  <p className="text-sm font-medium">Stock Value at Risk</p>
-                  <span className="text-xs text-destructive font-medium bg-destructive/10 px-2 py-0.5 rounded-full">
-                    90+ days no sales
-                  </span>
-                </div>
-                <p className="text-xs text-muted-foreground mb-4">
-                  These items have not sold in 90+ days
-                </p>
-                {stockAtRisk.length === 0 ? (
-                  <div className="flex items-center justify-center h-[200px] text-muted-foreground text-sm">
-                    No at-risk stock found
-                  </div>
-                ) : (
-                  <div className="space-y-2 overflow-auto max-h-[280px] pr-1">
-                    <div className="grid grid-cols-12 text-xs text-muted-foreground font-medium pb-1 border-b">
-                      <span className="col-span-1">#</span>
-                      <span className="col-span-6">Item</span>
-                      <span className="col-span-2 text-right">Qty</span>
-                      <span className="col-span-3 text-right">Value</span>
-                    </div>
-                    {stockAtRisk.map((item, i) => (
-                      <div key={item.name} className="grid grid-cols-12 text-xs items-center py-1 border-b border-muted/40 last:border-0">
-                        <span className="col-span-1 text-muted-foreground">{i + 1}</span>
-                        <span className="col-span-6 truncate pr-2 font-medium">{item.name}</span>
-                        <span className="col-span-2 text-right text-muted-foreground">{item.qty}</span>
-                        <span className="col-span-3 text-right font-medium text-destructive">
-                          NPR {item.value.toLocaleString()}
-                        </span>
+          <Section title={t('analysis.secSales', { defaultValue: 'Sales' })}>
+            <Card
+              className="lg:col-span-2"
+              title={t('analysis.salesYoY', { year: a.salesByMonth.fiscalYear, last: a.salesByMonth.previousFiscalYear, defaultValue: 'Sales {{year}} vs {{last}}' })}
+              note={t('analysis.salesYoYNote', { defaultValue: 'By Nepali month, Shrawan to Ashadh. After returns, without VAT.' })}
+            >
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={a.salesByMonth.months.map((m) => ({ ...m, label: monthLabel(m.month) }))} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" className="opacity-30" />
+                  <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} tickFormatter={short} />
+                  <Tooltip formatter={(v) => npr(v)} />
+                  <Legend />
+                  <Bar dataKey="lastYear" name={a.salesByMonth.previousFiscalYear} fill={COLORS.last} radius={[3, 3, 0, 0]} />
+                  <Bar dataKey="thisYear" name={a.salesByMonth.fiscalYear} fill={COLORS.profit} radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </Card>
+            <Card
+              title={t('analysis.bestItems', { defaultValue: 'Best-selling items' })}
+              note={t('analysis.bestItemsNote', { defaultValue: 'Sold in this period, returns taken off. Amount before VAT.' })}
+            >
+              {a.bestItems.length === 0 ? <Empty t={t} /> : (
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs text-muted-foreground">
+                      <th className="py-1 font-medium">{t('analysis.item', { defaultValue: 'Item' })}</th>
+                      <th className="py-1 text-right font-medium">{t('analysis.qtySold', { defaultValue: 'Sold' })}</th>
+                      <th className="py-1 text-right font-medium">{t('analysis.amount', { defaultValue: 'Amount' })}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {a.bestItems.map((r) => (
+                      <tr key={r.name} className="border-t border-border/50">
+                        <td className="py-1.5">{r.name}</td>
+                        <td className="py-1.5 text-right font-mono text-xs">{r.quantity.toLocaleString('en-IN')} {r.unit || ''}</td>
+                        <td className="py-1.5 text-right font-mono text-xs">{npr(r.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+            <Card
+              title={t('analysis.quotations', { defaultValue: 'Quotations' })}
+              note={t('analysis.quotationsNote', { defaultValue: 'Made in this period. Past its "valid until" date counts as expired.' })}
+            >
+              {a.quotations.total === 0 ? <Empty t={t} /> : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      ['converted', t('analysis.qConverted', { defaultValue: 'Became a sale' }), 'text-emerald-700 dark:text-emerald-400'],
+                      ['open', t('analysis.qOpen', { defaultValue: 'Still open' }), 'text-blue-700 dark:text-blue-400'],
+                      ['expired', t('analysis.qExpired', { defaultValue: 'Expired' }), 'text-muted-foreground'],
+                    ].map(([k, label, color]) => (
+                      <div key={k} className="rounded-lg border p-3">
+                        <div className="text-xs text-muted-foreground">{label}</div>
+                        <div className={cn('text-xl font-semibold', color)}>{a.quotations[k].count}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground">{npr(a.quotations[k].amount)}</div>
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-            </div>
-          </section>
+                  {a.quotations.conversionRate != null && (
+                    <p className="text-sm">
+                      {t('analysis.conversionRate', { rate: a.quotations.conversionRate, defaultValue: '{{rate}}% of decided quotations became a sale.' })}
+                    </p>
+                  )}
+                </div>
+              )}
+            </Card>
+          </Section>
 
-          {/* ════════════════════════════════════════════════════════════════
-              SECTION 6 — Payment Behaviour
-          ════════════════════════════════════════════════════════════════ */}
-          <section>
-            <SectionHeader title="Payment Behaviour" />
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-              {/* Chart 12 — Payment Method Breakdown */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Payment Method Breakdown</p>
-                {paymentMethods.length === 0 ? <EmptyChart /> : (
-                  <>
-                    <ResponsiveContainer width="100%" height={220}>
-                      <PieChart>
-                        <Pie
-                          data={paymentMethods}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={50}
-                          outerRadius={80}
-                          dataKey="value"
-                          paddingAngle={3}
-                        >
-                          {paymentMethods.map((_, i) => (
-                            <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                          ))}
-                        </Pie>
-                        <Tooltip formatter={nprFormatter} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                    <div className="mt-3 space-y-1">
-                      {paymentMethods.map((entry, i) => (
-                        <div key={entry.name} className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1.5">
-                            <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />
-                            {entry.name}
-                          </span>
-                          <span className="font-medium">NPR {entry.value.toLocaleString()}</span>
-                        </div>
+          <Section title={t('analysis.secStock', { defaultValue: 'Stock and payments' })}>
+            <Card
+              title={t('analysis.slowStock', { defaultValue: 'Stock not selling' })}
+              note={t('analysis.slowStockNote', { days: a.slowStock.days, defaultValue: 'On the shelf today with no sale in {{days}} days, at purchase price.' })}
+            >
+              {a.slowStock.count === 0 ? <Empty t={t} text={t('analysis.noSlowStock', { defaultValue: 'Everything on the shelf has sold recently.' })} /> : (
+                <>
+                  <p className="mb-2 text-sm">
+                    {t('analysis.slowStockTotal', { count: a.slowStock.count, amount: npr(a.slowStock.total), defaultValue: '{{count}} item(s) worth {{amount}} sitting idle.' })}
+                  </p>
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-xs text-muted-foreground">
+                        <th className="py-1 font-medium">{t('analysis.item', { defaultValue: 'Item' })}</th>
+                        <th className="py-1 text-right font-medium">{t('analysis.inStock', { defaultValue: 'In stock' })}</th>
+                        <th className="py-1 text-right font-medium">{t('analysis.value', { defaultValue: 'Value' })}</th>
+                        <th className="py-1 text-right font-medium">{t('analysis.lastSold', { defaultValue: 'Last sold' })}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {a.slowStock.items.map((r) => (
+                        <tr key={r.name} className="border-t border-border/50">
+                          <td className="py-1.5">{r.name}</td>
+                          <td className="py-1.5 text-right font-mono text-xs">{r.quantity.toLocaleString('en-IN')} {r.unit || ''}</td>
+                          <td className="py-1.5 text-right font-mono text-xs">{npr(r.value)}</td>
+                          <td className="py-1.5 text-right text-xs text-muted-foreground">{r.lastSold || t('analysis.never', { defaultValue: 'Never' })}</td>
+                        </tr>
                       ))}
-                    </div>
-                  </>
-                )}
-              </div>
+                    </tbody>
+                  </table>
+                </>
+              )}
+            </Card>
+            <Card
+              title={t('analysis.latePayers', { defaultValue: 'Customers who pay late' })}
+              note={t('analysis.latePayersNote', { defaultValue: 'Average days from the bill to the payment, for payments received in this period.' })}
+            >
+              {a.latePayers.length === 0 ? <Empty t={t} text={t('analysis.noLatePayers', { defaultValue: 'Every payment in this period came on the bill day.' })} /> : (
+                <ResponsiveContainer width="100%" height={Math.max(160, a.latePayers.length * 34)}>
+                  <BarChart data={a.latePayers.map((r) => ({ ...r, short: trim(r.name) }))} layout="vertical" margin={{ top: 0, right: 16, left: 8, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" className="opacity-30" horizontal={false} />
+                    <XAxis type="number" tick={{ fontSize: 11 }} />
+                    <YAxis type="category" dataKey="short" width={110} tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(v) => t('analysis.days', { count: v, defaultValue: '{{count}} days' })} />
+                    <Bar dataKey="avgDays" name={t('analysis.avgDays', { defaultValue: 'Average days' })} fill={COLORS.expense} radius={[0, 3, 3, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </Card>
+          </Section>
+        </>
+      )}
+    </div>
+  );
+}
 
-              {/* Chart 13 — Avg Payment Delay per Client */}
-              <div className="glass-card rounded-xl p-6">
-                <p className="text-sm font-medium mb-4">Avg Payment Delay per Client (days)</p>
-                {paymentDelay.length === 0 ? (
-                  <div className="flex items-center justify-center h-[200px] text-muted-foreground text-sm">
-                    Not enough data to calculate payment delays
+function Section({ title, children }) {
+  return (
+    <section>
+      <div className="flex items-center gap-2 mb-4">
+        <div className="w-1 h-5 bg-primary rounded-full" />
+        <h2 className="text-base font-semibold">{title}</h2>
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">{children}</div>
+    </section>
+  );
+}
+
+function Card({ title, note, className, children }) {
+  return (
+    <div className={cn('glass-card rounded-xl p-5 min-w-0', className)}>
+      <p className="text-sm font-medium">{title}</p>
+      {note && <p className="mb-3 mt-0.5 text-[11px] text-muted-foreground">{note}</p>}
+      {children}
+    </div>
+  );
+}
+
+function Empty({ t, text }) {
+  return (
+    <div className="flex h-[160px] items-center justify-center text-sm text-muted-foreground">
+      {text || t('analysis.noData', { defaultValue: 'Nothing in this period.' })}
+    </div>
+  );
+}
+
+function HBar({ data, dataKey, color, t }) {
+  if (!data.length) return <Empty t={t} />;
+  return (
+    <ResponsiveContainer width="100%" height={Math.max(160, data.length * 30)}>
+      <BarChart data={data.map((r) => ({ ...r, short: trim(r.name) }))} layout="vertical" margin={{ top: 0, right: 16, left: 8, bottom: 0 }}>
+        <CartesianGrid strokeDasharray="3 3" className="opacity-30" horizontal={false} />
+        <XAxis type="number" tick={{ fontSize: 11 }} tickFormatter={short} />
+        <YAxis type="category" dataKey="short" width={110} tick={{ fontSize: 11 }} />
+        <Tooltip formatter={(v) => npr(v)} labelFormatter={(_, p) => p?.[0]?.payload?.name} />
+        <Bar dataKey={dataKey} name={t('analysis.amount', { defaultValue: 'Amount' })} fill={color} radius={[0, 3, 3, 0]} />
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+// Unpaid bills by how late they are: one bar per bucket, then who is late the most.
+function AgingCard({ t, agingLabel, data, title, lateTitle, empty }) {
+  return (
+    <div className="glass-card rounded-xl p-5 min-w-0">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-sm font-medium">{title}</p>
+        <p className="font-mono text-sm font-semibold">{npr(data.total)}</p>
+      </div>
+      <p className="mb-3 mt-0.5 text-[11px] text-muted-foreground">
+        {t('analysis.agingNote', { defaultValue: 'Unpaid bills, after returns and TDS. Late = days after the due date (or the bill date when it has none).' })}
+      </p>
+      {data.total <= 0 ? <Empty t={t} text={empty} /> : (
+        <>
+          <div className="space-y-1.5">
+            {data.buckets.map((b, i) => (
+              <div key={b.key} className="flex items-center gap-2 text-xs">
+                <span className="w-28 shrink-0">{agingLabel(b.key)}</span>
+                <div className="h-3 flex-1 rounded bg-muted/50">
+                  <div className="h-3 rounded" style={{ width: `${data.total ? Math.max(b.amount > 0 ? 2 : 0, (b.amount / data.total) * 100) : 0}%`, background: AGING_COLORS[i] }} />
+                </div>
+                <span className="w-32 shrink-0 text-right font-mono">{npr(b.amount)}</span>
+              </div>
+            ))}
+          </div>
+          {data.late.length > 0 && (
+            <div className="mt-4">
+              <p className="mb-1 text-xs font-semibold text-muted-foreground">{lateTitle}</p>
+              <div className="divide-y rounded-md border text-xs">
+                {data.late.map((p) => (
+                  <div key={p.name} className="flex items-center justify-between gap-2 px-2 py-1.5">
+                    <span className="truncate">{p.name}</span>
+                    <span className="shrink-0 text-muted-foreground">{t('analysis.daysLate', { count: p.daysLate, defaultValue: '{{count}} days late' })}</span>
+                    <span className="w-28 shrink-0 text-right font-mono">{npr(p.amount)}</span>
                   </div>
-                ) : (
-                  <ResponsiveContainer width="100%" height={280}>
-                    <BarChart
-                      data={paymentDelay}
-                      layout="vertical"
-                      margin={{ top: 4, right: 16, left: 0, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} className="opacity-30" />
-                      <XAxis type="number" tick={{ fontSize: 10 }} unit=" d" />
-                      <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 10 }} />
-                      <Tooltip formatter={v => [`${v} days`, 'Avg Delay']} />
-                      <Bar dataKey="avgDays" name="Avg Days" fill={COLORS.amber} radius={[0,3,3,0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
+                ))}
               </div>
             </div>
-          </section>
-
+          )}
         </>
       )}
     </div>

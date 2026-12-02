@@ -333,6 +333,9 @@ function CashFlow({ t, d }) {
   return (
     <div>
       <ResultLine label={t('fs.openingCash', { defaultValue: 'Cash and bank at the start' })} value={d.openingCash} />
+      {Math.abs(d.openingBalances || 0) >= 0.005 && (
+        <ResultLine label={t('fs.openingBalances', { defaultValue: 'Opening balances entered (bank / cash you started with)' })} value={d.openingBalances} />
+      )}
       {['OPERATING', 'INVESTING', 'FINANCING'].map((k) => (
         <Section key={k} title={title[k]} rows={(d.lines[k] || []).map((l) => ({ name: l.label, amount: l.amount }))} total={total[k]} totalLabel={t('fs.net', { defaultValue: 'Net' })} />
       ))}

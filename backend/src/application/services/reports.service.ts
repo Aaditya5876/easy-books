@@ -336,7 +336,7 @@ export class ReportsService {
       select: { id: true },
     });
     const cashIds = [...new Set([...named.map((a) => a.id), ...banks.map((b) => b.ledgerAccountId!)])];
-    const empty = { from: dateFrom ?? null, to: dateTo ?? null, operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: 0, closingCash: 0, lines: { OPERATING: [], INVESTING: [], FINANCING: [] } };
+    const empty = { from: dateFrom ?? null, to: dateTo ?? null, operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: 0, openingBalances: 0, closingCash: 0, lines: { OPERATING: [], INVESTING: [], FINANCING: [] } };
     if (!cashIds.length) return empty;
 
     const cashAt = async (before?: string, upTo?: string) => {
@@ -382,8 +382,20 @@ export class ReportsService {
       ? (await this.prisma.payment.findMany({ where: { companyId, id: { in: paymentIds }, purchaseOrder: { isFixedAsset: true } }, select: { id: true } })).map((p) => p.id)
       : []);
     const lines = new Map<string, { activity: Activity; label: string; amount: number }>();
+    // Balances typed in when the books were started (a bank's opening balance,
+    // cash brought in against Opening Balance Equity) are not money that came
+    // in during the period: they are shown with the cash at the start.
+    let openingBalances = 0;
+    const onlyOpeningEquity = (key: string) => {
+      const others = (legsBy.get(key) ?? []).filter((l) => Math.abs(Number(l.debit) - Number(l.credit)) > 0.005);
+      return others.length > 0 && others.every((l) => l.account.accountName === 'Opening Balance Equity');
+    };
     for (const [key, v] of vouchers) {
       if (Math.abs(v.movement) < 0.005) continue; // e.g. cash deposited in the bank
+      if (v.referenceType === 'BANK_OPENING' || onlyOpeningEquity(key)) {
+        openingBalances += v.movement;
+        continue;
+      }
       if (isPayment(v.referenceType) && assetPayments.has(v.referenceId!)) {
         add(lines, 'INVESTING', cashLabel('Fixed Assets'), v.movement);
         continue;
@@ -425,7 +437,7 @@ export class ReportsService {
       from: dateFrom ?? null, to: dateTo ?? null,
       operating, investing, financing,
       netChange: round2(operating + investing + financing),
-      openingCash, closingCash,
+      openingCash, openingBalances: round2(openingBalances), closingCash,
       lines: grouped,
     };
   }

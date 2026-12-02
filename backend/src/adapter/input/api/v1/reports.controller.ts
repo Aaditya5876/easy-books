@@ -1,6 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ReportsService } from '../../../../application/services/reports.service';
+import { BusinessAnalysisService } from '../../../../application/services/business-analysis.service';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
 import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 
@@ -10,7 +11,14 @@ import { RequiresModule } from '../../../../modules/decorators/requires-module.d
 @RequiresModule('FINANCE_LEDGER')
 @Controller('api/v1/reports')
 export class ReportsController {
-  constructor(private readonly service: ReportsService) {}
+  constructor(private readonly service: ReportsService, private readonly analysisService: BusinessAnalysisService) {}
+
+  @Get('analysis')
+  @ApiOperation({ summary: 'Reports page charts: who owes / is owed, top customers and suppliers, sales by month, items, late payers, quotations, slow stock' })
+  @ApiQuery({ name: 'companyId', required: true })
+  analysis(@Query('companyId') companyId: string, @Query('from') from: string, @Query('to') to: string) {
+    return this.analysisService.analysis(companyId, from, to);
+  }
 
   @Get('day-book')
   @ApiOperation({ summary: 'Chronological journal of every posted voucher' })

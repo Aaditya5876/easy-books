@@ -25,7 +25,8 @@ const navSections = [
       { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
       { icon: Fingerprint, label: 'My Attendance', path: '/my-attendance', module: 'HRMS_ATTENDANCE' },
       { icon: CalendarDays, label: 'My Leave', path: '/my-leave', module: 'HRMS_LEAVE' },
-      { icon: BarChart2, label: 'Reports', path: '/reports' },
+      // The charts read the books: Accountant / Admin only, like the server.
+      { icon: BarChart2, label: 'Reports', path: '/reports', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: LifeBuoy, label: 'Help & Guide', path: '/help' },
     ]
   },
