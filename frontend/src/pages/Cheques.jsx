@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils';
 
 const npr = (n) => `NPR ${round2(n).toLocaleString('en-IN')}`;
 const day = (d) => (d ? String(d).slice(0, 10) : '');
-const today = () => new Date().toLocaleDateString('en-CA');
+// Nepal's date — the server checks a cheque's date against the same day.
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
 
 const STATUS_STYLE = {
   ISSUED: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
@@ -27,6 +28,8 @@ const STATUS_STYLE = {
 // "Receive / Record Payment" (and Paid now) by Cheque, and from Transactions.
 //   Received: In hand → Deposited → Cleared (money in the bank) · Bounced: the bill is owed again
 //   Issued:   Issued → Cleared (money out of the bank) · Bounced / Cancelled: we owe the vendor again
+// Before the date on the cheque only Returned / Cancel is offered (the bank
+// won't pay it yet); a customer's cheque can only bounce once deposited.
 export default function Cheques() {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -53,7 +56,9 @@ export default function Cheques() {
 
   const rows = useMemo(() => cheques
     .filter((c) => c.isReceivable === (tab === 'received'))
-    .filter((c) => (show === 'open' ? ['ISSUED', 'DEPOSITED'].includes(c.status) : true))
+    .filter((c) => (show === 'open' ? ['ISSUED', 'DEPOSITED'].includes(c.status)
+      : show === 'postDated' ? ['ISSUED', 'DEPOSITED'].includes(c.status) && day(c.dateAd) > today()
+        : true))
     .filter((c) => bankFilter === 'all' || c.bankAccountId === bankFilter), [cheques, tab, show, bankFilter]);
   const open = (received) => cheques.filter((c) => c.isReceivable === received && ['ISSUED', 'DEPOSITED'].includes(c.status));
   const openTotal = (received) => round2(open(received).reduce((s, c) => s + Number(c.amount), 0));
@@ -79,12 +84,14 @@ export default function Cheques() {
   }
 
   const actionsFor = (c) => {
+    const notYet = day(c.dateAd) > today();
     if (c.isReceivable) {
-      if (c.status === 'ISSUED') return ['DEPOSITED', 'CLEARED', 'BOUNCED', 'CANCELLED'];
-      if (c.status === 'DEPOSITED') return ['CLEARED', 'BOUNCED'];
+      if (c.status === 'ISSUED') return notYet ? ['CANCELLED'] : ['DEPOSITED', 'CLEARED', 'CANCELLED'];
+      if (c.status === 'DEPOSITED') return notYet ? [] : ['CLEARED', 'BOUNCED'];
       return [];
     }
-    return c.status === 'ISSUED' ? ['CLEARED', 'BOUNCED', 'CANCELLED'] : [];
+    if (c.status !== 'ISSUED') return [];
+    return notYet ? ['CANCELLED'] : ['CLEARED', 'BOUNCED', 'CANCELLED'];
   };
   const actionLabel = (s, c) => ({
     DEPOSITED: t('cheques.doDeposit', { defaultValue: 'Deposit' }),
@@ -99,8 +106,8 @@ export default function Cheques() {
       ? t('cheques.explainClearIn', { amount: npr(c.amount), defaultValue: '{{amount}} goes into the bank account below.' })
       : t('cheques.explainClearOut', { amount: npr(c.amount), defaultValue: '{{amount}} comes out of the bank account below (the vendor cashed it).' });
     if (status === 'BOUNCED') return c.isReceivable
-      ? t('cheques.explainBounceIn', { defaultValue: 'The payment is undone: the bill is owed again by the customer.' })
-      : t('cheques.explainBounceOut', { defaultValue: 'The payment is undone: you owe the vendor again.' });
+      ? t('cheques.explainBounceIn2', { defaultValue: 'The bank refused it. The payment is undone with a reversing entry (both stay in the ledger) and the customer owes the bill again.' })
+      : t('cheques.explainBounceOut2', { defaultValue: 'The bank refused it. The payment is undone with a reversing entry (both stay in the ledger) and you owe the vendor again.' });
     return c.isReceivable
       ? t('cheques.explainReturnIn', { defaultValue: 'You gave the cheque back without depositing it: the bill is owed again.' })
       : t('cheques.explainCancelOut', { defaultValue: 'The cheque was never cashed (lost / torn): the payment is undone and you owe the vendor again.' });
@@ -137,6 +144,7 @@ export default function Cheques() {
           <SelectTrigger className="h-8 w-40 text-xs"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="open">{t('cheques.showOpen', { defaultValue: 'Not cleared yet' })}</SelectItem>
+            <SelectItem value="postDated">{t('cheques.showPostDated', { defaultValue: 'Post-dated (date not come)' })}</SelectItem>
             <SelectItem value="all">{t('cheques.showAll', { defaultValue: 'All cheques' })}</SelectItem>
           </SelectContent>
         </Select>
@@ -175,13 +183,13 @@ export default function Cheques() {
             ) : rows.map((c) => {
               const openNow = ['ISSUED', 'DEPOSITED'].includes(c.status);
               const due = openNow && day(c.dateAd) <= today();
-              const postDated = c.issueDate && day(c.dateAd) > day(c.issueDate);
+              const notYet = openNow && day(c.dateAd) > today();
               return (
                 <tr key={c.id} className={due ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}>
                   <td className="px-3 py-2 text-xs">
                     <div>{c.dateBs || day(c.dateAd)}</div>
                     <div className="text-muted-foreground">{day(c.dateAd)}</div>
-                    {openNow && postDated && !due && <span className="rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">{t('cheques.postDated', { defaultValue: 'Post-dated' })}</span>}
+                    {notYet && <span className="rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">{t('cheques.postDated', { defaultValue: 'Post-dated' })}</span>}
                     {due && <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">{t('cheques.canDeposit', { defaultValue: c.isReceivable ? 'Can be deposited' : 'Can be cashed' })}</span>}
                   </td>
                   <td className="px-3 py-2 font-mono text-xs">{c.chequeNumber || '—'}</td>
@@ -191,7 +199,12 @@ export default function Cheques() {
                   <td className="px-3 py-2 text-right font-mono font-semibold">{npr(c.amount)}</td>
                   <td className="px-3 py-2"><span className={cn('rounded px-2 py-0.5 text-[11px] font-medium', STATUS_STYLE[c.status])}>{statusLabel(c)}</span></td>
                   <td className="px-3 py-2">
-                    <div className="flex justify-end gap-1">
+                    <div className="flex items-center justify-end gap-1">
+                      {notYet && (
+                        <span className="text-[11px] text-muted-foreground">{c.isReceivable
+                            ? t('cheques.fromDate', { date: c.dateBs || day(c.dateAd), defaultValue: 'Deposit from {{date}}' })
+                            : t('cheques.cashFrom', { date: c.dateBs || day(c.dateAd), defaultValue: 'Can be cashed from {{date}}' })}</span>
+                      )}
                       {actionsFor(c).map((s) => (
                         <Button key={s} size="sm" variant={s === 'CLEARED' || s === 'DEPOSITED' ? 'outline' : 'ghost'}
                           className={cn('h-7 px-2 text-xs', (s === 'BOUNCED' || s === 'CANCELLED') && 'text-destructive')}

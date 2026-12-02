@@ -273,6 +273,16 @@ function VoucherLines({ refType, refId }) {
             {p.tds > 0 && ` · ${t('ledger.tdsKeptBack', { tds: npr(p.tds), defaultValue: 'TDS kept back {{tds}}' })}`}
           </p>
           <LinesTable lines={p.lines} />
+          {p.voided && (
+            <>
+              <p className="text-xs font-semibold text-destructive">
+                {p.voided.reason === 'CANCELLED'
+                  ? t('ledger.paymentCancelled', { date: p.voided.dateBs, defaultValue: 'Cheque cancelled {{date}} — payment reversed' })
+                  : t('ledger.paymentBounced', { date: p.voided.dateBs, defaultValue: 'Cheque bounced {{date}} — payment reversed' })}
+              </p>
+              <LinesTable lines={p.voided.lines} />
+            </>
+          )}
         </div>
       ))}
       {(v.returns || []).map((r) => (

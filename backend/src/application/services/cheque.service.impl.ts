@@ -2,13 +2,15 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { TransactionServiceImpl } from './transaction.service.impl';
-import { undoPaymentTx } from '../../../core/utils/cheques';
+import { undoPaymentTx, assertChequeDue } from '../../../core/utils/cheques';
+import { nepalDateKey } from '../../../core/utils/nepal-time';
 
 // Cheques come from money that moved by cheque — a bill payment ("Receive /
 // Record Payment" or "Paid now" by Cheque) or a Transaction. Received ones go
 // In hand (ISSUED) → Deposited → Cleared (money in the bank); ours go Issued →
 // Cleared (money out of the bank). Bounced / Cancelled undo the payment: the
-// bill is owed again.
+// bill is owed again. Nothing but Cancel can happen before the cheque's date
+// (the bank won't pay it), and a customer's cheque only bounces once deposited.
 @Injectable()
 export class ChequeServiceImpl {
   constructor(
@@ -47,12 +49,20 @@ export class ChequeServiceImpl {
     if (!cheque) throw new NotFoundException('Cheque not found');
 
     // Our own cheque is never "deposited" — it is cashed by the vendor (Cleared).
+    // A bill's cheque that bounced is finished: the bill is owed again and a new
+    // payment is recorded for whatever comes next.
+    const forBill = !!cheque.paymentId || cheque.referenceType === 'SALES_ORDER' || cheque.referenceType === 'PURCHASE_ORDER';
+    const afterBounce = forBill ? [] : ['DEPOSITED', 'CANCELLED'];
     const validTransitions: Record<string, string[]> = cheque.isReceivable
-      ? { ISSUED: ['DEPOSITED', 'CLEARED', 'BOUNCED', 'CANCELLED'], DEPOSITED: ['CLEARED', 'BOUNCED'], BOUNCED: cheque.paymentId ? [] : ['DEPOSITED', 'CANCELLED'] }
-      : { ISSUED: ['CLEARED', 'BOUNCED', 'CANCELLED'], DEPOSITED: ['CLEARED', 'BOUNCED'], BOUNCED: cheque.paymentId ? [] : ['DEPOSITED', 'CANCELLED'] };
+      ? { ISSUED: ['DEPOSITED', 'CLEARED', 'CANCELLED'], DEPOSITED: ['CLEARED', 'BOUNCED'], BOUNCED: afterBounce }
+      : { ISSUED: ['CLEARED', 'BOUNCED', 'CANCELLED'], DEPOSITED: ['CLEARED', 'BOUNCED'], BOUNCED: afterBounce };
     if (!validTransitions[cheque.status]?.includes(status)) {
+      if (cheque.isReceivable && cheque.status === 'ISSUED' && status === 'BOUNCED') {
+        throw new BadRequestException('Deposit the cheque first — it bounces when the bank refuses it. If the customer took it back, cancel it.');
+      }
       throw new BadRequestException(`A ${cheque.status.toLowerCase()} cheque can't be marked ${status.toLowerCase()}`);
     }
+    if (status === 'DEPOSITED' || status === 'CLEARED' || status === 'BOUNCED') assertChequeDue(cheque, nepalDateKey());
 
     const notes = opts.notes ? { notes: opts.notes } : {};
 
@@ -71,7 +81,8 @@ export class ChequeServiceImpl {
           });
         }
         if ((status === 'BOUNCED' || status === 'CANCELLED') && cheque.paymentId) {
-          await undoPaymentTx(tx, companyId, cheque.paymentId, (t, c, rt, ri) => this.ledgerPosting.reverseEntriesTx(t, c, rt, ri));
+          const what = `Cheque #${cheque.chequeNumber} ${status === 'BOUNCED' ? 'bounced' : 'cancelled'} — ${cheque.partyName}`;
+          await undoPaymentTx(tx, companyId, cheque.paymentId, (t, c, pid, date) => this.ledgerPosting.voidPaymentTx(t, c, pid, date, what));
         }
         return tx.cheque.update({
           where: { id },

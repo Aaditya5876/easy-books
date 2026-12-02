@@ -80,7 +80,7 @@ export class SalesServiceImpl {
   async findOne(id: string, companyId: string) {
     const order = await this.prisma.salesOrder.findFirst({
       where: { id, companyId },
-      include: { items: true, payments: true, client: true },
+      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, client: true },
     });
     if (!order) throw new NotFoundException('Sales order not found');
     return order;

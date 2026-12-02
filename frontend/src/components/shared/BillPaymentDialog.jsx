@@ -14,6 +14,7 @@ import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validate
 import BillStatusBadge from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
+import { cn } from '@/lib/utils';
 
 const localToday = () => new Date().toLocaleDateString('en-CA');
 const asRow = (b) => ({
@@ -134,13 +135,21 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                 <div className="rounded-md border divide-y text-sm">
                   {payments.map((p) => (
                     <div key={p.id} className="flex items-center justify-between gap-2 px-3 py-1.5">
-                      <span className="text-xs">
+                      <span className={cn('text-xs', p.voidedAt && 'text-muted-foreground')}>
                         {formatDate(p.dateAd)}{p.dateBs ? <span className="text-muted-foreground"> · {p.dateBs}</span> : null}
                       </span>
                       <span className="text-xs text-muted-foreground flex-1 truncate">
                         {paymentMethodLabel(t, p.paymentMethod)}{p.referenceNumber ? ` · ${p.referenceNumber}` : ''}
                       </span>
-                      <span className="font-mono text-right">
+                      {/* The cheque bounced / was cancelled: kept on record, no longer counts. */}
+                      {p.voidedAt && (
+                        <span className="shrink-0 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-800 dark:bg-red-500/15 dark:text-red-300">
+                          {p.cheque?.status === 'CANCELLED'
+                            ? t('bills.chequeCancelled', { defaultValue: 'Cheque cancelled — undone' })
+                            : t('bills.chequeBounced', { defaultValue: 'Cheque bounced — undone' })}
+                        </span>
+                      )}
+                      <span className={cn('font-mono text-right', p.voidedAt && 'line-through text-muted-foreground')}>
                         NPR {Number(p.amount).toLocaleString()}
                         {Number(p.tdsAmount) > 0 && <span className="block text-[11px] text-muted-foreground">+ {t('bills.tdsShort', { defaultValue: 'TDS' })} {Number(p.tdsAmount).toLocaleString()}</span>}
                       </span>

@@ -95,7 +95,7 @@ export class TaskServiceImpl {
         where: { ...linked, deletedAt: null },
         select: {
           id: true, invoiceNumber: true, clientName: true, dateAd: true, totalAmount: true, paidAmount: true, status: true, createdAt: true,
-          payments: { select: { id: true, amount: true, paymentMethod: true, dateAd: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
+          payments: { where: { voidedAt: null }, select: { id: true, amount: true, paymentMethod: true, dateAd: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
         },
         orderBy: { createdAt: 'asc' },
       }),

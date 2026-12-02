@@ -107,7 +107,17 @@ describe('Bank accounts and cheques', () => {
       expect(dash.cheques.receivable[0]).toMatchObject({ chequeNumber: 'CHQ-501', isPostDated: true });
     });
 
-    it('deposit into a bank, then cleared: the money is in that bank', async () => {
+    it('before the date on the cheque it can only be returned, not deposited / cleared / bounced', async () => {
+      for (const status of ['DEPOSITED', 'CLEARED']) {
+        const res = await admin.patch(`/api/v1/cheques/${chequeId}/status`, { status, bankAccountId: nic });
+        expect(res.status).toBe(400);
+        expect(res.body.message).toMatch(/is dated .*can't be deposited, cleared or bounced yet/);
+      }
+      expect(await bal('Cheques in Hand')).toBe(5000);
+    });
+
+    it('deposit into a bank (once its date comes), then cleared: the money is in that bank', async () => {
+      await ctx.prisma.cheque.update({ where: { id: chequeId }, data: { dateAd: new Date(`${today}T00:00:00Z`) } }); // the day has come
       expect((await admin.patch(`/api/v1/cheques/${chequeId}/status`, { status: 'DEPOSITED', bankAccountId: nic })).status).toBe(200);
       const before = await bank(nic);
       const res = await admin.patch(`/api/v1/cheques/${chequeId}/status`, { status: 'CLEARED' });
@@ -118,16 +128,50 @@ describe('Bank accounts and cheques', () => {
       await balanced();
     });
 
-    it('a bounced cheque: the bill is owed again and the payment is gone', async () => {
+    it('a bounced cheque: the bill is owed again, and the ledger shows it coming in and going back out', async () => {
       const s = (await bill('sales', 'Gita Traders', 3000)).body.id;
       await admin.post(`/api/v1/sales/${s}/payment`, { amount: 3000, paymentMethod: 'CHEQUE', dateAd: today, referenceNumber: 'CHQ-9' });
       const c = (await admin.get('/api/v1/cheques')).body.find((x: any) => x.chequeNumber === 'CHQ-9');
       const ar = await bal('Accounts Receivable');
+      // Only the bank bounces a cheque — it has to be deposited first.
+      const early = await admin.patch(`/api/v1/cheques/${c.id}/status`, { status: 'BOUNCED' });
+      expect([early.status, early.body.message]).toEqual([400, 'Deposit the cheque first — it bounces when the bank refuses it. If the customer took it back, cancel it.']);
+      expect((await admin.patch(`/api/v1/cheques/${c.id}/status`, { status: 'DEPOSITED', bankAccountId: nic })).status).toBe(200);
       const res = await admin.patch(`/api/v1/cheques/${c.id}/status`, { status: 'BOUNCED' });
       expect([res.status, res.body.status]).toEqual([200, 'BOUNCED']);
       const after = (await admin.get(`/api/v1/sales/${s}`)).body;
-      expect([Number(after.paidAmount), after.status, after.payments.length]).toEqual([0, 'PENDING', 0]);
+      expect([Number(after.paidAmount), after.status, after.payments.length]).toEqual([0, 'PENDING', 1]);
+      expect(after.payments[0].voidedAt).toBeTruthy();
       expect(await bal('Accounts Receivable')).toBe(ar + 3000);
+      expect(await bal('Cheques in Hand')).toBe(0);
+      // Both entries stay: received (Dr Cheques in Hand) and bounced (Cr Cheques in Hand).
+      const payId = after.payments[0].id;
+      const rows = await ctx.prisma.ledgerEntry.findMany({ where: { companyId, referenceId: payId }, include: { account: true } });
+      const side = (rt: string, name: string) => rows.filter((r) => r.referenceType === rt && r.account.accountName === name).map((r) => [Number(r.debit), Number(r.credit)]);
+      expect(side('PAYMENT', 'Cheques in Hand')).toEqual([[3000, 0]]);
+      expect(side('PAYMENT_VOID', 'Cheques in Hand')).toEqual([[0, 3000]]);
+      expect(side('PAYMENT_VOID', 'Accounts Receivable')).toEqual([[3000, 0]]);
+      // The bill's voucher shows the reversal under the payment.
+      const v = (await admin.get('/api/v1/ledger/vouchers/detail', { refType: 'SALES_ORDER', refId: s })).body;
+      expect(v.payments[0].voided).toMatchObject({ reason: 'BOUNCED' });
+      expect(v.payments[0].voided.lines).toHaveLength(2);
+      // The customer's statement: bill, payment, cheque bounced — owes the bill again.
+      const clientId = (await ctx.prisma.salesOrder.findUniqueOrThrow({ where: { id: s } })).clientId!;
+      const st = (await admin.get(`/api/v1/clients/${clientId}/statement`)).body;
+      expect(st.lines.map((l: any) => [l.type, l.balance])).toEqual([['BILL', 3000], ['PAYMENT', 0], ['VOID', 3000]]);
+      expect(st.lines[2].description).toBe('Cheque #CHQ-9 bounced — payment undone');
+      // A bill's bounced cheque is finished: a new payment is recorded instead.
+      expect((await admin.patch(`/api/v1/cheques/${c.id}/status`, { status: 'DEPOSITED', bankAccountId: nic })).status).toBe(400);
+      await balanced();
+    });
+
+    it('returned to the customer before its date: allowed, and reversed the same way', async () => {
+      const s = (await bill('sales', 'Gita Traders', 900)).body.id;
+      await admin.post(`/api/v1/sales/${s}/payment`, { amount: 900, paymentMethod: 'CHEQUE', dateAd: today, referenceNumber: 'CHQ-10', chequeDate: plus(5) });
+      const c = (await admin.get('/api/v1/cheques')).body.find((x: any) => x.chequeNumber === 'CHQ-10');
+      expect((await admin.patch(`/api/v1/cheques/${c.id}/status`, { status: 'CANCELLED' })).status).toBe(200);
+      const after = (await admin.get(`/api/v1/sales/${s}`)).body;
+      expect([after.status, after.payments[0].cheque.status]).toEqual(['PENDING', 'CANCELLED']);
       expect(await bal('Cheques in Hand')).toBe(0);
       await balanced();
     });

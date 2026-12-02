@@ -1164,6 +1164,9 @@ model Payment {
   dateAd          DateTime
   dateBs          String?
   notes           String?
+  // The cheque behind it bounced or was cancelled: the payment is undone by
+  // reversing entries (PAYMENT_VOID) but kept on record.
+  voidedAt        DateTime?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 

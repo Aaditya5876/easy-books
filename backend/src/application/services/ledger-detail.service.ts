@@ -82,7 +82,7 @@ export class LedgerDetailService {
       this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: ids('PURCHASE_ORDER') } }, select: { id: true, vendorName: true, orderNumber: true } }),
       this.prisma.salesOrder.findMany({ where: { companyId, id: { in: ids('SALES_ORDER') } }, select: { id: true, clientName: true, invoiceNumber: true } }),
       this.prisma.payment.findMany({
-        where: { companyId, id: { in: ids('PAYMENT') } },
+        where: { companyId, id: { in: [...ids('PAYMENT'), ...ids('PAYMENT_VOID')] } },
         select: { id: true, purchaseOrder: { select: { vendorName: true, orderNumber: true } }, salesOrder: { select: { clientName: true, invoiceNumber: true } } },
       }),
       this.prisma.vendor.findMany({ where: { companyId, id: { in: ids('OPENING_BALANCE') } }, select: { id: true, name: true } }),
@@ -95,7 +95,8 @@ export class LedgerDetailService {
     for (const p of pos) put('PURCHASE_ORDER', p.id, p.vendorName, p.orderNumber);
     for (const s of sos) put('SALES_ORDER', s.id, s.clientName, s.invoiceNumber);
     for (const p of pays) {
-      put('PAYMENT', p.id, p.purchaseOrder?.vendorName ?? p.salesOrder?.clientName ?? null, p.purchaseOrder?.orderNumber ?? p.salesOrder?.invoiceNumber ?? null);
+      // PAYMENT_VOID = the same payment undone (its cheque bounced / was cancelled).
+      for (const type of ['PAYMENT', 'PAYMENT_VOID']) put(type, p.id, p.purchaseOrder?.vendorName ?? p.salesOrder?.clientName ?? null, p.purchaseOrder?.orderNumber ?? p.salesOrder?.invoiceNumber ?? null);
     }
     for (const v of [...openingV, ...openingC]) put('OPENING_BALANCE', v.id, v.name, null);
     for (const t of txns) for (const type of ['TRANSACTION', 'TRANSACTION_PENDING', 'TRANSACTION_MEMO']) put(type, t.id, t.partyName ?? null, t.reference ?? null);

@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { adToBs, netOfReturns } from '@easy-books/shared';
 import { billStatus, round2 } from './bill-payment';
+import { nepalToday } from './nepal-time';
 
 type Tx = Prisma.TransactionClient;
 
@@ -40,17 +41,19 @@ export async function recordPaymentChequeTx(
   });
 }
 
-// A cheque bounced or was cancelled: the payment it made never happened.
-// Its ledger entries come out, and the bill is owed again (paid and TDS kept
-// back go down, status follows the money).
+// A cheque bounced or was cancelled: the payment it made is undone. The bill
+// is owed again (paid and TDS kept back go down, status follows the money);
+// the payment stays on record, marked void, and its ledger entries are
+// reversed on that day (voidEntriesTx) instead of being deleted.
 export async function undoPaymentTx(
   tx: Tx,
   companyId: string,
   paymentId: string,
-  reverseEntriesTx: (tx: Tx, companyId: string, referenceType: string, referenceId: string) => Promise<void>,
+  voidEntriesTx: (tx: Tx, companyId: string, paymentId: string, date: Date) => Promise<void>,
 ) {
   const payment = await tx.payment.findFirst({ where: { id: paymentId, companyId } });
   if (!payment) throw new BadRequestException('The payment for this cheque was not found');
+  if (payment.voidedAt) throw new BadRequestException('This payment has already been undone');
   const settled = round2(Number(payment.amount) + Number(payment.tdsAmount));
   const select = { paidAmount: true, tdsWithheld: true, totalAmount: true, vatAmount: true, returnedAmount: true, returnedVat: true } as const;
   const adjust = (o: { paidAmount: unknown; tdsWithheld: unknown; totalAmount: unknown; vatAmount: unknown; returnedAmount: unknown; returnedVat: unknown }) => {
@@ -68,6 +71,17 @@ export async function undoPaymentTx(
     const o = await tx.purchaseOrder.update({ where: { id: payment.purchaseOrderId }, data: { updatedAt: new Date() }, select });
     await tx.purchaseOrder.update({ where: { id: payment.purchaseOrderId }, data: adjust(o) });
   }
-  await reverseEntriesTx(tx, companyId, 'PAYMENT', payment.id);
-  await tx.payment.delete({ where: { id: payment.id } });
+  // Booked on today's Nepal date; voidedAt keeps the moment it happened.
+  const now = new Date();
+  await voidEntriesTx(tx, companyId, payment.id, nepalToday(now));
+  await tx.payment.update({ where: { id: payment.id }, data: { voidedAt: now } });
+}
+
+// A cheque can't be deposited, cleared or bounced before the date written on
+// it — the bank won't pay it. `today` is the Nepal date (YYYY-MM-DD).
+export function assertChequeDue(cheque: { chequeNumber: string; dateAd: Date; dateBs: string | null }, today: string) {
+  const due = cheque.dateAd.toISOString().slice(0, 10);
+  if (today < due) {
+    throw new BadRequestException(`Cheque #${cheque.chequeNumber} is dated ${cheque.dateBs ?? due} (${due}). The bank won't pay it before then, so it can't be deposited, cleared or bounced yet.`);
+  }
 }

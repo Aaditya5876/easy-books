@@ -376,14 +376,15 @@ export class ReportsService {
 
     type Activity = 'OPERATING' | 'INVESTING' | 'FINANCING';
     // Paying (or getting a refund on) a fixed asset's bill is investing, not paying a supplier.
-    const paymentIds = [...vouchers.values()].filter((v) => v.referenceType === 'PAYMENT' && v.referenceId).map((v) => v.referenceId!);
+    const isPayment = (t: string | null) => t === 'PAYMENT' || t === 'PAYMENT_VOID';
+    const paymentIds = [...vouchers.values()].filter((v) => isPayment(v.referenceType) && v.referenceId).map((v) => v.referenceId!);
     const assetPayments = new Set(paymentIds.length
       ? (await this.prisma.payment.findMany({ where: { companyId, id: { in: paymentIds }, purchaseOrder: { isFixedAsset: true } }, select: { id: true } })).map((p) => p.id)
       : []);
     const lines = new Map<string, { activity: Activity; label: string; amount: number }>();
     for (const [key, v] of vouchers) {
       if (Math.abs(v.movement) < 0.005) continue; // e.g. cash deposited in the bank
-      if (v.referenceType === 'PAYMENT' && assetPayments.has(v.referenceId!)) {
+      if (isPayment(v.referenceType) && assetPayments.has(v.referenceId!)) {
         add(lines, 'INVESTING', cashLabel('Fixed Assets'), v.movement);
         continue;
       }

@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerDetailService } from './ledger-detail.service';
+import { adToBs } from '@easy-books/shared';
+import { nepalToday } from '../../../core/utils/nepal-time';
 
 const n = (v: unknown) => Math.round(Number(v ?? 0) * 100) / 100;
 const contains = (q: string) => ({ contains: q, mode: 'insensitive' as const });
@@ -183,10 +185,15 @@ export class LedgerVoucherService {
       const pays = await this.prisma.payment.findMany({
         where: { companyId, ...(refType === 'PURCHASE_ORDER' ? { purchaseOrderId: refId } : { salesOrderId: refId }) },
         orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
+        include: { cheque: { select: { status: true } } },
       });
+      // An undone payment (cheque bounced / cancelled) shows its reversing lines too.
       payments = await Promise.all(pays.map(async (pay) => ({
         id: pay.id, date: pay.dateAd, dateBs: pay.dateBs, method: pay.paymentMethod, reference: pay.referenceNumber,
         amount: n(pay.amount), tds: n(pay.tdsAmount), lines: await this.lines(companyId, 'PAYMENT', pay.id),
+        voided: pay.voidedAt
+          ? { date: pay.voidedAt, dateBs: adToBs(nepalToday(pay.voidedAt)), reason: pay.cheque?.status === 'CANCELLED' ? 'CANCELLED' : 'BOUNCED', lines: await this.lines(companyId, 'PAYMENT_VOID', pay.id) }
+          : null,
       })));
     }
     return {

@@ -23,12 +23,12 @@ export class TdsService {
 
     const [made, received, payrolls, deposits, tdsPayable, salaryTaxPayable] = await Promise.all([
       this.prisma.payment.findMany({
-        where: { companyId, dateBs: inMonth, tdsAmount: { gt: 0 }, purchaseOrder: { deletedAt: null } },
+        where: { companyId, dateBs: inMonth, tdsAmount: { gt: 0 }, voidedAt: null, purchaseOrder: { deletedAt: null } },
         include: { purchaseOrder: { select: { orderNumber: true, vendorName: true, vendorPanVat: true, tdsRate: true, vendor: { select: { panVat: true } } } } },
         orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
       }),
       this.prisma.payment.findMany({
-        where: { companyId, dateBs: inMonth, tdsAmount: { gt: 0 }, salesOrder: { deletedAt: null } },
+        where: { companyId, dateBs: inMonth, tdsAmount: { gt: 0 }, voidedAt: null, salesOrder: { deletedAt: null } },
         include: { salesOrder: { select: { invoiceNumber: true, clientName: true, clientPanVat: true, tdsRate: true, client: { select: { panVat: true } } } } },
         orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
       }),

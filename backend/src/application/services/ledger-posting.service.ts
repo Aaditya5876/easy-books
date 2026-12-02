@@ -697,6 +697,18 @@ export class LedgerPostingService {
     }
   }
 
+  // A payment whose cheque bounced (or was cancelled): its entries stay, and the
+  // exact opposite is booked on the day it happened (PAYMENT_VOID, same id), so
+  // the ledger shows the cheque coming in and going back out.
+  async voidPaymentTx(tx: Tx, companyId: string, paymentId: string, date: Date, description: string) {
+    const entries = await tx.ledgerEntry.findMany({ where: { companyId, referenceType: 'PAYMENT', referenceId: paymentId }, include: { account: { select: { accountName: true, accountType: true } } } });
+    if (!entries.length) return;
+    await this.postLines(tx, companyId, {
+      date, description, referenceType: 'PAYMENT_VOID', referenceId: paymentId,
+      lines: entries.map((e) => ({ account: e.account.accountName, type: e.account.accountType, accountId: e.accountId, debit: Number(e.credit), credit: Number(e.debit) })),
+    });
+  }
+
   // ─── Returns (credit note on a sale / debit note on a purchase) ─────────────
   // Credit note:  DR Sales Returns (before VAT) + DR VAT Payable (VAT)  /  CR Accounts Receivable (total)
   //   refund:     DR Accounts Receivable / CR Cash|Bank   (money given back to the customer)

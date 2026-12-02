@@ -139,6 +139,7 @@ export class FixedAssetServiceImpl {
         for (const p of payments) {
           if (p.cheque) await tx.cheque.delete({ where: { id: p.cheque.id } });
           await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PAYMENT', p.id);
+          await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PAYMENT_VOID', p.id);
           await tx.payment.delete({ where: { id: p.id } });
         }
         await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PURCHASE_ORDER', asset.purchaseOrderId);

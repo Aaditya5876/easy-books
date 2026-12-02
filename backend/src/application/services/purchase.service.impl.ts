@@ -102,7 +102,7 @@ export class PurchaseServiceImpl {
   async findOne(id: string, companyId: string) {
     const order = await this.prisma.purchaseOrder.findFirst({
       where: { id, companyId },
-      include: { items: true, payments: true, vendor: true },
+      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, vendor: true },
     });
     if (!order) throw new NotFoundException('Purchase order not found');
     return order;
