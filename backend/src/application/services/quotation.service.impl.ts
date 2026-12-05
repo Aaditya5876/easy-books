@@ -31,6 +31,23 @@ export class QuotationServiceImpl {
     return q;
   }
 
+  // The quotation with the company's letterhead details, for print / PDF / share.
+  async printable(id: string, companyId: string) {
+    const quotation = await this.findOne(id, companyId);
+    const company = await this.prisma.company.findUnique({
+      where: { id: quotation.companyId },
+      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true },
+    });
+    return { ...quotation, company };
+  }
+
+  // Valid until can't be before the quotation's own date.
+  private assertValidity(dateAd: Date | null | undefined, validUntil: Date | null | undefined) {
+    if (dateAd && validUntil && validUntil.getTime() < dateAd.getTime()) {
+      throw new BadRequestException('"Valid until" can\'t be before the quotation date.');
+    }
+  }
+
   // Totals are always computed here — never trusted from the client.
   // subtotal = gross of the lines; discountTotal is taken off once (the same
   // shape as sales orders, so a converted bill posts the right amounts).
@@ -61,31 +78,38 @@ export class QuotationServiceImpl {
 
   private dates(dto: { dateAd?: string; validUntil?: string | null }) {
     const out: Record<string, Date | null> = {};
-    if (dto.dateAd) out.dateAd = new Date(dto.dateAd);
+    if (dto.dateAd) {
+      out.dateAd = new Date(dto.dateAd);
+      if (Number.isNaN(out.dateAd.getTime())) throw new BadRequestException('Invalid quotation date');
+    }
     if (dto.validUntil !== undefined) out.validUntil = dto.validUntil ? new Date(dto.validUntil) : null;
+    if (out.validUntil && Number.isNaN(out.validUntil.getTime())) throw new BadRequestException('Invalid "valid until" date');
     return out;
   }
 
   async create(dto: CreateQuotationDTO) {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     if (dto.status && dto.status !== 'ACTIVE') throw new BadRequestException('A new quotation starts ACTIVE');
+    if (dto.remark === 'BILLED') throw new BadRequestException('"Billed" is set when the quotation is turned into a sale');
     const totals = this.computeTotals(dto.items, this.laborFrom(dto), !!dto.isVat);
+    const dates = this.dates(dto);
+    this.assertValidity(dates.dateAd, dates.validUntil);
     // The number is the server's — whatever the form typed is ignored.
     const { totalAmount: _clientTotal, quotationNumber: _typed, ...rest } = dto;
     return this.prisma.$transaction(async (tx) => {
-      const quotationNumber = await this.nextQuotationNumberTx(tx, dto.companyId);
+      const quotationNumber = await this.nextQuotationNumberTx(tx, dto.companyId, dates.dateAd!);
       return tx.quotation.create({
-        data: { ...rest, ...totals, ...this.dates(dto), quotationNumber, status: 'ACTIVE' } as any,
+        data: { ...rest, ...totals, ...dates, dateBs: adToBs(dates.dateAd!), quotationNumber, status: 'ACTIVE' } as any,
       });
     });
   }
 
-  // JBL/QT/2083-84/0001 — numbered per fiscal year, in order. The advisory lock
+  // JBL/QT/2083-84/0001 — numbered per fiscal year of the quotation's date, in order. The advisory lock
   // makes two quotations saved at the same moment wait for each other, so
   // they never get the same number.
-  private async nextQuotationNumberTx(tx: Prisma.TransactionClient, companyId: string) {
+  private async nextQuotationNumberTx(tx: Prisma.TransactionClient, companyId: string, date: Date) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'quotation_number:' + companyId}))`;
-    const todayBs = adToBs(new Date());
+    const todayBs = adToBs(date);
     const [bsYear, bsMonth] = todayBs.split('-').map(Number);
     const fyStart = bsMonth >= 4 ? bsYear : bsYear - 1;
     const fy = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
@@ -103,16 +127,26 @@ export class QuotationServiceImpl {
 
     const moneyKeys = ['items', 'isVat', 'laborCharges', 'laborItems'] as const;
     const changesMoney = moneyKeys.some((k) => dto[k] !== undefined);
-    if (existing.status === 'CONVERTED' && (changesMoney || (dto.status && dto.status !== 'CONVERTED'))) {
-      throw new BadRequestException('This quotation is already billed — its items and status can no longer change');
+    // A billed quotation matches its bill: only its notes can change.
+    if (existing.status === 'CONVERTED') {
+      const changed = Object.entries(dto).filter(([k, v]) => v !== undefined && k !== 'description' && k !== 'taskId'
+        && JSON.stringify(v) !== JSON.stringify(k === 'dateAd' || k === 'validUntil' ? (existing as any)[k]?.toISOString().slice(0, 10) ?? null : (existing as any)[k]));
+      if (changed.length) {
+        throw new BadRequestException('This quotation is already billed — only its notes can change. Change the sales bill instead.');
+      }
     }
-    // CONVERTED is set only by convertToSalesOrder (it creates the bill).
+    // CONVERTED / BILLED are set only by convertToSalesOrder (it creates the bill).
     if (dto.status === 'CONVERTED' && existing.status !== 'CONVERTED') {
       throw new BadRequestException('Use "To Sale" to convert a quotation');
     }
+    if (dto.remark === 'BILLED' && existing.remark !== 'BILLED') {
+      throw new BadRequestException('"Billed" is set when the quotation is turned into a sale');
+    }
 
     const { totalAmount: _t, quotationNumber: _n, ...rest } = dto as UpdateQuotationDTO & { quotationNumber?: unknown };
-    const data: Record<string, unknown> = { ...rest, ...this.dates(dto) };
+    const dates = this.dates(dto);
+    this.assertValidity(dates.dateAd ?? existing.dateAd, dates.validUntil !== undefined ? dates.validUntil : existing.validUntil);
+    const data: Record<string, unknown> = { ...rest, ...dates, ...(dates.dateAd ? { dateBs: adToBs(dates.dateAd) } : {}) };
     if (changesMoney) {
       const items = (dto.items ?? (existing.items as any[]) ?? []) as any[];
       const labor = this.laborFrom(dto, Number(existing.laborCharges));
@@ -124,6 +158,9 @@ export class QuotationServiceImpl {
   async remove(id: string, companyId: string) {
     const existing = await this.prisma.quotation.findFirst({ where: { id, companyId } });
     if (!existing) throw new NotFoundException('Quotation not found');
+    if (existing.status === 'CONVERTED') {
+      throw new BadRequestException('This quotation is already billed — delete the sales bill first, then the quotation.');
+    }
     return this.prisma.quotation.delete({ where: { id } });
   }
 
@@ -136,6 +173,7 @@ export class QuotationServiceImpl {
     if (!quotation) throw new NotFoundException('Quotation not found');
     if (quotation.status === 'CONVERTED') throw new BadRequestException('Quotation already converted');
     if (quotation.status === 'EXPIRED') throw new BadRequestException('Cannot convert an expired quotation');
+    if (quotation.remark === 'CANCELLED') throw new BadRequestException('This quotation is marked Cancelled. Change its remark first if the customer wants it after all.');
     const validTill = quotation.validUntil ? quotation.validUntil.toISOString().slice(0, 10) : null;
     if (validTill && validTill < nepalToday() && opts.acceptExpired !== true) {
       throw new BadRequestException(`This quotation expired on ${validTill}. Renew it with a new Valid Until date, or confirm to bill it at the quoted prices.`);
@@ -188,7 +226,8 @@ export class QuotationServiceImpl {
       };
     });
 
-    const dateAd = new Date();
+    // Billed today (Nepal date), like any sale — not the server's clock time.
+    const dateAd = new Date(`${nepalToday()}T00:00:00Z`);
     const dateBs = adToBs(dateAd);
 
     const moves: (StockMove | null)[] = [];
@@ -240,7 +279,7 @@ export class QuotationServiceImpl {
       // clicks can move it ACTIVE → CONVERTED; the others roll back.
       const claimed = await tx.quotation.updateMany({
         where: { id, companyId, status: 'ACTIVE' },
-        data: { status: 'CONVERTED', remark: 'BILLED' },
+        data: { status: 'CONVERTED', remark: 'BILLED', salesOrderId: order.id },
       });
       if (claimed.count === 0) throw new BadRequestException('Quotation already converted');
 

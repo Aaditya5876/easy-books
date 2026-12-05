@@ -12,7 +12,7 @@ import { withDue } from '../../../core/utils/bills-due';
 //   salesByMonth — this fiscal year vs the one before, by BS month (after returns, without VAT)
 //   bestItems — sold in the period, returned quantities taken off
 //   latePayers — average days from bill to payment, payments in the period
-//   quotations — made in the period: still open, turned into a sale, expired
+//   quotations — made in the period: still open, turned into a sale, expired, cancelled
 //   slowStock — items on the shelf with no sale for 90 days, at purchase price
 const n = (v: unknown) => Number(v ?? 0);
 const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
@@ -191,20 +191,22 @@ export class BusinessAnalysisService {
       .slice(0, 8);
   }
 
-  // Made in the period. Still ACTIVE past its "valid until" counts as expired.
+  // Made in the period. Still ACTIVE past its "valid until" counts as expired;
+  // one marked Cancelled (the customer said no) is lost, not open.
   private async quotations(companyId: string, from: string, to: string, today: string) {
     const quotes = await this.prisma.quotation.findMany({
       where: { companyId, dateAd: span(from, to) },
-      select: { status: true, validUntil: true, totalAmount: true },
+      select: { status: true, remark: true, validUntil: true, totalAmount: true },
     });
-    const sum = { open: { count: 0, amount: 0 }, converted: { count: 0, amount: 0 }, expired: { count: 0, amount: 0 } };
+    const sum = { open: { count: 0, amount: 0 }, converted: { count: 0, amount: 0 }, expired: { count: 0, amount: 0 }, cancelled: { count: 0, amount: 0 } };
     for (const q of quotes) {
       const k = q.status === 'CONVERTED' ? 'converted'
+        : q.remark === 'CANCELLED' ? 'cancelled'
         : q.status === 'EXPIRED' || (q.validUntil && iso(q.validUntil) < today) ? 'expired' : 'open';
       sum[k].count += 1;
       sum[k].amount = round2(sum[k].amount + n(q.totalAmount));
     }
-    const decided = sum.converted.count + sum.expired.count;
+    const decided = sum.converted.count + sum.expired.count + sum.cancelled.count;
     return { ...sum, total: quotes.length, conversionRate: decided ? Math.round((sum.converted.count / decided) * 100) : null };
   }
 

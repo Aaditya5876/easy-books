@@ -21,10 +21,11 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { Plus, Trash2, ArrowRight, ClipboardList } from 'lucide-react';
+import { Plus, Trash2, ArrowRight, ClipboardList, Printer, MessageCircle } from 'lucide-react';
+import { printQuotation, whatsappUrl } from '@/lib/printQuotation';
 import { useRole } from "@/lib/useRole";
 import { TaskLinkSelect, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
-import { QUOTATION_REMARKS, toQuotationPayload, quotationToForm, isQuotationExpired } from '@/lib/quotations';
+import { QUOTATION_REMARKS, remarksFor, toQuotationPayload, quotationToForm, isQuotationExpired } from '@/lib/quotations';
 
 import { useCompanyUnits, unitOptions } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
@@ -58,7 +59,10 @@ const EMPTY_FORM = {
 
 export default function Quotations() {
   const { t } = useTranslation();
-  const { canCreate, canEdit } = useRole();
+  // Counter staff (SALES tag) quote too; turning a quote into a bill is for accountants / admins.
+  const { canEdit: canBill, canSell } = useRole();
+  const canCreate = canSell;
+  const canEdit = canSell;
   const companyId = getActiveCompanyId();
   const [quotations, setQuotations] = useState([]);
   const [clients, setClients] = useState([]);
@@ -319,6 +323,49 @@ export default function Quotations() {
     }
   }
 
+  // Print / PDF (the browser's "Save as PDF") or WhatsApp, from the saved quotation.
+  async function shareQuotation(row, how) {
+    // Open the window first: browsers block pop-ups opened after an await.
+    const win = how === 'whatsapp' ? window.open('', '_blank') : null;
+    try {
+      const { data } = await quotationApi.print(row.id);
+      if (how === 'whatsapp') {
+        const url = whatsappUrl(data, {
+          greeting: t('quotations.waGreeting', { defaultValue: 'Namaste' }),
+          intro: t('quotations.waIntro', { defaultValue: 'Here is our quotation' }),
+          items: t('quotations.waItems', { defaultValue: 'Items' }),
+          total: t('quotations.waTotal', { defaultValue: 'Total' }),
+          validUntil: t('quotations.waValidUntil', { defaultValue: 'Valid until' }),
+        });
+        if (win) win.location.href = url; else window.location.href = url;
+        return;
+      }
+      const ok = printQuotation(data, {
+        title: t('quotations.printTitle', { defaultValue: 'QUOTATION' }),
+        number: t('quotations.printNumber', { defaultValue: 'Quotation #' }),
+        date: t('quotations.printDate', { defaultValue: 'Date' }),
+        validUntil: t('quotations.validUntil', { defaultValue: 'Valid until' }),
+        to: t('quotations.printTo', { defaultValue: 'To' }),
+        description: t('quotations.printDescription', { defaultValue: 'Description' }),
+        qty: t('quotations.printQty', { defaultValue: 'Qty' }),
+        rate: t('quotations.printRate', { defaultValue: 'Rate' }),
+        discount: t('quotations.printDiscount', { defaultValue: 'Disc.' }),
+        amount: t('quotations.printAmount', { defaultValue: 'Amount' }),
+        labour: t('quotations.printLabour', { defaultValue: 'Labour' }),
+        subtotal: t('quotations.printSubtotal', { defaultValue: 'Subtotal' }),
+        discountTotal: t('quotations.printDiscountTotal', { defaultValue: 'Discount' }),
+        vat: t('quotations.printVat', { defaultValue: 'VAT (13%)' }),
+        total: t('quotations.printTotal', { defaultValue: 'Total' }),
+        notes: t('quotations.printNotes', { defaultValue: 'Notes' }),
+        footer: t('quotations.printFooter', { defaultValue: 'Prices are valid until the date above. This is a quotation, not a bill.' }),
+      });
+      if (!ok) toast.error(t('quotations.popupBlocked', { defaultValue: 'Allow pop-ups for this site to print.' }));
+    } catch (err) {
+      win?.close();
+      toast.error(err?.response?.data?.message || t('quotations.printFailed', { defaultValue: 'Could not open the quotation.' }));
+    }
+  }
+
   // "To Sale" opens a small dialog (collect-by date, TDS, expired check).
   async function convertToSale(quotation, opts = {}) {
     setConverting(quotation.id);
@@ -376,12 +423,12 @@ export default function Quotations() {
       key: 'remark', label: t('quotations.remark', { defaultValue: 'Remark' }), render: (row) => (
         <select
           value={row.remark || 'QUOTED'}
-          disabled={!canEdit}
+          disabled={!canEdit || row.status === 'CONVERTED'}
           onClick={e => e.stopPropagation()}
           onChange={e => setQuotationField(row, { remark: e.target.value })}
           className={`text-xs px-2 py-0.5 rounded-full font-medium border-0 cursor-pointer outline-none ${REMARK_COLORS[row.remark] || 'bg-gray-100 text-gray-600'}`}
         >
-          {QUOTATION_REMARKS.map(r => <option key={r} value={r} className="bg-background text-foreground">{remarkLabel(r)}</option>)}
+          {remarksFor(row).map(r => <option key={r} value={r} className="bg-background text-foreground">{remarkLabel(r)}</option>)}
         </select>
       ),
     },
@@ -408,7 +455,21 @@ export default function Quotations() {
       ),
     },
     {
-      key: 'actions', label: '', render: (row) => canEdit && row.status === 'ACTIVE' && (
+      key: 'actions', label: '', render: (row) => (
+        <div className="flex items-center gap-1">
+          <Button
+            size="icon" variant="ghost" className="h-7 w-7"
+            title={t('quotations.printPdf', { defaultValue: 'Print / PDF' })}
+            aria-label={t('quotations.printPdf', { defaultValue: 'Print / PDF' })}
+            onClick={e => { e.stopPropagation(); shareQuotation(row, 'print'); }}
+          ><Printer className="w-3.5 h-3.5" /></Button>
+          <Button
+            size="icon" variant="ghost" className="h-7 w-7 text-green-700"
+            title={t('quotations.shareWhatsapp', { defaultValue: 'Send on WhatsApp' })}
+            aria-label={t('quotations.shareWhatsapp', { defaultValue: 'Send on WhatsApp' })}
+            onClick={e => { e.stopPropagation(); shareQuotation(row, 'whatsapp'); }}
+          ><MessageCircle className="w-3.5 h-3.5" /></Button>
+          {canBill && row.status === 'ACTIVE' && row.remark !== 'CANCELLED' && (
         <Button
           size="sm"
           variant="outline"
@@ -418,6 +479,8 @@ export default function Quotations() {
         >
           {converting === row.id ? t('quotations.converting', { defaultValue: 'Converting...' }) : <><ArrowRight className="w-3 h-3 mr-1" />{t('quotations.toSale', { defaultValue: 'To Sale' })}</>}
         </Button>
+          )}
+        </div>
       ),
     },
   ];
@@ -486,20 +549,20 @@ export default function Quotations() {
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.validUntil', { defaultValue: 'Valid Until' })} <span className="text-muted-foreground">({t('quotations.optional', { defaultValue: 'optional' })})</span></Label>
-                <Input type="date" value={data.valid_until || ''} onChange={e => setData(d => ({ ...d, valid_until: e.target.value }))} />
+                <Input type="date" value={data.valid_until || ''} min={data.date_ad || undefined} disabled={data.status === 'CONVERTED'} onChange={e => setData(d => ({ ...d, valid_until: e.target.value }))} />
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.remark', { defaultValue: 'Remark' })}</Label>
-                <Select value={data.remark || 'QUOTED'} onValueChange={v => setData(d => ({ ...d, remark: v }))}>
+                <Select value={data.remark || 'QUOTED'} disabled={data.status === 'CONVERTED'} onValueChange={v => setData(d => ({ ...d, remark: v }))}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {QUOTATION_REMARKS.map(r => <SelectItem key={r} value={r}>{remarkLabel(r)}</SelectItem>)}
+                    {remarksFor(data).map(r => <SelectItem key={r} value={r}>{remarkLabel(r)}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
               {data.status === 'CONVERTED' && (
                 <p className="rounded-md bg-green-50 px-2 py-1.5 text-[11px] text-green-800 dark:bg-green-950/40 dark:text-green-300">
-                  {t('quotations.billedLocked', { defaultValue: 'Already converted to a bill — only remark, notes and validity can change.' })}
+                  {t('quotations.billedLockedNotes', { defaultValue: 'Already turned into a bill — only the notes can change. To change anything else, change the sales bill.' })}
                 </p>
               )}
             </div>

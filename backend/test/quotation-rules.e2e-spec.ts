@@ -47,7 +47,7 @@ describe('Quotation rules', () => {
 
   describe('Valid Until', () => {
     it('past its date, To Sale is refused unless confirmed', async () => {
-      const q = (await quote({ validUntil: day(-1) })).body;
+      const q = (await quote({ dateAd: day(-20), validUntil: day(-1) })).body;
       const res = await admin.post(`/api/v1/quotations/${q.id}/convert`, {});
       expect(res.status).toBe(400);
       expect(res.body.message).toMatch(/expired/i);
@@ -55,7 +55,7 @@ describe('Quotation rules', () => {
     });
 
     it('renewing the date lets it convert; the last valid day still counts', async () => {
-      const q = (await quote({ validUntil: day(-3) })).body;
+      const q = (await quote({ dateAd: day(-20), validUntil: day(-3) })).body;
       expect((await admin.put(`/api/v1/quotations/${q.id}`, { validUntil: day(10) })).status).toBe(200);
       expect((await admin.post(`/api/v1/quotations/${q.id}/convert`, {})).status).toBe(201);
       const lastDay = (await quote({ validUntil: today })).body;

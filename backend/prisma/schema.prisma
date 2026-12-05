@@ -1262,11 +1262,14 @@ model Quotation {
   totalAmount     Decimal         @db.Decimal(14, 2)
   remark          QuotationRemark @default(QUOTED)
   status          QuotationStatus @default(ACTIVE)
+  // The sales bill it became (cleared again if that bill is deleted).
+  salesOrderId    String?
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
   @@unique([companyId, quotationNumber])
   @@index([taskId])
+  @@index([salesOrderId])
   @@map("quotations")
 }
 

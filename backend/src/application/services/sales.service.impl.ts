@@ -358,6 +358,13 @@ export class SalesServiceImpl {
         }
       }
       await tx.salesOrder.update({ where: { id }, data: { deletedAt: new Date() } });
+      // A bill made from a quotation: the quotation is open again, to bill anew.
+      // (Older ones are found by the "Converted from Quotation #…" note.)
+      const fromQuote = order.notes?.match(/^Converted from Quotation #(.+)$/)?.[1];
+      await tx.quotation.updateMany({
+        where: { companyId, status: 'CONVERTED', OR: [{ salesOrderId: id }, ...(fromQuote ? [{ quotationNumber: fromQuote, salesOrderId: null }] : [])] },
+        data: { status: 'ACTIVE', remark: 'QUOTED', salesOrderId: null },
+      });
     });
   }
 

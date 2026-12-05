@@ -219,6 +219,8 @@ export const quotationApi = {
   remove: (id: string) => apiClient.delete(`/api/v1/quotations/${id}`, { params: { companyId: companyId() } }),
   // body: { dueDate?, tdsRate?, acceptExpired? } — see the backend convertToSalesOrder.
   convert: (id: string, body: object = {}) => apiClient.post(`/api/v1/quotations/${id}/convert`, body, { params: { companyId: companyId() } }),
+  // The quotation with the company letterhead, for print / PDF / WhatsApp.
+  print: (id: string) => apiClient.get(`/api/v1/quotations/${id}/print`, { params: { companyId: companyId() } }),
 };
 
 // Memos

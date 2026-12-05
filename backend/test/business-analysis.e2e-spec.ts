@@ -80,7 +80,7 @@ describe('Reports page analysis', () => {
 
   it('quotations: converted, expired (past its date), open', () => {
     expect(a.quotations).toEqual({
-      open: { count: 1, amount: 500 }, converted: { count: 1, amount: 100 }, expired: { count: 1, amount: 300 },
+      open: { count: 1, amount: 500 }, converted: { count: 1, amount: 100 }, expired: { count: 1, amount: 300 }, cancelled: { count: 0, amount: 0 },
       total: 3, conversionRate: 50,
     });
   });

@@ -243,16 +243,17 @@ export default function Reports() {
             >
               {a.quotations.total === 0 ? <Empty t={t} /> : (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {[
                       ['converted', t('analysis.qConverted', { defaultValue: 'Became a sale' }), 'text-emerald-700 dark:text-emerald-400'],
                       ['open', t('analysis.qOpen', { defaultValue: 'Still open' }), 'text-blue-700 dark:text-blue-400'],
                       ['expired', t('analysis.qExpired', { defaultValue: 'Expired' }), 'text-muted-foreground'],
+                      ['cancelled', t('analysis.qCancelled', { defaultValue: 'Cancelled' }), 'text-red-700 dark:text-red-400'],
                     ].map(([k, label, color]) => (
                       <div key={k} className="rounded-lg border p-3">
                         <div className="text-xs text-muted-foreground">{label}</div>
-                        <div className={cn('text-xl font-semibold', color)}>{a.quotations[k].count}</div>
-                        <div className="font-mono text-[11px] text-muted-foreground">{npr(a.quotations[k].amount)}</div>
+                        <div className={cn('text-xl font-semibold', color)}>{a.quotations[k]?.count ?? 0}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground">{npr(a.quotations[k]?.amount ?? 0)}</div>
                       </div>
                     ))}
                   </div>

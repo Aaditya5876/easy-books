@@ -2400,7 +2400,33 @@
     "createBill": "बिक्री बिल बनाउनुहोस्",
     "billed": "बिक्री बिल बन्यो — बिक्रीमा हेर्नुहोस्",
     "dateExpired": "म्याद सकिएको",
-    "numberAuto": "सुरक्षित गर्दा आफैं दिइन्छ"
+    "numberAuto": "सुरक्षित गर्दा आफैं दिइन्छ",
+    "printPdf": "प्रिन्ट / PDF",
+    "shareWhatsapp": "WhatsApp मा पठाउनुहोस्",
+    "waGreeting": "नमस्ते",
+    "waIntro": "हाम्रो कोटेसन",
+    "waItems": "सामान",
+    "waTotal": "जम्मा",
+    "waValidUntil": "मान्य मिति",
+    "printTitle": "कोटेसन",
+    "printNumber": "कोटेसन नं.",
+    "printDate": "मिति",
+    "printTo": "प्रति",
+    "printDescription": "विवरण",
+    "printQty": "परिमाण",
+    "printRate": "दर",
+    "printDiscount": "छुट",
+    "printAmount": "रकम",
+    "printLabour": "ज्याला",
+    "printSubtotal": "जम्मा (भ्याट अघि)",
+    "printDiscountTotal": "छुट",
+    "printVat": "भ्याट (१३%)",
+    "printTotal": "कुल जम्मा",
+    "printNotes": "टिप्पणी",
+    "printFooter": "माथिको मितिसम्म यी मूल्य मान्य छन्। यो कोटेसन हो, बिल होइन।",
+    "popupBlocked": "प्रिन्ट गर्न यो साइटलाई पप-अप खोल्न दिनुहोस्।",
+    "printFailed": "कोटेसन खोल्न सकिएन।",
+    "billedLockedNotes": "यो बिलमा परिणत भइसक्यो — टिप्पणी मात्र बदल्न मिल्छ। अरू बदल्न बिक्री बिल बदल्नुहोस्।"
   },
   "communication": {
     "pageTitle": "सञ्चार",
@@ -4428,6 +4454,7 @@
     "noLatePayers": "यस अवधिका सबै भुक्तानी बिलकै दिन आए।",
     "avgDays": "औसत दिन",
     "days": "{{count}} दिन",
-    "noData": "यस अवधिमा केही छैन।"
+    "noData": "यस अवधिमा केही छैन।",
+    "qCancelled": "रद्द"
   }
 }
