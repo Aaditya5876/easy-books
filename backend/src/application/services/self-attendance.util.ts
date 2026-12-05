@@ -42,13 +42,22 @@ export async function markSelfAttendance(prisma: PrismaService, companyId: strin
   if (existing?.status === 'LEAVE') {
     throw new BadRequestException("You're marked on leave today — contact an admin if this is incorrect.");
   }
+  // Only on days they work here: from joining to their last working day.
+  const day = date.toISOString().slice(0, 10);
+  if (employee.dateOfJoining && day < employee.dateOfJoining.toISOString().slice(0, 10)) {
+    throw new BadRequestException(`Your joining date is ${employee.dateOfJoining.toISOString().slice(0, 10)} — attendance starts then.`);
+  }
+  if (employee.lastWorkingDate && day > employee.lastWorkingDate.toISOString().slice(0, 10)) {
+    throw new BadRequestException(`Your last working day was ${employee.lastWorkingDate.toISOString().slice(0, 10)}.`);
+  }
 
   if (action === 'IN') {
     if (existing?.checkInTime) throw new BadRequestException('You already checked in today');
     return prisma.attendance.upsert({
       where: { employeeId_date: { employeeId: employee.id, date } },
       create: { companyId, employeeId: employee.id, date, status: 'PRESENT', checkInTime: time },
-      update: { checkInTime: time, status: 'PRESENT' },
+      // A half-day leave stays a half day: they're in for the other half.
+      update: { checkInTime: time, ...(existing?.status === 'HALF_DAY' ? {} : { status: 'PRESENT' }) },
     });
   }
 

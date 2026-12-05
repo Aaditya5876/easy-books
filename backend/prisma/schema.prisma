@@ -398,6 +398,8 @@ model Company {
   spaces               Space[]
   spaceSessions        SpaceSession[]
   depreciationRuns     DepreciationRun[]
+  holidays             Holiday[]
+  leaveCarryovers      LeaveCarryover[]
 
   @@map("companies")
 }
@@ -563,6 +565,8 @@ model LeaveBalance {
   totalDays     Decimal   @default(0) @db.Decimal(5, 1)
   usedDays      Decimal   @default(0) @db.Decimal(5, 1)
   remainingDays Decimal   @default(0) @db.Decimal(5, 1)
+  // Days brought over from last year (on top of this year's allowance).
+  carriedDays   Decimal   @default(0) @db.Decimal(5, 1)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -580,6 +584,10 @@ model LeaveRequest {
   startDate   DateTime
   endDate     DateTime
   totalDays   Decimal     @db.Decimal(5, 1)
+  // Half a day (start = end); totalDays is then 0.5.
+  halfDay     Boolean     @default(false)
+  // Days beyond the balance — taken without pay (the last days of the leave).
+  unpaidDays  Decimal     @default(0) @db.Decimal(5, 1)
   reason      String?
   status      LeaveStatus @default(PENDING)
   approvedBy  String?
@@ -588,6 +596,32 @@ model LeaveRequest {
   updatedAt   DateTime    @updatedAt
 
   @@map("leave_requests")
+}
+
+// The company's public holidays (Dashain, Tihar…): leave days and payroll skip them.
+model Holiday {
+  id        String   @id @default(uuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  date      DateTime
+  name      String
+  createdAt DateTime @default(now())
+
+  @@unique([companyId, date])
+  @@map("holidays")
+}
+
+// A year-end leave carry-over, run once per year.
+model LeaveCarryover {
+  id             String   @id @default(uuid())
+  companyId      String
+  company        Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  fromFiscalYear String
+  toFiscalYear   String
+  createdAt      DateTime @default(now())
+
+  @@unique([companyId, fromFiscalYear])
+  @@map("leave_carryovers")
 }
 
 model Payroll {

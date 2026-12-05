@@ -4,35 +4,11 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { resolveLinkedEmployee } from './self-service-employee.util';
 import { adToBs } from '@easy-books/shared';
-
-// Count working days between two dates, skipping Saturdays (Nepal weekly holiday)
-function countWorkingDays(start: Date, end: Date): number {
-  let count = 0;
-  const current = new Date(start);
-  current.setHours(0, 0, 0, 0);
-  const endDay = new Date(end);
-  endDay.setHours(23, 59, 59, 999);
-  while (current <= endDay) {
-    if (current.getDay() !== 6) count++; // 6 = Saturday
-    current.setDate(current.getDate() + 1);
-  }
-  return count;
-}
-
-// The individual working days (UTC-midnight dates, like attendance rows use)
-// a leave covers — Saturdays are Nepal's weekly holiday.
-function workingDates(start: Date, end: Date): Date[] {
-  const days: Date[] = [];
-  const cur = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
-  const last = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate()));
-  while (cur <= last) {
-    if (cur.getUTCDay() !== 6) days.push(new Date(cur));
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return days;
-}
+import { holidayKeys, leaveDays, sumWeight, LeaveDay } from '../../../core/utils/leave-days';
+import { nepalToday } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
+type Db = Tx | PrismaService;
 
 // Nepal fiscal year: Shrawan (month 4) to Ashadh (month 3 of next year)
 export function getFiscalYear(adDate: Date): string {
@@ -42,6 +18,18 @@ export function getFiscalYear(adDate: Date): string {
   const fy = bsMonth >= 4 ? bsYear : bsYear - 1;
   return `${fy}-${String(fy + 1).slice(-2)}`;
 }
+
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+function parseDay(value: unknown, label: string): Date {
+  const s = String(value ?? '').slice(0, 10);
+  const d = new Date(`${s}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(d.getTime())) throw new BadRequestException(`Choose a valid ${label}`);
+  return d;
+}
+
+type RequestInput = { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean };
 
 @Injectable()
 export class LeaveServiceImpl {
@@ -73,21 +61,29 @@ export class LeaveServiceImpl {
     return this.findRequests(companyId, { employeeId: employee.id });
   }
 
-  async createSelfRequest(companyId: string, email: string, data: {
-    leaveTypeId: string;
-    startDate: string;
-    endDate: string;
-    reason?: string;
-  }) {
+  private async selfEmployee(companyId: string, email: string) {
     const employee = await resolveLinkedEmployee(this.prisma, companyId, email);
     if (!employee) {
       throw new NotFoundException(
         'No employee record is linked to your account — ask an admin to set your employee email to match your login email.',
       );
     }
+    return employee;
+  }
+
+  async createSelfRequest(companyId: string, email: string, data: Omit<RequestInput, 'employeeId'>) {
+    const employee = await this.selfEmployee(companyId, email);
     return this.createRequest(companyId, { ...data, employeeId: employee.id });
   }
 
+  async previewSelf(companyId: string, email: string, data: Omit<RequestInput, 'employeeId'>) {
+    const employee = await this.selfEmployee(companyId, email);
+    return this.preview(companyId, { ...data, employeeId: employee.id });
+  }
+
+  // An employee may withdraw a request still waiting, or an approved leave
+  // that hasn't started. Once it has started (or been taken), only HR / an
+  // admin can cancel it — otherwise days taken would come back to the balance.
   async cancelSelfRequest(id: string, companyId: string, email: string) {
     const employee = await resolveLinkedEmployee(this.prisma, companyId, email);
     if (!employee) throw new NotFoundException('No employee record is linked to your account');
@@ -95,8 +91,38 @@ export class LeaveServiceImpl {
     const req = await this.prisma.leaveRequest.findFirst({ where: { id, companyId } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (req.employeeId !== employee.id) throw new ForbiddenException('You can only cancel your own leave requests');
-
+    if (req.status === 'APPROVED' && ymd(req.startDate) <= nepalToday()) {
+      throw new BadRequestException('This leave has already started — ask HR or an admin to cancel it.');
+    }
     return this.cancelRequest(id, companyId);
+  }
+
+  // ─── Holidays ─────────────────────────────────────────────────────────────────
+
+  async listHolidays(companyId: string, year?: string) {
+    const where: Prisma.HolidayWhereInput = { companyId };
+    if (year && /^\d{4}$/.test(year)) where.date = { gte: new Date(`${year}-01-01T00:00:00Z`), lte: new Date(`${year}-12-31T00:00:00Z`) };
+    const rows = await this.prisma.holiday.findMany({ where, orderBy: { date: 'asc' } });
+    return rows.map((h) => ({ ...h, dateBs: adToBs(h.date) }));
+  }
+
+  async createHoliday(companyId: string, data: { date?: string; name?: string }) {
+    const date = parseDay(data.date, 'date');
+    const name = String(data.name ?? '').trim();
+    if (!name) throw new BadRequestException('Give the holiday a name (e.g. Dashain)');
+    try {
+      const h = await this.prisma.holiday.create({ data: { companyId, date, name } });
+      return { ...h, dateBs: adToBs(h.date) };
+    } catch (e) {
+      if ((e as { code?: string }).code === 'P2002') throw new ConflictException(`${ymd(date)} is already a holiday`);
+      throw e;
+    }
+  }
+
+  async removeHoliday(id: string, companyId: string) {
+    const h = await this.prisma.holiday.findFirst({ where: { id, companyId } });
+    if (!h) throw new NotFoundException('Holiday not found');
+    return this.prisma.holiday.delete({ where: { id } });
   }
 
   // ─── Leave Types ─────────────────────────────────────────────────────────────
@@ -115,6 +141,7 @@ export class LeaveServiceImpl {
     if (data.daysPerYear !== undefined || !partial) {
       const days = Number(data.daysPerYear ?? 0);
       if (!Number.isFinite(days) || days < 0 || days > 366) throw new BadRequestException('Days per year must be between 0 and 366');
+      if (Math.round(days * 2) !== days * 2) throw new BadRequestException('Days per year must be whole or half days');
       out.daysPerYear = days;
     }
     if (data.isPaid !== undefined) out.isPaid = !!data.isPaid;
@@ -137,16 +164,42 @@ export class LeaveServiceImpl {
     }));
   }
 
+  // A new days-per-year applies to this year's (and later) balances that
+  // still follow the type — not to one an admin set by hand. Days used and
+  // days carried over stay.
   async updateType(id: string, companyId: string, data: any) {
     const type = await this.prisma.leaveType.findFirst({ where: { id, companyId } });
     if (!type) throw new NotFoundException('Leave type not found');
-    return this.saveType(() => this.prisma.leaveType.update({ where: { id }, data: this.typeData(data, true) }));
+    const clean = this.typeData(data, true);
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.leaveType.update({ where: { id }, data: clean }).catch((e) => {
+        if ((e as { code?: string }).code === 'P2002') throw new ConflictException('A leave type with this name already exists');
+        throw e;
+      });
+      const oldDays = Number(type.daysPerYear);
+      if (clean.daysPerYear !== undefined && clean.daysPerYear !== oldDays) {
+        const thisYear = getFiscalYear(new Date());
+        const balances = await tx.leaveBalance.findMany({ where: { companyId, leaveTypeId: id, fiscalYear: { gte: thisYear } } });
+        for (const b of balances) {
+          const carried = Number(b.carriedDays);
+          if (Math.abs(Number(b.totalDays) - (oldDays + carried)) > 0.01) continue; // set by hand
+          const total = clean.daysPerYear + carried;
+          await tx.leaveBalance.update({ where: { id: b.id }, data: { totalDays: total, remainingDays: r1(total - Number(b.usedDays)) } });
+        }
+      }
+      return updated;
+    });
   }
 
   async removeType(id: string, companyId: string) {
     const type = await this.prisma.leaveType.findFirst({ where: { id, companyId } });
     if (!type) throw new NotFoundException('Leave type not found');
-    return this.prisma.leaveType.delete({ where: { id } });
+    const used = await this.prisma.leaveRequest.count({ where: { companyId, leaveTypeId: id } });
+    if (used > 0) throw new BadRequestException(`"${type.name}" has ${used} leave request(s), so it can't be deleted.`);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.leaveBalance.deleteMany({ where: { companyId, leaveTypeId: id } });
+      return tx.leaveType.delete({ where: { id } });
+    });
   }
 
   // ─── Leave Balances ──────────────────────────────────────────────────────────
@@ -154,7 +207,7 @@ export class LeaveServiceImpl {
   // A leave type's days per year is every employee's default allowance; the
   // balance row is created the first time it's needed. Types with 0 days per
   // year (e.g. unpaid leave) have no allowance and no limit.
-  private async ensureBalance(db: Tx | PrismaService, companyId: string, employeeId: string, leaveTypeId: string, fiscalYear: string) {
+  private async ensureBalance(db: Db, companyId: string, employeeId: string, leaveTypeId: string, fiscalYear: string) {
     const key = { employeeId_leaveTypeId_fiscalYear: { employeeId, leaveTypeId, fiscalYear } };
     const existing = await db.leaveBalance.findUnique({ where: key });
     if (existing) return existing;
@@ -207,51 +260,41 @@ export class LeaveServiceImpl {
     });
   }
 
+  // Year-end: what is left of last year is ADDED to the new year's allowance.
+  // Runs once per year — a second run would hand out the same days again.
   async carryoverLeave(companyId: string, fromFiscalYear: string, toFiscalYear: string) {
-    const employees = await this.prisma.employee.findMany({
-      where: { companyId, status: 'ACTIVE' },
-      select: { id: true },
-    });
+    if (!/^\d{4}-\d{2}$/.test(fromFiscalYear ?? '') || !/^\d{4}-\d{2}$/.test(toFiscalYear ?? '')) {
+      throw new BadRequestException('Fiscal years look like 2082-83');
+    }
+    if (Number(toFiscalYear.slice(0, 4)) !== Number(fromFiscalYear.slice(0, 4)) + 1) {
+      throw new BadRequestException(`Carry over from ${fromFiscalYear} goes into the next year, not ${toFiscalYear}`);
+    }
+    const done = await this.prisma.leaveCarryover.findUnique({ where: { companyId_fromFiscalYear: { companyId, fromFiscalYear } } });
+    if (done) throw new BadRequestException(`Leave left from ${fromFiscalYear} was already carried over on ${ymd(done.createdAt)}.`);
 
-    const leaveTypes = await this.prisma.leaveType.findMany({
-      where: { companyId },
-      select: { id: true },
-    });
-
+    const employees = await this.prisma.employee.findMany({ where: { companyId, status: 'ACTIVE', deletedAt: null }, select: { id: true } });
     let carried = 0;
-    for (const emp of employees) {
-      for (const lt of leaveTypes) {
-        const fromBalance = await this.prisma.leaveBalance.findUnique({
-          where: { employeeId_leaveTypeId_fiscalYear: { employeeId: emp.id, leaveTypeId: lt.id, fiscalYear: fromFiscalYear } },
-        });
-        if (!fromBalance || Number(fromBalance.remainingDays) <= 0) continue;
-
-        const carryDays = Number(fromBalance.remainingDays);
-        const existing = await this.prisma.leaveBalance.findUnique({
-          where: { employeeId_leaveTypeId_fiscalYear: { employeeId: emp.id, leaveTypeId: lt.id, fiscalYear: toFiscalYear } },
-        });
-
-        if (existing) {
-          await this.prisma.leaveBalance.update({
-            where: { id: existing.id },
-            data: {
-              totalDays: { increment: carryDays },
-              remainingDays: { increment: carryDays },
-            },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.leaveCarryover.create({ data: { companyId, fromFiscalYear, toFiscalYear } });
+      const from = await tx.leaveBalance.findMany({
+        where: { companyId, fiscalYear: fromFiscalYear, employeeId: { in: employees.map((e) => e.id) }, remainingDays: { gt: 0 } },
+      });
+      for (const b of from) {
+        const days = Number(b.remainingDays);
+        const to = await this.ensureBalance(tx, companyId, b.employeeId, b.leaveTypeId, toFiscalYear);
+        if (to) {
+          await tx.leaveBalance.update({
+            where: { id: to.id },
+            data: { carriedDays: { increment: days }, totalDays: { increment: days }, remainingDays: { increment: days } },
           });
         } else {
-          await this.prisma.leaveBalance.create({
-            data: {
-              companyId, employeeId: emp.id, leaveTypeId: lt.id,
-              fiscalYear: toFiscalYear,
-              totalDays: carryDays, usedDays: 0, remainingDays: carryDays,
-            },
+          await tx.leaveBalance.create({
+            data: { companyId, employeeId: b.employeeId, leaveTypeId: b.leaveTypeId, fiscalYear: toFiscalYear, totalDays: days, usedDays: 0, remainingDays: days, carriedDays: days },
           });
         }
         carried++;
       }
-    }
-
+    });
     return { carried, message: `Carried over leave balances for ${employees.length} employees from ${fromFiscalYear} to ${toFiscalYear}` };
   }
 
@@ -281,41 +324,88 @@ export class LeaveServiceImpl {
     return req;
   }
 
-  async createRequest(companyId: string, data: {
-    employeeId: string;
-    leaveTypeId: string;
-    startDate: string;
-    endDate: string;
-    reason?: string;
-  }) {
-    const start = new Date(data.startDate);
-    const end = new Date(data.endDate);
-    if (end < start) throw new BadRequestException('End date must be after start date');
-    const totalDays = countWorkingDays(start, end);
-
-    if (totalDays <= 0) throw new BadRequestException('End date must be after start date');
-
-    const type = await this.prisma.leaveType.findFirst({ where: { id: data.leaveTypeId, companyId } });
-    if (!type) throw new NotFoundException('Leave type not found');
-    const fiscalYear = getFiscalYear(start);
-    const balance = await this.ensureBalance(this.prisma, companyId, data.employeeId, data.leaveTypeId, fiscalYear);
-    if (balance) {
-      const pending = await this.prisma.leaveRequest.aggregate({
-        where: { employeeId: data.employeeId, leaveTypeId: data.leaveTypeId, status: 'PENDING' },
-        _sum: { totalDays: true },
+  // What the balance can cover: paid days, and the rest without pay.
+  // Requests still waiting take their paid days first (same type, same year).
+  private async split(db: Db, companyId: string, employeeId: string, type: { id: string; name: string; isPaid: boolean },
+    fiscalYear: string, totalDays: number, opts: { excludeId?: string; approvedOnly?: boolean } = {}) {
+    const balance = await this.ensureBalance(db, companyId, employeeId, type.id, fiscalYear);
+    if (!balance) return { balance, available: null as number | null, paidDays: type.isPaid ? totalDays : 0, unpaidDays: type.isPaid ? 0 : totalDays };
+    let held = 0;
+    if (!opts.approvedOnly) {
+      const pending = await db.leaveRequest.findMany({
+        where: { employeeId, leaveTypeId: type.id, status: 'PENDING', ...(opts.excludeId ? { NOT: { id: opts.excludeId } } : {}) },
+        select: { startDate: true, totalDays: true, unpaidDays: true },
       });
-      const available = Number(balance.remainingDays) - Number(pending._sum.totalDays ?? 0);
-      if (totalDays > available) {
-        throw new BadRequestException(`Not enough ${type.name} left: ${Math.max(0, available)} day(s) available, ${totalDays} requested`);
-      }
+      held = pending.filter((p) => getFiscalYear(p.startDate) === fiscalYear)
+        .reduce((s, p) => s + Number(p.totalDays) - (type.isPaid ? Number(p.unpaidDays) : 0), 0);
     }
+    const available = Math.max(0, r1(Number(balance.remainingDays) - held));
+    if (!type.isPaid) {
+      // An unpaid type with an allowance (e.g. 30 days unpaid a year) is a limit, not pay.
+      if (totalDays > available) throw new BadRequestException(`Not enough ${type.name} left: ${available} day(s) available, ${totalDays} requested`);
+      return { balance, available, paidDays: 0, unpaidDays: totalDays };
+    }
+    const paidDays = Math.min(totalDays, available);
+    return { balance, available, paidDays, unpaidDays: r1(totalDays - paidDays) };
+  }
+
+  // Everything a request is checked against, before it is saved or approved.
+  private async plan(db: Db, companyId: string, data: RequestInput, opts: { excludeId?: string; approvedOnly?: boolean } = {}) {
+    const start = parseDay(data.startDate, 'start date');
+    const end = parseDay(data.endDate, 'end date');
+    if (end < start) throw new BadRequestException('End date must be on or after the start date');
+    const halfDay = !!data.halfDay;
+    if (halfDay && end.getTime() !== start.getTime()) throw new BadRequestException('A half-day leave is for one day — make the start and end the same day');
+
+    const employee = await db.employee.findFirst({ where: { id: data.employeeId, companyId, deletedAt: null } });
+    if (!employee) throw new NotFoundException('Employee not found');
+    if (employee.dateOfJoining && ymd(start) < ymd(employee.dateOfJoining)) {
+      throw new BadRequestException(`${employee.name} joined on ${ymd(employee.dateOfJoining)} — no leave before that`);
+    }
+    if (employee.lastWorkingDate && ymd(end) > ymd(employee.lastWorkingDate)) {
+      throw new BadRequestException(`${employee.name}'s last working day is ${ymd(employee.lastWorkingDate)} — no leave after that`);
+    }
+    const type = await db.leaveType.findFirst({ where: { id: data.leaveTypeId, companyId } });
+    if (!type) throw new NotFoundException('Leave type not found');
+
+    const holidays = await holidayKeys(db, companyId, start, end);
+    const days = leaveDays({ startDate: start, endDate: end, halfDay }, holidays, true);
+    const totalDays = sumWeight(days);
+    if (totalDays <= 0) {
+      throw new BadRequestException(start.getTime() === end.getTime()
+        ? `${ymd(start)} is a Saturday or a holiday — not a working day, so no leave is needed.`
+        : 'Every day in this leave is a Saturday or a holiday — no working days to take off.');
+    }
+
+    // A full day off can't be on a day the person was at work.
+    if (!halfDay) {
+      const present = await db.attendance.findFirst({
+        where: { employeeId: employee.id, date: { in: days.map((d) => d.date) }, status: 'PRESENT' },
+        orderBy: { date: 'asc' },
+      });
+      if (present) throw new BadRequestException(`${employee.name} was present on ${ymd(present.date)} — change that day's attendance first, or leave it out of the leave.`);
+    }
+
+    const fiscalYear = getFiscalYear(start);
+    const split = await this.split(db, companyId, employee.id, type, fiscalYear, totalDays, opts);
+    return { start, end, halfDay, employee, type, days, totalDays, fiscalYear, ...split };
+  }
+
+  // The form shows this before sending: "3 paid + 2 unpaid".
+  async preview(companyId: string, data: RequestInput) {
+    const p = await this.plan(this.prisma, companyId, data);
+    return { totalDays: p.totalDays, paidDays: p.paidDays, unpaidDays: p.unpaidDays, available: p.available, isPaidType: p.type.isPaid, fiscalYear: p.fiscalYear, days: p.days.map((d) => d.key) };
+  }
+
+  async createRequest(companyId: string, data: RequestInput) {
+    const p = await this.plan(this.prisma, companyId, data);
 
     const overlap = await this.prisma.leaveRequest.findFirst({
       where: {
-        employeeId: data.employeeId,
+        employeeId: p.employee.id,
         status: { in: ['PENDING', 'APPROVED'] },
-        startDate: { lte: end },
-        endDate: { gte: start },
+        startDate: { lte: p.end },
+        endDate: { gte: p.start },
       },
     });
     if (overlap) throw new BadRequestException('Leave request overlaps with an existing request');
@@ -323,22 +413,24 @@ export class LeaveServiceImpl {
     const created = await this.prisma.leaveRequest.create({
       data: {
         companyId,
-        employeeId: data.employeeId,
-        leaveTypeId: data.leaveTypeId,
-        startDate: start,
-        endDate: end,
-        totalDays,
+        employeeId: p.employee.id,
+        leaveTypeId: p.type.id,
+        startDate: p.start,
+        endDate: p.end,
+        totalDays: p.totalDays,
+        halfDay: p.halfDay,
+        unpaidDays: p.type.isPaid ? p.unpaidDays : 0,
         reason: data.reason,
         status: 'PENDING',
       },
     });
 
     try {
-      const employee = await this.prisma.employee.findUnique({ where: { id: data.employeeId }, select: { name: true } });
+      const unpaid = p.type.isPaid && p.unpaidDays > 0 ? `, ${p.unpaidDays} unpaid` : '';
       await this.notifications.notifyRole(companyId, ['ADMIN', 'ACCOUNTANT'], {
         type: 'LEAVE_REQUEST',
         title: 'New leave request',
-        message: `${employee?.name ?? 'An employee'} requested ${totalDays} day(s) leave (${data.startDate} to ${data.endDate})`,
+        message: `${p.employee.name} requested ${p.totalDays} day(s) leave${unpaid} (${ymd(p.start)} to ${ymd(p.end)})`,
         referenceType: 'LEAVE_REQUEST',
         referenceId: created.id,
       });
@@ -349,12 +441,32 @@ export class LeaveServiceImpl {
     return created;
   }
 
+  // A leave that changes pay (unpaid days, or replacing an absence) can't
+  // land in a month whose salary is already paid — the payslip is final.
+  private async assertPayrollOpen(tx: Tx, companyId: string, employeeId: string, days: LeaveDay[], action: string) {
+    const affected = new Set(days.filter((d) => d.unpaid > 0).map((d) => d.key));
+    const marked = await tx.attendance.findMany({
+      where: { employeeId, date: { in: days.map((d) => d.date) }, status: { in: ['ABSENT', 'HALF_DAY'] } },
+      select: { date: true },
+    });
+    for (const m of marked) affected.add(ymd(m.date));
+    const months = [...new Set([...affected].map((k) => adToBs(new Date(`${k}T00:00:00Z`)).slice(0, 7)))];
+    if (!months.length) return;
+    const paid = await tx.payroll.findFirst({ where: { companyId, employeeId, month: { in: months }, status: 'PAID' }, select: { month: true } });
+    if (paid) {
+      throw new BadRequestException(`Salary for ${paid.month} is already paid, and this leave would change it. It can't be ${action} now — adjust it in a later month's salary instead.`);
+    }
+  }
+
+  // Charged to the balance: the paid days (an unpaid type with an allowance: all of them).
+  private charged(req: { totalDays: unknown; unpaidDays: unknown }, isPaidType: boolean) {
+    return r1(Number(req.totalDays) - (isPaidType ? Number(req.unpaidDays) : 0));
+  }
+
   async approveRequest(id: string, companyId: string, approvedBy: string) {
     const req = await this.prisma.leaveRequest.findFirst({ where: { id, companyId }, include: { leaveType: true } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (req.status !== 'PENDING') throw new BadRequestException('Only pending requests can be approved');
-
-    const fiscalYear = getFiscalYear(req.startDate);
 
     await this.prisma.$transaction(async (tx) => {
       // Conditional flip: two approvers clicking at once can't both deduct.
@@ -364,28 +476,34 @@ export class LeaveServiceImpl {
       });
       if (claimed.count === 0) throw new BadRequestException('Only pending requests can be approved');
 
-      const balance = await this.ensureBalance(tx, companyId, req.employeeId, req.leaveTypeId, fiscalYear);
-      if (balance) {
-        if (Number(balance.remainingDays) < Number(req.totalDays)) {
-          throw new BadRequestException(
-            `Insufficient leave balance. Available: ${balance.remainingDays} days, Requested: ${req.totalDays} days`,
-          );
-        }
-        const newUsed = Number(balance.usedDays) + Number(req.totalDays);
+      // Re-checked now: the balance may have changed since it was asked for.
+      const p = await this.plan(tx, companyId, {
+        employeeId: req.employeeId, leaveTypeId: req.leaveTypeId,
+        startDate: ymd(req.startDate), endDate: ymd(req.endDate), halfDay: req.halfDay,
+      }, { approvedOnly: true });
+      const unpaidDays = p.type.isPaid ? p.unpaidDays : 0;
+      const days = leaveDays({ startDate: p.start, endDate: p.end, halfDay: p.halfDay, unpaidDays }, await holidayKeys(tx, companyId, p.start, p.end), p.type.isPaid);
+      await this.assertPayrollOpen(tx, companyId, req.employeeId, days, 'approved');
+
+      await tx.leaveRequest.update({ where: { id }, data: { totalDays: p.totalDays, unpaidDays } });
+      const charge = this.charged({ totalDays: p.totalDays, unpaidDays }, p.type.isPaid);
+      if (p.balance && charge > 0) {
+        const newUsed = r1(Number(p.balance.usedDays) + charge);
         await tx.leaveBalance.update({
-          where: { id: balance.id },
-          data: { usedDays: newUsed, remainingDays: Number(balance.totalDays) - newUsed },
+          where: { id: p.balance.id },
+          data: { usedDays: newUsed, remainingDays: r1(Number(p.balance.totalDays) - newUsed) },
         });
       }
 
-      // Approved days appear in staff attendance as LEAVE (and block self
-      // check-in); unpaid leave is deducted in payroll from the request itself.
-      const note = `${req.leaveType.name}${req.leaveType.isPaid ? '' : ' (unpaid)'}`;
-      for (const date of workingDates(req.startDate, req.endDate)) {
+      // Approved days appear in staff attendance as LEAVE (a half day as
+      // HALF_DAY, still checked in for the other half); payroll reads the
+      // unpaid days from the request itself.
+      const note = `${req.leaveType.name}${p.halfDay ? ' (half-day leave)' : ''}${!p.type.isPaid ? ' (unpaid)' : unpaidDays > 0 ? ` (${unpaidDays} day(s) unpaid)` : ''}`;
+      for (const d of days) {
         await tx.attendance.upsert({
-          where: { employeeId_date: { employeeId: req.employeeId, date } },
-          create: { companyId, employeeId: req.employeeId, date, status: 'LEAVE', notes: note },
-          update: { status: 'LEAVE', notes: note, checkInTime: null, checkOutTime: null },
+          where: { employeeId_date: { employeeId: req.employeeId, date: d.date } },
+          create: { companyId, employeeId: req.employeeId, date: d.date, status: p.halfDay ? 'HALF_DAY' : 'LEAVE', notes: note },
+          update: p.halfDay ? { status: 'HALF_DAY', notes: note } : { status: 'LEAVE', notes: note, checkInTime: null, checkOutTime: null },
         });
       }
     });
@@ -405,7 +523,7 @@ export class LeaveServiceImpl {
   }
 
   async cancelRequest(id: string, companyId: string) {
-    const req = await this.prisma.leaveRequest.findFirst({ where: { id, companyId } });
+    const req = await this.prisma.leaveRequest.findFirst({ where: { id, companyId }, include: { leaveType: true } });
     if (!req) throw new NotFoundException('Leave request not found');
     if (!['PENDING', 'APPROVED'].includes(req.status)) {
       throw new BadRequestException('Only pending or approved requests can be cancelled');
@@ -413,23 +531,39 @@ export class LeaveServiceImpl {
 
     await this.prisma.$transaction(async (tx) => {
       await tx.leaveRequest.update({ where: { id }, data: { status: 'CANCELLED' } });
+      if (req.status !== 'APPROVED') return;
 
-      if (req.status === 'APPROVED') {
-        await tx.attendance.deleteMany({
-          where: { employeeId: req.employeeId, status: 'LEAVE', date: { gte: req.startDate, lte: req.endDate } },
-        });
-        const fiscalYear = getFiscalYear(req.startDate);
-        const balance = await tx.leaveBalance.findUnique({
-          where: { employeeId_leaveTypeId_fiscalYear: { employeeId: req.employeeId, leaveTypeId: req.leaveTypeId, fiscalYear } },
-        });
+      const holidays = await holidayKeys(tx, companyId, req.startDate, req.endDate);
+      const days = leaveDays(req, holidays, req.leaveType.isPaid);
+      // Unpaid leave already deducted from a paid salary can't be undone here.
+      const unpaid = days.filter((d) => d.unpaid > 0);
+      if (unpaid.length) {
+        const months = [...new Set(unpaid.map((d) => adToBs(d.date).slice(0, 7)))];
+        const paid = await tx.payroll.findFirst({ where: { companyId, employeeId: req.employeeId, month: { in: months }, status: 'PAID' }, select: { month: true } });
+        if (paid) throw new BadRequestException(`Salary for ${paid.month} is already paid with this leave's unpaid days deducted — it can't be cancelled now. Adjust it in a later month's salary instead.`);
+      }
 
-        if (balance) {
-          const newUsed = Math.max(0, Number(balance.usedDays) - Number(req.totalDays));
-          await tx.leaveBalance.update({
-            where: { id: balance.id },
-            data: { usedDays: newUsed, remainingDays: Number(balance.totalDays) - newUsed },
-          });
+      // The leave's own attendance goes; a half day worked keeps its check-in.
+      for (const d of days) {
+        const row = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId: req.employeeId, date: d.date } } });
+        if (!row || (row.status !== 'LEAVE' && row.status !== 'HALF_DAY')) continue;
+        if (row.status === 'HALF_DAY' && row.checkInTime) {
+          await tx.attendance.update({ where: { id: row.id }, data: { status: 'PRESENT', notes: null } });
+        } else {
+          await tx.attendance.delete({ where: { id: row.id } });
         }
+      }
+
+      const fiscalYear = getFiscalYear(req.startDate);
+      const balance = await tx.leaveBalance.findUnique({
+        where: { employeeId_leaveTypeId_fiscalYear: { employeeId: req.employeeId, leaveTypeId: req.leaveTypeId, fiscalYear } },
+      });
+      if (balance) {
+        const newUsed = Math.max(0, r1(Number(balance.usedDays) - this.charged(req, req.leaveType.isPaid)));
+        await tx.leaveBalance.update({
+          where: { id: balance.id },
+          data: { usedDays: newUsed, remainingDays: r1(Number(balance.totalDays) - newUsed) },
+        });
       }
     });
   }

@@ -126,8 +126,15 @@ export const leaveApi = {
   // Self-service — open to every role.
   selfContext: () => apiClient.get('/api/v1/leave/self/context', { params: { companyId: companyId() } }),
   selfRequests: () => apiClient.get('/api/v1/leave/self/requests', { params: { companyId: companyId() } }),
-  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string }) =>
+  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean }) =>
     apiClient.post('/api/v1/leave/self/requests', data, { params: { companyId: companyId() } }),
+  // Working days, paid and unpaid days of a leave before asking for it.
+  previewSelf: (data: { leaveTypeId: string; startDate: string; endDate: string; halfDay?: boolean }) =>
+    apiClient.post('/api/v1/leave/self/preview', data, { params: { companyId: companyId() } }),
+  // Holidays — everyone reads; ADMIN / ACCOUNTANT / HR staff manage.
+  listHolidays: (year?: string) => apiClient.get('/api/v1/leave/holidays', { params: { companyId: companyId(), year } }),
+  createHoliday: (data: { date: string; name: string }) => apiClient.post('/api/v1/leave/holidays', data, { params: { companyId: companyId() } }),
+  removeHoliday: (id: string) => apiClient.delete(`/api/v1/leave/holidays/${id}`, { params: { companyId: companyId() } }),
   cancelSelf: (id: string) => apiClient.patch(`/api/v1/leave/self/requests/${id}/cancel`, {}, { params: { companyId: companyId() } }),
   // Leave types — ADMIN manages, everyone can list (needed to populate the apply form).
   listTypes: () => apiClient.get('/api/v1/leave/types', { params: { companyId: companyId() } }),

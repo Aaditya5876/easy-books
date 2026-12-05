@@ -7,6 +7,7 @@ import { adToBs, bsToAd, monthlySalaryTax, salaryTaxOnExtra } from '@easy-books/
 import { nepalToday } from '../../../core/utils/bills-due';
 import { LedgerPostingService } from './ledger-posting.service';
 import { NotificationServiceImpl } from './notification.service.impl';
+import { holidayKeys, leaveDays } from '../../../core/utils/leave-days';
 
 export interface PayrollResult {
   employeeId: string;
@@ -198,21 +199,28 @@ export class PayrollEngineService {
       },
     });
 
-    // Approved unpaid leave counts as absence; paid leave doesn't. Read from the
-    // requests (attendance only says LEAVE) and clipped to this month.
-    const unpaidLeave = await this.prisma.leaveRequest.findMany({
-      where: { employeeId, companyId, status: 'APPROVED', leaveType: { isPaid: false }, startDate: { lt: endAd }, endDate: { gte: startAd } },
+    // Approved leave in this month, read from the requests (attendance only
+    // says LEAVE): an unpaid type's days, and a paid type's days beyond the
+    // balance, count as absence. Saturdays and holidays are not leave days;
+    // a half-day leave is half a day (see core/utils/leave-days.ts).
+    const leave = await this.prisma.leaveRequest.findMany({
+      where: { employeeId, companyId, status: 'APPROVED', startDate: { lt: toAd }, endDate: { gte: fromAd } },
+      include: { leaveType: { select: { isPaid: true } } },
     });
-    const unpaidLeaveDays = unpaidLeave.reduce((sum, r) => {
-      let days = 0;
-      const cur = new Date(Math.max(r.startDate.getTime(), startAd.getTime()));
-      const last = new Date(Math.min(r.endDate.getTime(), endAd.getTime() - 1));
-      for (; cur <= last; cur.setUTCDate(cur.getUTCDate() + 1)) if (cur.getUTCDay() !== 6) days++;
-      return sum + days;
-    }, 0);
+    const holidays = leave.length ? await holidayKeys(this.prisma, companyId, fromAd, toAd) : new Set<string>();
+    let unpaidLeaveDays = 0;
+    const halfLeaveDays = new Set<string>();
+    for (const r of leave) {
+      for (const d of leaveDays(r, holidays, r.leaveType.isPaid)) {
+        if (d.date < fromAd || d.date >= toAd) continue;
+        unpaidLeaveDays += d.unpaid;
+        if (r.halfDay) halfLeaveDays.add(d.key);
+      }
+    }
 
-    const absentDays = attendance.filter((a) => a.status === 'ABSENT').length + unpaidLeaveDays;
-    const halfDays = attendance.filter((a) => a.status === 'HALF_DAY').length;
+    const absentDays = Math.round((attendance.filter((a) => a.status === 'ABSENT').length + unpaidLeaveDays) * 10) / 10;
+    // A half-day LEAVE is already covered above (paid: nothing; unpaid: 0.5).
+    const halfDays = attendance.filter((a) => a.status === 'HALF_DAY' && !halfLeaveDays.has(a.date.toISOString().slice(0, 10))).length;
 
     const fullBasic = Number(employee.basicSalary);
     const allowancesJson = (employee.allowances as Record<string, number>) ?? {};
