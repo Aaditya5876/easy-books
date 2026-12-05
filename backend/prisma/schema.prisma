@@ -256,6 +256,9 @@ model Company {
   panVat                         String?
   registrationNumber             String?
   logoUrl                        String?
+  // How printed invoices / quotations look (Templates page): colour, notes,
+  // terms, bank details, signature. See frontend lib/printDocument.js.
+  printDesign                    Json?
   currency                       String    @default("NPR")
   fiscalYearStart                String?
   businessType                   String? // "pharmacy", "tea-shop", "clothes", "bakery", etc.

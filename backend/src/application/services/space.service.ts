@@ -6,6 +6,7 @@ import {
   AddSpaceChargeSchema, BulkSpacesSchema, CloseSpaceSessionSchema, CreateSpaceSchema, StartSpaceSessionSchema, UpdateSpaceSchema,
 } from '@easy-books/shared';
 import { SalesServiceImpl } from './sales.service.impl';
+import { nepalToday } from '../../../core/utils/bills-due';
 
 type CreateSpace = z.infer<typeof CreateSpaceSchema>;
 type UpdateSpace = z.infer<typeof UpdateSpaceSchema>;
@@ -173,7 +174,19 @@ export class SpaceService {
     });
   }
 
+  // A reservation can be cancelled; so can a stay opened by mistake (no
+  // charges, checked in under an hour ago). A real stay is closed — that
+  // bills it — so food and nights can't disappear without a record.
   async cancel(id: string, companyId: string) {
+    const s = await this.findSession(id, companyId);
+    if (s.status === 'OPEN') {
+      if (s.charges.length > 0) {
+        throw new BadRequestException(`${s.guestName} has ${s.charges.length} charge(s) — close the stay to bill them (remove a charge first if it was a mistake).`);
+      }
+      if (s.startedAt && Date.now() - s.startedAt.getTime() > 3_600_000) {
+        throw new BadRequestException(`${s.guestName} checked in over an hour ago — close the stay to bill it.`);
+      }
+    }
     return this.prisma.$transaction(async (tx) => {
       const res = await tx.spaceSession.updateMany({ where: { id, companyId, status: { in: ACTIVE } }, data: { status: 'CANCELLED', endedAt: new Date() } });
       if (res.count === 0) throw new BadRequestException('Nothing open to cancel');
@@ -207,12 +220,17 @@ export class SpaceService {
     return { removed: true };
   }
 
-  // Nights / days / hours since check-in (rounded up, at least 1), × rate.
+  // Nights: one per date passed since check-in (Nepal dates; in at 2 pm, out
+  // at 3 pm the next day is 1 night, not 2). Days / hours: since check-in,
+  // rounded up. At least 1. × rate.
   private timeCharge(space: { type: string; name: string; rate: unknown; rateUnit: keyof typeof UNIT_WORD | null }, startedAt: Date | null, quantityOverride?: number) {
     if (!space.rate || n(space.rate) <= 0 || !space.rateUnit || !startedAt) return null;
     const ms = Date.now() - startedAt.getTime();
     const per = space.rateUnit === 'HOUR' ? 3_600_000 : 86_400_000;
-    const computed = space.rateUnit === 'VISIT' ? 1 : Math.max(1, Math.ceil(ms / per));
+    const nights = Math.round((new Date(`${nepalToday()}T00:00:00Z`).getTime() - new Date(`${nepalToday(startedAt)}T00:00:00Z`).getTime()) / 86_400_000);
+    const computed = space.rateUnit === 'VISIT' ? 1
+      : space.rateUnit === 'NIGHT' ? Math.max(1, nights)
+        : Math.max(1, Math.ceil(ms / per));
     const quantity = quantityOverride ?? computed;
     return {
       quantity,
@@ -280,7 +298,7 @@ export class SpaceService {
       companyId,
       clientName: s.guestName,
       clientContact: s.guestContact ?? undefined,
-      dateAd: new Date().toISOString().slice(0, 10),
+      dateAd: nepalToday(), // the Nepal date, not the server's (UTC) clock
       isVat: !!dto.isVat,
       payment: paid ? { type: 'FULL', paymentMethod } : { type: 'CREDIT' },
       notes: `${s.space.type} ${s.space.name} — ${s.guestName}`,

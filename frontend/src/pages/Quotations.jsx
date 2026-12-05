@@ -341,8 +341,8 @@ export default function Quotations() {
         return;
       }
       const ok = printQuotation(data, {
-        title: t('quotations.printTitle', { defaultValue: 'QUOTATION' }),
-        number: t('quotations.printNumber', { defaultValue: 'Quotation #' }),
+        quotationTitle: t('quotations.printTitle', { defaultValue: 'QUOTATION' }),
+        quotationNumber: t('quotations.printNumber', { defaultValue: 'Quotation #' }),
         date: t('quotations.printDate', { defaultValue: 'Date' }),
         validUntil: t('quotations.validUntil', { defaultValue: 'Valid until' }),
         to: t('quotations.printTo', { defaultValue: 'To' }),
@@ -357,7 +357,7 @@ export default function Quotations() {
         vat: t('quotations.printVat', { defaultValue: 'VAT (13%)' }),
         total: t('quotations.printTotal', { defaultValue: 'Total' }),
         notes: t('quotations.printNotes', { defaultValue: 'Notes' }),
-        footer: t('quotations.printFooter', { defaultValue: 'Prices are valid until the date above. This is a quotation, not a bill.' }),
+        quotationFooter: t('quotations.printFooter', { defaultValue: 'Prices are valid until the date above. This is a quotation, not a bill.' }),
       });
       if (!ok) toast.error(t('quotations.popupBlocked', { defaultValue: 'Allow pop-ups for this site to print.' }));
     } catch (err) {

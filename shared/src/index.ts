@@ -24,6 +24,7 @@ export * from './business-setup';
 export * from './schemas/space.schema';
 export * from './subscription';
 export * from './plan-modules';
+export * from './print-design';
 export * from './income-tax';
 export * from './tds';
 export * from './payment-terms';

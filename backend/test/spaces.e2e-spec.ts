@@ -95,12 +95,14 @@ describe('Spaces', () => {
       const item = (await admin.post('/api/v1/inventory', { itemName: 'Water', quantity: 20, unit: 'Bottle', unitSellingPrice: 50 })).body;
       const s = (await space('301', { rate: 2000, rateUnit: 'NIGHT' })).body;
       const sess = (await staff.post(`/api/v1/spaces/${s.id}/sessions`, { mode: 'OCCUPY', guestName: 'Gita', guestContact: '9811111111' })).body;
-      // Checked in two days ago.
-      await ctx.prisma.spaceSession.update({ where: { id: sess.id }, data: { startedAt: new Date(Date.now() - 2 * 86_400_000 - 3_600_000) } });
+      // Checked in two dates ago at 2 pm Nepal time (08:15 UTC).
+      const twoDatesAgo = new Date(`${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date())}T08:15:00Z`);
+      twoDatesAgo.setUTCDate(twoDatesAgo.getUTCDate() - 2);
+      await ctx.prisma.spaceSession.update({ where: { id: sess.id }, data: { startedAt: twoDatesAgo } });
       await staff.post(`/api/v1/space-sessions/${sess.id}/charges`, { inventoryItemId: item.id, quantity: 4 });
 
       const preview = (await staff.get(`/api/v1/space-sessions/${sess.id}`)).body;
-      expect(preview.timeCharge).toMatchObject({ quantity: 3, unitPrice: 2000 }); // 2 days 1 hour → 3 nights
+      expect(preview.timeCharge).toMatchObject({ quantity: 2, unitPrice: 2000 }); // nights by date: two dates passed → 2 nights
       expect((await staff.post(`/api/v1/space-sessions/${sess.id}/close`, {})).status).toBe(403); // billing = accountant/admin
 
       const closed = await admin.post(`/api/v1/space-sessions/${sess.id}/close`, { paymentMethod: 'CASH', isVat: true, timeQuantity: 2, nextStatus: 'CLEANING' });

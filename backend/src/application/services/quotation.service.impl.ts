@@ -7,7 +7,7 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds } from '@easy-books/shared';
+import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds, printDesignOf } from '@easy-books/shared';
 import { parseDueDate } from '../../../core/utils/bill-details';
 import { parseTdsRate } from '../../../core/utils/tax-input';
 import { nepalToday } from '../../../core/utils/bills-due';
@@ -36,9 +36,10 @@ export class QuotationServiceImpl {
     const quotation = await this.findOne(id, companyId);
     const company = await this.prisma.company.findUnique({
       where: { id: quotation.companyId },
-      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true },
+      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true, printDesign: true },
     });
-    return { ...quotation, company };
+    const { printDesign, ...letterhead } = company ?? ({} as any);
+    return { ...quotation, company: letterhead, design: printDesignOf(printDesign) };
   }
 
   // Valid until can't be before the quotation's own date.

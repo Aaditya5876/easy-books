@@ -74,6 +74,17 @@ export class TaskServiceImpl {
   async remove(id: string, companyId: string) {
     const task = await this.prisma.task.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!task) throw new NotFoundException('Task not found');
+    // Its bills / quotations are its money trail: keep the job (mark it completed
+    // or cancelled) rather than hide them.
+    const [sales, purchases, quotations] = await Promise.all([
+      this.prisma.salesOrder.count({ where: { companyId, taskId: id, deletedAt: null } }),
+      this.prisma.purchaseOrder.count({ where: { companyId, taskId: id, deletedAt: null } }),
+      this.prisma.quotation.count({ where: { companyId, taskId: id } }),
+    ]);
+    if (sales + purchases + quotations > 0) {
+      const what = [sales && `${sales} sales bill(s)`, purchases && `${purchases} purchase(s)`, quotations && `${quotations} quotation(s)`].filter(Boolean).join(', ');
+      throw new BadRequestException(`Job #${task.taskNumber} has ${what} — mark it Completed or Cancelled instead of deleting it.`);
+    }
     return this.prisma.task.update({ where: { id }, data: { deletedAt: new Date() } });
   }
 

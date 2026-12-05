@@ -1,93 +1,132 @@
-// A quotation as a document for the customer: printed, saved as PDF (the
-// browser's "Save as PDF" in the print dialog), or shared on WhatsApp.
-// Built with document.write() — nothing auto-escapes, so every typed value
-// goes through esc() (a customer named `<img onerror=…>` must stay text).
+// Customer documents — a saved sales bill (invoice) or quotation — printed,
+// saved as PDF (the browser's "Save as PDF" in the print dialog), or shared on
+// WhatsApp. The look comes from the company's print design (Templates page);
+// the contents always come from the saved record. Built with document.write():
+// nothing auto-escapes, so every typed value goes through esc().
 import { adToBs } from './nepaliDate';
+import apiClient from '@/api/client';
+import { DEFAULT_PRINT_DESIGN } from '@easy-books/shared';
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 }
-
-const money = (n) => `NPR ${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const lines = (v) => esc(v).replace(/\n/g, '<br>');
+const num = (n) => Number(n || 0);
+const money = (n) => `NPR ${num(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const day = (v) => (v ? String(v).slice(0, 10) : '');
 const bs = (v) => (v ? adToBs(day(v)).formatted : '');
+// Uploaded logos come back as /uploads/… — the print window needs the API origin.
+const fileUrl = (url = '') => (url.startsWith('http') || url.startsWith('data:') ? url : `${apiClient.defaults.baseURL || ''}${url}`);
+const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : DEFAULT_PRINT_DESIGN.accentColor);
 
-// q: the API's quotation (camelCase) with `company` — GET /quotations/:id/print.
-// labels: translated words (English defaults below).
-export function quotationHtml(q, labels = {}) {
-  const L = {
-    title: 'QUOTATION', number: 'Quotation #', date: 'Date', validUntil: 'Valid until', to: 'To',
-    panVat: 'PAN/VAT', no: '#', description: 'Description', qty: 'Qty', rate: 'Rate', discount: 'Disc.',
-    amount: 'Amount', labour: 'Labour', subtotal: 'Subtotal', discountTotal: 'Discount', vat: 'VAT (13%)',
-    total: 'Total', notes: 'Notes', footer: 'Prices are valid until the date above. This is a quotation, not a bill.',
-    ...labels,
-  };
-  const c = q.company || {};
-  const items = Array.isArray(q.items) ? q.items : [];
-  const labour = Array.isArray(q.laborItems) ? q.laborItems.filter((l) => Number(l.amount) > 0) : [];
+const DEFAULT_LABELS = {
+  quotationTitle: 'QUOTATION', invoiceTitle: 'INVOICE', taxInvoiceTitle: 'TAX INVOICE', copy: 'COPY',
+  quotationNumber: 'Quotation #', invoiceNumber: 'Invoice #', date: 'Date', validUntil: 'Valid until', due: 'Due',
+  to: 'To', billTo: 'Bill to', panVat: 'PAN/VAT', no: '#', description: 'Description', qty: 'Qty', rate: 'Rate',
+  discount: 'Disc.', amount: 'Amount', labour: 'Labour', subtotal: 'Subtotal', discountTotal: 'Discount',
+  vat: 'VAT (13%)', total: 'Total', paid: 'Paid', balance: 'Balance due', notes: 'Notes', terms: 'Terms & conditions',
+  bank: 'Payment details', quotationFooter: 'This is a quotation, not a bill.',
+};
+
+// Shared page: letterhead, the party, item lines, totals, then the design's
+// terms / bank details / signature / footer.
+function documentHtml(kind, d, labels = {}, opts = {}) {
+  const L = { ...DEFAULT_LABELS, ...labels };
+  const design = { ...DEFAULT_PRINT_DESIGN, ...(d.design || {}) };
+  const accent = safeColor(design.accentColor);
+  const c = d.company || {};
+  const isInvoice = kind === 'invoice';
+  const title = isInvoice ? (d.isVat ? L.taxInvoiceTitle : L.invoiceTitle) : L.quotationTitle;
+  const items = Array.isArray(d.items) ? d.items : [];
+  const showDisc = design.showDiscountColumn && items.some((it) => num(it.discountPercent) > 0);
+  const labour = Array.isArray(d.laborItems) ? d.laborItems.filter((l) => num(l.amount) > 0) : [];
   const rows = items.map((it, i) => {
-    const gross = Number(it.quantity || 0) * Number(it.unitPrice || 0);
-    const disc = gross * Number(it.discountPercent || 0) / 100;
-    return `<tr><td>${i + 1}</td><td>${esc(it.description)}</td><td class="r">${esc(it.quantity)} ${esc(it.unit || '')}</td>
-      <td class="r">${money(it.unitPrice)}</td><td class="r">${it.discountPercent ? `${esc(it.discountPercent)}%` : ''}</td><td class="r">${money(gross - disc)}</td></tr>`;
+    const gross = num(it.quantity) * num(it.unitPrice);
+    const lineTotal = it.lineTotal !== undefined ? num(it.lineTotal) : gross - gross * num(it.discountPercent) / 100;
+    return `<tr><td>${i + 1}</td><td>${esc(it.description)}</td><td class="r">${esc(num(it.quantity))} ${esc(it.unit || '')}</td>
+      <td class="r">${money(it.unitPrice)}</td>${showDisc ? `<td class="r">${num(it.discountPercent) ? `${esc(num(it.discountPercent))}%` : ''}</td>` : ''}<td class="r">${money(lineTotal)}</td></tr>`;
   }).join('');
-  const labourRows = labour.map((l) => `<tr><td></td><td>${esc(L.labour)}${l.description ? ` — ${esc(l.description)}` : ''}</td><td></td><td></td><td></td><td class="r">${money(l.amount)}</td></tr>`).join('');
-  const labourOnly = !labour.length && Number(q.laborCharges) > 0
-    ? `<tr><td></td><td>${esc(L.labour)}</td><td></td><td></td><td></td><td class="r">${money(q.laborCharges)}</td></tr>` : '';
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(L.title)} ${esc(q.quotationNumber)}</title><style>
+  const blank = showDisc ? '<td></td><td></td><td></td><td></td>' : '<td></td><td></td><td></td>';
+  const labourRows = labour.length
+    ? labour.map((l) => `<tr><td></td><td>${esc(L.labour)}${l.description ? ` — ${esc(l.description)}` : ''}</td>${blank.slice(0, -9)}<td class="r">${money(l.amount)}</td></tr>`).join('')
+    : '';
+  const paid = num(d.paidAmount);
+  const balance = Math.max(0, num(d.totalAmount) - paid - num(d.returnedAmount) - num(d.tdsAmount) + num(d.tdsWithheld));
+  const terms = isInvoice ? design.invoiceTerms : design.quotationTerms;
+  const logo = design.showLogo && c.logoUrl ? `<img src="${esc(fileUrl(c.logoUrl))}" alt="" style="max-height:64px;max-width:160px;margin-bottom:6px">` : '';
+
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)} ${esc(isInvoice ? d.invoiceNumber : d.quotationNumber)}</title><style>
     body{font-family:system-ui,sans-serif;padding:32px;color:#111;max-width:820px;margin:auto}
-    .top{display:flex;justify-content:space-between;gap:24px;border-bottom:2px solid #111;padding-bottom:12px}
-    h1{font-size:22px;margin:0 0 4px}.co{font-size:18px;font-weight:700}.m{font-size:13px;color:#444;margin:2px 0}
+    .top{display:flex;justify-content:space-between;gap:24px;border-bottom:3px solid ${accent};padding-bottom:12px}
+    h1{font-size:22px;margin:0 0 4px;color:${accent};letter-spacing:.5px}.co{font-size:18px;font-weight:700}.m{font-size:13px;color:#444;margin:2px 0}
+    .copy{display:inline-block;border:1px solid ${accent};color:${accent};font-size:11px;font-weight:700;padding:1px 6px;border-radius:3px;margin-left:6px;vertical-align:middle}
     table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #ddd;padding:7px;font-size:13px;text-align:left}
-    th{background:#f5f5f5}.r{text-align:right}.tot{margin-left:auto;width:300px;margin-top:12px}.tot td{border:none;padding:3px 7px}
-    .grand td{font-weight:700;font-size:15px;border-top:2px solid #111}.foot{margin-top:28px;font-size:12px;color:#666}
-    @media print{body{padding:0}}
+    th{background:${accent}14;border-bottom:2px solid ${accent}}.r{text-align:right}.tot{margin-left:auto;width:320px;margin-top:12px}.tot td{border:none;padding:3px 7px}
+    .grand td{font-weight:700;font-size:15px;border-top:2px solid ${accent}}.box{margin-top:16px;font-size:12px;color:#333}.box b{display:block;margin-bottom:2px;color:${accent}}
+    .sign{margin-top:48px;display:flex;justify-content:flex-end}.sign div{border-top:1px solid #555;padding-top:4px;font-size:12px;min-width:200px;text-align:center}
+    .foot{margin-top:28px;font-size:12px;color:#666;text-align:center}@media print{body{padding:0}}
   </style></head><body>
     <div class="top">
       <div>
+        ${logo}
         <div class="co">${esc(c.name)}</div>
+        ${design.headerNote ? `<p class="m">${esc(design.headerNote)}</p>` : ''}
         ${c.address ? `<p class="m">${esc(c.address)}</p>` : ''}
         ${c.phone || c.email ? `<p class="m">${esc([c.phone, c.email].filter(Boolean).join(' · '))}</p>` : ''}
         ${c.panVat ? `<p class="m">${esc(L.panVat)}: ${esc(c.panVat)}</p>` : ''}
       </div>
       <div style="text-align:right">
-        <h1>${esc(L.title)}</h1>
-        <p class="m">${esc(L.number)} <b>${esc(q.quotationNumber)}</b></p>
-        <p class="m">${esc(L.date)}: ${esc(day(q.dateAd))} (${esc(q.dateBs || bs(q.dateAd))} BS)</p>
-        ${q.validUntil ? `<p class="m">${esc(L.validUntil)}: <b>${esc(day(q.validUntil))}</b> (${esc(bs(q.validUntil))} BS)</p>` : ''}
+        <h1>${esc(title)}${opts.copy ? `<span class="copy">${esc(L.copy)}</span>` : ''}</h1>
+        <p class="m">${esc(isInvoice ? L.invoiceNumber : L.quotationNumber)} <b>${esc(isInvoice ? d.invoiceNumber : d.quotationNumber)}</b></p>
+        <p class="m">${esc(L.date)}: ${esc(day(d.dateAd))} (${esc(d.dateBs || bs(d.dateAd))} BS)</p>
+        ${!isInvoice && d.validUntil ? `<p class="m">${esc(L.validUntil)}: <b>${esc(day(d.validUntil))}</b> (${esc(bs(d.validUntil))} BS)</p>` : ''}
+        ${isInvoice && d.dueDate ? `<p class="m">${esc(L.due)}: ${esc(day(d.dueDate))}</p>` : ''}
       </div>
     </div>
     <div style="margin-top:14px">
-      <p class="m">${esc(L.to)}: <b>${esc(q.clientName)}</b></p>
-      ${q.clientAddress ? `<p class="m">${esc(q.clientAddress)}</p>` : ''}
-      ${q.clientContact ? `<p class="m">${esc(q.clientContact)}</p>` : ''}
-      ${q.clientPanVat ? `<p class="m">${esc(L.panVat)}: ${esc(q.clientPanVat)}</p>` : ''}
+      <p class="m">${esc(isInvoice ? L.billTo : L.to)}: <b>${esc(d.clientName)}</b></p>
+      ${d.clientAddress ? `<p class="m">${esc(d.clientAddress)}</p>` : ''}
+      ${d.clientContact ? `<p class="m">${esc(d.clientContact)}</p>` : ''}
+      ${d.clientPanVat ? `<p class="m">${esc(L.panVat)}: ${esc(d.clientPanVat)}</p>` : ''}
     </div>
-    <table><thead><tr><th>${esc(L.no)}</th><th>${esc(L.description)}</th><th class="r">${esc(L.qty)}</th><th class="r">${esc(L.rate)}</th><th class="r">${esc(L.discount)}</th><th class="r">${esc(L.amount)}</th></tr></thead>
-      <tbody>${rows}${labourRows}${labourOnly}</tbody></table>
+    <table><thead><tr><th>${esc(L.no)}</th><th>${esc(L.description)}</th><th class="r">${esc(L.qty)}</th><th class="r">${esc(L.rate)}</th>${showDisc ? `<th class="r">${esc(L.discount)}</th>` : ''}<th class="r">${esc(L.amount)}</th></tr></thead>
+      <tbody>${rows}${labourRows}</tbody></table>
     <table class="tot">
-      <tr><td>${esc(L.subtotal)}</td><td class="r">${money(q.subtotal)}</td></tr>
-      ${Number(q.discountTotal) > 0 ? `<tr><td>${esc(L.discountTotal)}</td><td class="r">− ${money(q.discountTotal)}</td></tr>` : ''}
-      ${Number(q.laborCharges) > 0 ? `<tr><td>${esc(L.labour)}</td><td class="r">${money(q.laborCharges)}</td></tr>` : ''}
-      ${q.isVat ? `<tr><td>${esc(L.vat)}</td><td class="r">${money(q.vatAmount)}</td></tr>` : ''}
-      <tr class="grand"><td>${esc(L.total)}</td><td class="r">${money(q.totalAmount)}</td></tr>
+      <tr><td>${esc(L.subtotal)}</td><td class="r">${money(d.subtotal)}</td></tr>
+      ${num(d.discountTotal) > 0 ? `<tr><td>${esc(L.discountTotal)}</td><td class="r">− ${money(d.discountTotal)}</td></tr>` : ''}
+      ${num(d.laborCharges) > 0 ? `<tr><td>${esc(L.labour)}</td><td class="r">${money(d.laborCharges)}</td></tr>` : ''}
+      ${d.isVat ? `<tr><td>${esc(L.vat)}</td><td class="r">${money(d.vatAmount)}</td></tr>` : ''}
+      <tr class="grand"><td>${esc(L.total)}</td><td class="r">${money(d.totalAmount)}</td></tr>
+      ${isInvoice && paid > 0 ? `<tr><td>${esc(L.paid)}</td><td class="r">${money(paid)}</td></tr><tr><td><b>${esc(L.balance)}</b></td><td class="r"><b>${money(balance)}</b></td></tr>` : ''}
     </table>
-    ${q.description ? `<p class="m" style="margin-top:18px"><b>${esc(L.notes)}:</b> ${esc(q.description)}</p>` : ''}
-    <p class="foot">${esc(L.footer)}</p>
+    ${(isInvoice ? d.notes : d.description) ? `<div class="box"><b>${esc(L.notes)}</b>${lines(isInvoice ? d.notes : d.description)}</div>` : ''}
+    ${terms ? `<div class="box"><b>${esc(L.terms)}</b>${lines(terms)}</div>` : ''}
+    ${design.bankDetails ? `<div class="box"><b>${esc(L.bank)}</b>${lines(design.bankDetails)}</div>` : ''}
+    ${design.showSignature ? `<div class="sign"><div>${esc(design.signatureLabel)}</div></div>` : ''}
+    <p class="foot">${design.footerNote ? `${esc(design.footerNote)}<br>` : ''}${isInvoice ? '' : esc(L.quotationFooter)}</p>
   </body></html>`;
 }
 
-export function printQuotation(q, labels) {
-  const w = window.open('', '_blank');
+export const quotationHtml = (q, labels, opts) => documentHtml('quotation', q, labels, opts);
+export const invoiceHtml = (sale, labels, opts) => documentHtml('invoice', sale, labels, opts);
+
+// win: a window opened earlier on the click (a pop-up opened after waiting
+// for the server can be blocked).
+function openAndPrint(html, win) {
+  const w = win || window.open('', '_blank');
   if (!w) return false;
-  w.document.write(quotationHtml(q, labels));
+  w.document.write(html);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 300);
   return true;
 }
+
+export const printQuotation = (q, labels) => openAndPrint(quotationHtml(q, labels));
+// opts.copy: a reprint of a bill already given — marked COPY.
+export const printInvoice = (sale, labels, opts = {}) => openAndPrint(invoiceHtml(sale, labels, opts), opts.win);
 
 // Nepal mobile numbers: 98XXXXXXXX / 97XXXXXXXX → 97798XXXXXXXX. Anything else
 // with 10+ digits is used as typed; otherwise WhatsApp asks whom to send to.

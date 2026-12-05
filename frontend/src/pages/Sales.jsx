@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
+import { salesApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { adToBs, getCurrentFiscalYear } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
@@ -17,7 +18,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { Plus, Trash2, Receipt } from 'lucide-react';
+import { Plus, Trash2, Receipt, Printer } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import { SmartNumberInput } from "@/components/ui/smart-number-input";
@@ -34,6 +35,8 @@ import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
+import { printInvoice } from '@/lib/printQuotation';
+import { invoiceLabels } from '@/lib/printLabels';
 import { prefillParty } from '@/lib/tasks';
 
 const EMPTY_FORM = {
@@ -213,6 +216,8 @@ export default function Sales() {
       return;
     }
 
+    // Opened on the click itself — a pop-up opened after the save could be blocked.
+    const printWin = shouldPrint ? window.open('', '_blank') : null;
     setSaving(true);
     // The invoice number is given by the server; print the one it saved.
     let savedSale = null;
@@ -252,6 +257,7 @@ export default function Sales() {
       saveKey.renew();
       toast.success(t('sales.saved', { defaultValue: 'Sale saved' }));
     } catch (err) {
+      printWin?.close();
       toast.error(apiErrorMessage(err, t('sales.saveFailed', { defaultValue: 'Could not save the sale' })));
       return;
     } finally {
@@ -269,55 +275,19 @@ export default function Sales() {
     setShowNew(false);
     loadData();
 
-    if (shouldPrint) {
-      const savedInvoiceNo = savedSale?.invoice_number || savedSale?.invoiceNumber || '';
-      const savedDueDate = form.pay_now.mode !== 'FULL' ? form.due_date : '';
-      const total = subtotal + vatAmount;
-      const win = window.open('', '_blank');
-      const printLabels = {
-        invoiceTitle: form.is_vat ? t('sales.printTaxInvoice', { defaultValue: 'TAX INVOICE' }) : t('sales.printInvoice', { defaultValue: 'INVOICE' }),
-        invoiceNo: t('sales.printInvoiceNo', { defaultValue: 'Invoice #:' }),
-        date: t('sales.printDate', { defaultValue: 'Date:' }),
-        due: t('sales.printDue', { defaultValue: 'Due:' }),
-        client: t('sales.printClient', { defaultValue: 'Client:' }),
-        panVat: t('sales.printPanVat', { defaultValue: 'PAN/VAT:' }),
-        work: t('sales.printWork', { defaultValue: 'Work:' }),
-        colNo: t('sales.printColNo', { defaultValue: '#' }),
-        colDescription: t('sales.printColDescription', { defaultValue: 'Description' }),
-        colQty: t('sales.printColQty', { defaultValue: 'Qty' }),
-        colUnitPrice: t('sales.printColUnitPrice', { defaultValue: 'Unit Price' }),
-        colTotal: t('sales.printColTotal', { defaultValue: 'Total' }),
-        labor: t('sales.printLabor', { defaultValue: 'Labor:' }),
-        vatLine: t('sales.printVatLine', { defaultValue: 'VAT (13%):' }),
-        total: t('sales.printTotal', { defaultValue: 'TOTAL:' }),
-        taxInvoiceFooter: t('sales.printTaxInvoiceFooter', { defaultValue: 'Tax Invoice' }),
-        notes: t('sales.printNotes', { defaultValue: 'Notes:' }),
-      };
-      win.document.write(`<html><head><title>Invoice ${savedInvoiceNo}</title><style>
-        body{font-family:sans-serif;padding:32px;color:#111}h1{font-size:22px;margin:0}
-        table{width:100%;border-collapse:collapse;margin-top:16px}
-        th,td{border:1px solid #ddd;padding:8px;text-align:left;font-size:13px}
-        th{background:#f5f5f5}.meta{font-size:13px;color:#555;margin-top:4px}
-        .header{display:flex;justify-content:space-between;margin-bottom:24px}
-      </style></head><body>
-      <div class='header'>
-        <div><h1>${printLabels.invoiceTitle}</h1><div class='meta'>${printLabels.invoiceNo} <b>${savedInvoiceNo}</b></div><div class='meta'>${printLabels.date} ${entryDate} | BS: ${bsDate.formatted}</div>${savedDueDate ? `<div class='meta'>${printLabels.due} ${savedDueDate}</div>` : ''}</div>
-        <div style='text-align:right'><div class='meta'>${printLabels.client} <b>${form.client_name}</b></div><div class='meta'>${form.client_contact || ''}</div><div class='meta'>${form.client_address || ''}</div>${form.client_pan ? `<div class='meta'>${printLabels.panVat} ${form.client_pan}</div>` : ''}</div>
-      </div>
-      ${form.labor_items.some(li => li.description) ? `<div class='meta' style='margin-bottom:12px'>${printLabels.work} ${form.labor_items.map(li => li.description).filter(Boolean).join('; ')}</div>` : ''}
-      <table><thead><tr><th>${printLabels.colNo}</th><th>${printLabels.colDescription}</th><th>${printLabels.colQty}</th><th>${printLabels.colUnitPrice}</th><th>${printLabels.colTotal}</th></tr></thead><tbody>
-        ${form.items.map((item, i) => `<tr><td>${i + 1}</td><td>${item.description || '-'}</td><td>${item.quantity}</td><td>NPR ${(item.unit_price || 0).toLocaleString()}</td><td>NPR ${(item.total || 0).toLocaleString()}</td></tr>`).join('')}
-      </tbody></table>
-      <div style='margin-top:16px;text-align:right'>
-        ${totalLabor > 0 ? `<div class='meta'>${printLabels.labor} NPR ${totalLabor.toLocaleString()}</div>` : ''}
-        ${form.is_vat ? `<div class='meta'>${printLabels.vatLine} NPR ${vatAmount.toLocaleString()}</div>` : ''}
-        <div style='font-weight:bold;font-size:15px;margin-top:8px'>${printLabels.total} NPR ${total.toLocaleString()}</div>
-        ${form.is_vat ? `<div class='meta'>${printLabels.taxInvoiceFooter}</div>` : ''}
-      </div>
-      ${form.notes ? `<div class='meta' style='margin-top:16px;padding-top:12px;border-top:1px solid #eee'>${printLabels.notes} ${form.notes}</div>` : ''}
-      </body></html>`);
-      win.document.close();
-      win.print();
+    // The customer's copy, from the saved bill, in the company's print design.
+    if (shouldPrint && savedSale?.id) printBill(savedSale.id, { win: printWin });
+  }
+
+  // Print / PDF a saved bill. A reprint (from the list) is marked COPY.
+  async function printBill(id, { copy = false, win } = {}) {
+    const w = win || window.open('', '_blank');
+    try {
+      const { data } = await salesApi.print(id);
+      printInvoice(data, invoiceLabels(t), { copy, win: w });
+    } catch (err) {
+      w?.close();
+      toast.error(apiErrorMessage(err, t('sales.printFailed', { defaultValue: 'Could not open the bill' })));
     }
   }
 
@@ -363,6 +333,12 @@ export default function Sales() {
     { key: 'status', label: t('sales.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('bills.statusFilterPlaceholder', { defaultValue: 'e.g. unpaid' }), render: (row) => <div><BillStatusBadge bill={row} /><BillDueDate bill={row} /></div> },
     { key: 'actions', label: '', render: (row) => (
       <div className="flex items-center justify-end gap-1">
+        <Button
+          size="icon" variant="ghost" className="h-7 w-7"
+          title={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
+          aria-label={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
+          onClick={(e) => { e.stopPropagation(); printBill(row.id, { copy: true }); }}
+        ><Printer className="w-3.5 h-3.5" /></Button>
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
           <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
             {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}

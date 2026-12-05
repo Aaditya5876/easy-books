@@ -36,6 +36,8 @@ export const inventoryApi = {
 
 // Sales
 export const salesApi = {
+  // A saved bill with the letterhead and print design (reprint / PDF).
+  print: (id: string) => apiClient.get(`/api/v1/sales/${id}/print`, { params: { companyId: companyId() } }),
   list: () => apiClient.get('/api/v1/sales', { params: { companyId: companyId() } }),
   // Dashboard reminder: overdue and due-this-week money clients still owe.
   toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),

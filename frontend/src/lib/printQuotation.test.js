@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { quotationHtml, whatsappNumber, whatsappText, whatsappUrl } from './printQuotation';
+import { quotationHtml, invoiceHtml, whatsappNumber, whatsappText, whatsappUrl } from './printQuotation';
 import { remarksFor, toQuotationPayload } from './quotations';
 
 const q = {
@@ -39,5 +39,36 @@ describe('quotation print and share', () => {
     expect(remarksFor({ status: 'ACTIVE', remark: 'QUOTED' })).not.toContain('BILLED');
     expect(remarksFor({ status: 'CONVERTED', remark: 'BILLED' })).toContain('BILLED');
     expect(toQuotationPayload({ remark: 'BILLED', items: [], labor_items: [] }).remark).toBe('QUOTED');
+  });
+});
+
+describe('invoice print with the company design', () => {
+  const sale = {
+    invoiceNumber: 'INV/2083-84/0007', clientName: 'Sita <i>', clientPanVat: '601234567', dateAd: '2026-12-05T00:00:00.000Z', dateBs: '2083-08-19',
+    isVat: true, subtotal: '1000', discountTotal: '0', laborCharges: '0', vatAmount: '130', totalAmount: '1130', paidAmount: '500',
+    items: [{ description: 'Sugar', quantity: '10', unit: 'kg', unitPrice: '100', discountPercent: '0', lineTotal: '1000' }],
+    company: { name: 'JBL Retail', panVat: '600000001' },
+    design: { accentColor: '#1f3a8a', invoiceTerms: 'No returns after 7 days', bankDetails: 'Nabil Bank A/c 001', footerNote: 'Thank you!', showSignature: true, signatureLabel: 'For JBL' },
+  };
+
+  it('a VAT bill prints as TAX INVOICE with both PANs, VAT, paid and balance', () => {
+    const html = invoiceHtml(sale);
+    for (const text of ['TAX INVOICE', 'INV/2083-84/0007', 'PAN/VAT: 600000001', 'PAN/VAT: 601234567', 'VAT (13%)', 'NPR 130.00', 'NPR 1,130.00', 'NPR 630.00', '2083-08-19']) {
+      expect(html).toContain(text);
+    }
+    expect(html).toContain('Sita &lt;i&gt;');
+    expect(html).not.toContain('COPY');
+  });
+
+  it('the design shows: colour, terms, payment details, footer, signature; a reprint says COPY', () => {
+    const html = invoiceHtml(sale, {}, { copy: true });
+    for (const text of ['#1f3a8a', 'No returns after 7 days', 'Nabil Bank A/c 001', 'Thank you!', 'For JBL', 'COPY']) expect(html).toContain(text);
+    expect(invoiceHtml({ ...sale, isVat: false, design: {} })).toContain('>INVOICE<');
+  });
+
+  it('a bad colour falls back to the default; quotation terms stay off invoices', () => {
+    const html = invoiceHtml({ ...sale, design: { accentColor: 'red;}</style><script>', quotationTerms: 'Quote only' } });
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('Quote only');
   });
 });

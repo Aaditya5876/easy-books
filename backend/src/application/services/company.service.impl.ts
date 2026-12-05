@@ -1,4 +1,4 @@
-import { productLineFor } from '@easy-books/shared';
+import { productLineFor, printDesignOf, PrintDesignSchema } from '@easy-books/shared';
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { MODULE_KEYS, ModuleKey } from '../../../core/modules/module-keys';
@@ -125,6 +125,22 @@ export class CompanyServiceImpl {
     if (clean.length === 0) throw new BadRequestException('Keep at least one unit');
     const company = await this.prisma.company.update({ where: { id }, data: { units: clean }, select: { units: true } });
     return { units: company.units, isDefault: false };
+  }
+
+  // ── Print design (Templates page) ─────────────────────────────────────
+  async getPrintDesign(id: string, userId: string, role: string) {
+    await this.assertMembership(id, userId, role);
+    const company = await this.prisma.company.findUnique({ where: { id }, select: { printDesign: true } });
+    if (!company) throw new NotFoundException('Company not found');
+    return printDesignOf(company.printDesign);
+  }
+
+  async setPrintDesign(id: string, body: unknown, userId: string, role: string) {
+    await this.assertMembership(id, userId, role);
+    const parsed = PrintDesignSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    const company = await this.prisma.company.update({ where: { id }, data: { printDesign: parsed.data }, select: { printDesign: true } });
+    return printDesignOf(company.printDesign);
   }
 
   // ── Custom item fields ──────────────────────────────────────────────────

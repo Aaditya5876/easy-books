@@ -7,7 +7,7 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
+import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
@@ -85,6 +85,23 @@ export class SalesServiceImpl {
     });
     if (!order) throw new NotFoundException('Sales order not found');
     return order;
+  }
+
+  // A saved bill as the customer's copy: the bill, what is paid / returned,
+  // the company's letterhead and its print design (Templates page).
+  async printable(id: string, companyId: string) {
+    const order = await this.prisma.salesOrder.findFirst({
+      where: { id, companyId, deletedAt: null },
+      include: { items: { orderBy: { id: 'asc' } }, payments: { where: { voidedAt: null }, select: { amount: true } } },
+    });
+    if (!order) throw new NotFoundException('Sales order not found');
+    const company = await this.prisma.company.findUnique({
+      where: { id: order.companyId },
+      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true, isVatRegistered: true, printDesign: true },
+    });
+    const { printDesign, ...letterhead } = company ?? ({} as any);
+    const { payments, ...bill } = order;
+    return { ...bill, company: letterhead, design: printDesignOf(printDesign) };
   }
 
   // `inTx` runs inside the bill's own transaction, after the ledger posting —

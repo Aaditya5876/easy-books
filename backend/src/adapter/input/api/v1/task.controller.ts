@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req, ForbiddenException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { TaskServiceImpl } from '../../../../application/services/task.service.impl';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
@@ -53,7 +53,14 @@ export class TaskController {
     @Param('id') id: string,
     @Query('companyId') companyId: string,
     @Body(new ZodValidationPipe(UpdateTaskSchema)) dto: UpdateTaskDTO,
+    @Req() req: any,
   ) {
+    // Staff move a job along (status, notes); what the job is, who it's for
+    // and who does it are set by an accountant / admin.
+    if (req.user?.role === 'STAFF') {
+      const other = Object.keys(dto).filter((k) => (dto as Record<string, unknown>)[k] !== undefined && k !== 'status' && k !== 'notes');
+      if (other.length) throw new ForbiddenException('Staff can change a job\'s status and notes only');
+    }
     return this.service.update(id, companyId, dto);
   }
 

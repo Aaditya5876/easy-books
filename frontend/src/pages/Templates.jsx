@@ -1,3 +1,4 @@
+import PrintDesignDialog from '@/components/templates/PrintDesignDialog';
 import { useState, useEffect } from 'react';
 import { api } from '@/api/adapter';
 import { getActiveCompanyId } from '@/lib/companyContext';
@@ -16,8 +17,11 @@ import {
 import { motion } from 'framer-motion';
 
 const TEMPLATE_TYPES = [
-  { type: 'invoice',    label: 'Invoice',     icon: Receipt,  color: 'bg-blue-500',    desc: 'Generate professional invoices for clients' },
-  { type: 'quotation',  label: 'Quotation',   icon: FileText, color: 'bg-emerald-500', desc: 'Create detailed quotations and estimates' },
+  // Invoice / Quotation: the DESIGN of printed bills and quotations (made in
+  // Sales / Quotations, where they are saved and numbered) — not a second way
+  // to make one, which would print a bill that isn't in the books.
+  { type: 'invoice',    label: 'Invoice',     icon: Receipt,  color: 'bg-blue-500',    desc: 'Design how your printed invoices look', design: true },
+  { type: 'quotation',  label: 'Quotation',   icon: FileText, color: 'bg-emerald-500', desc: 'Design how your printed quotations look', design: true },
   { type: 'letterhead', label: 'Letter Head', icon: Mail,     color: 'bg-violet-500',  desc: 'Official company letterhead templates' },
   { type: 'form',       label: 'Forms',       icon: FileText, color: 'bg-amber-500',   desc: 'Custom business forms and documents' },
 ];
@@ -41,6 +45,7 @@ export default function Templates() {
   const [companies, setCompanies] = useState([]);
   const [selectedType, setSelectedType] = useState(null);
   const [showGenerator, setShowGenerator] = useState(false);
+  const [designKind, setDesignKind] = useState(null); // 'invoice' | 'quotation'
   const [form, setForm] = useState({
     company_id: '', client_name: '', client_address: '', client_contact: '',
     items: [{ description: '', quantity: 1, unit_price: 0 }],
@@ -85,7 +90,8 @@ export default function Templates() {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <PageHeader title="Templates" subtitle="Invoice, quotation and document templates" />
+      <PageHeader title="Templates" subtitle="How your invoices and quotations look, and letterheads and forms to print" />
+      <PrintDesignDialog kind={designKind} onClose={() => setDesignKind(null)} />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {TEMPLATE_TYPES.map(t => {
@@ -93,7 +99,7 @@ export default function Templates() {
           return (
             <button
               key={t.type}
-              onClick={() => openGenerator(t.type)}
+              onClick={() => (t.design ? setDesignKind(t.type) : openGenerator(t.type))}
               className="bg-card rounded-xl border border-border p-6 text-left hover:shadow-md hover:-translate-y-0.5 transition-all group"
             >
               <div className={`w-12 h-12 rounded-xl ${t.color} text-white flex items-center justify-center mb-4 group-hover:scale-110 transition-transform`}>
@@ -101,9 +107,7 @@ export default function Templates() {
               </div>
               <h3 className="font-semibold text-foreground">{t.label}</h3>
               <p className="text-xs text-muted-foreground mt-1">{t.desc}</p>
-              {companies.length > 0 && (
-                <p className="text-xs text-primary mt-2">{companies.length} company templates</p>
-              )}
+              <p className="text-xs text-primary mt-2">{t.design ? 'Colour, terms, bank details, signature' : 'Fill in and print'}</p>
             </button>
           );
         })}
