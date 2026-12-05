@@ -60,6 +60,8 @@ const fromApiEnum = (v) => (v || '').toLowerCase().replace(/_/g, '-');
 
 // A cheque isn't settled yet when recorded — default it to Pending so it
 // doesn't move Cash/Bank until marked done (the cheque clears).
+const nepalTodayAd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+
 function defaultStatusForMethod(payMethod) {
   return payMethod === 'cheque' ? 'pending' : 'completed';
 }
@@ -240,11 +242,18 @@ export default function Transactions() {
   // Updates local state immediately instead of calling loadData() (which flips the
   // page-wide `loading` flag and swaps the whole table out for a spinner mid-click —
   // that's what made the status dropdown feel like it needed two clicks to register).
-  async function updateTransactionStatus(id, newStatusLower) {
+  // Pay later, now paid: ask on which day the money moved (it is booked on that day).
+  const [payDialog, setPayDialog] = useState(null); // { txn, date }
+  async function updateTransactionStatus(id, newStatusLower, paidDate) {
+    const row = transactions.find(x => x.id === id);
+    if (!paidDate && row?.status === 'pending' && newStatusLower === 'completed') {
+      setPayDialog({ txn: row, date: nepalTodayAd() });
+      return;
+    }
     const previous = transactions;
     setTransactions(txns => txns.map(t => t.id === id ? { ...t, status: newStatusLower } : t));
     try {
-      await api.Transaction.update(id, { status: toApiEnum(newStatusLower) });
+      await api.Transaction.update(id, { status: toApiEnum(newStatusLower), ...(paidDate ? { paidDate } : {}) });
     } catch (err) {
       setTransactions(previous);
       toast.error(err?.response?.data?.message || t('transactions.failedToUpdateStatus', { defaultValue: 'Failed to update status.' }));
@@ -1034,6 +1043,45 @@ export default function Transactions() {
               disabled={!form.amount || !form.description}
             >
               {t('transactions.save', { defaultValue: 'Save' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!payDialog} onOpenChange={o => { if (!o) setPayDialog(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{payDialog?.txn?.category === 'income'
+              ? t('transactions.receivedOn', { defaultValue: 'When was it received?' })
+              : t('transactions.paidOn', { defaultValue: 'When was it paid?' })}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              {payDialog?.txn?.description || payDialog?.txn?.party_name} — NPR {Number(payDialog?.txn?.amount || 0).toLocaleString()}
+            </p>
+            <Input
+              type="date"
+              value={payDialog?.date || ''}
+              min={payDialog?.txn?.date_ad?.slice(0, 10)}
+              max={nepalTodayAd()}
+              onChange={e => setPayDialog(d => ({ ...d, date: e.target.value }))}
+            />
+            {payDialog?.date && <p className="text-xs text-muted-foreground">{adToBs(payDialog.date).formatted} BS</p>}
+            <p className="text-[11px] text-muted-foreground">
+              {payDialog?.txn?.category === 'income'
+                ? t('transactions.receivedOnHint', { defaultValue: 'The income stays on its own date; the money comes into Cash / Bank on this day.' })
+                : t('transactions.paidOnHint', { defaultValue: 'The expense stays on its own date; the money leaves Cash / Bank on this day.' })}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPayDialog(null)}>{t('transactions.cancel', { defaultValue: 'Cancel' })}</Button>
+            <Button
+              disabled={!payDialog?.date}
+              onClick={() => { const { txn, date } = payDialog; setPayDialog(null); updateTransactionStatus(txn.id, 'completed', date); }}
+            >
+              {payDialog?.txn?.category === 'income'
+                ? t('transactions.markReceived', { defaultValue: 'Mark received' })
+                : t('transactions.markPaid', { defaultValue: 'Mark paid' })}
             </Button>
           </DialogFooter>
         </DialogContent>

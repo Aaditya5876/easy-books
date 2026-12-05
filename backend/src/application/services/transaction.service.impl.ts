@@ -3,6 +3,7 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { Prisma } from '@prisma/client';
 import { CreateTransactionDTO, UpdateTransactionDTO, adToBs } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
+import { nepalToday } from '../../../core/utils/nepal-time';
 
 // Where an income / expense from Transactions lands when no account is chosen.
 const OTHER_INCOME = 'Other Income';
@@ -96,28 +97,7 @@ export class TransactionServiceImpl {
         });
       }
 
-      if (dto.status === 'COMPLETED') {
-        await this.ledgerPosting.postManualJournalEntryTx(tx, dto.companyId, {
-          debitAccountId,
-          creditAccountId,
-          amount: dto.amount,
-          dateAd: dto.dateAd,
-          description: dto.description || 'Transaction entry',
-          referenceType: 'TRANSACTION',
-          referenceId: transaction.id,
-        });
-      } else if (dto.status === 'PENDING') {
-        const pending = await this.resolvePendingAccounts(tx, dto.companyId, dto.category, { debitAccountId, creditAccountId });
-        await this.ledgerPosting.postManualJournalEntryTx(tx, dto.companyId, {
-          debitAccountId: pending.debitAccountId,
-          creditAccountId: pending.creditAccountId,
-          amount: dto.amount,
-          dateAd: dto.dateAd,
-          description: `${dto.description || 'Transaction entry'} (pending)`,
-          referenceType: 'TRANSACTION_PENDING',
-          referenceId: transaction.id,
-        });
-      }
+      await this.postLedgerTx(tx, transaction, null);
 
       // Party (vendor/customer) running ledger — a real passbook-style history,
       // not a single toggling entry. See sideForEnteringPartyLedger for the rule.
@@ -241,40 +221,126 @@ export class TransactionServiceImpl {
     };
   }
 
-  // Wrapped in one $transaction — same reasoning as create(): if the ledger
-  // posting below throws, the change must roll back with it.
+  // The ledger for a transaction, from its current state:
+  //  - Paid at once (COMPLETED, no pay date): TRANSACTION  Dr head / Cr money, on its date.
+  //  - Pay later (PENDING): TRANSACTION_PENDING  Dr expense / Cr Accounts Payable
+  //    (or Dr Accounts Receivable / Cr income), on its date.
+  //  - Paid later (COMPLETED with a pay date): the PENDING entry stays on its own
+  //    date, and TRANSACTION_PAYMENT  Dr Accounts Payable / Cr money (or Dr money /
+  //    Cr Accounts Receivable) is booked on the day it was paid.
+  //  - CANCELLED: nothing.
+  private async postLedgerTx(
+    tx: Prisma.TransactionClient,
+    t: { id: string; companyId: string; category: string; status: string; amount: any; dateAd: Date; description: string | null; debitAccountId: string | null; creditAccountId: string | null },
+    paidDate: Date | null,
+  ) {
+    if (!t.debitAccountId || !t.creditAccountId || t.status === 'CANCELLED') return;
+    const description = t.description || 'Transaction entry';
+    const amount = Number(t.amount);
+    if (t.status === 'COMPLETED' && !paidDate) {
+      await this.ledgerPosting.postManualJournalEntryTx(tx, t.companyId, {
+        debitAccountId: t.debitAccountId, creditAccountId: t.creditAccountId, amount,
+        dateAd: t.dateAd.toISOString(), description, referenceType: 'TRANSACTION', referenceId: t.id,
+      });
+      return;
+    }
+    const pending = await this.resolvePendingAccounts(tx, t.companyId, t.category, t);
+    await this.ledgerPosting.postManualJournalEntryTx(tx, t.companyId, {
+      debitAccountId: pending.debitAccountId, creditAccountId: pending.creditAccountId, amount,
+      dateAd: t.dateAd.toISOString(), description: `${description} (pending)`, referenceType: 'TRANSACTION_PENDING', referenceId: t.id,
+    });
+    if (t.status !== 'COMPLETED' || !paidDate) return;
+    const isIncome = t.category === 'INCOME';
+    const owed = isIncome ? pending.debitAccountId : pending.creditAccountId;
+    let money = isIncome ? t.debitAccountId : t.creditAccountId;
+    // An old "on credit" entry has no cash side of its own: it was settled in cash.
+    if (money === owed) money = (await this.ledgerPosting.getOrCreateSystemAccount(t.companyId, 'Cash in Hand', 'ASSET')).id;
+    await this.ledgerPosting.postManualJournalEntryTx(tx, t.companyId, {
+      debitAccountId: isIncome ? money : owed, creditAccountId: isIncome ? owed : money, amount,
+      dateAd: paidDate.toISOString(), description: `${description} (${isIncome ? 'received' : 'paid'})`,
+      referenceType: 'TRANSACTION_PAYMENT', referenceId: t.id,
+    });
+  }
+
+  private async clearLedgerTx(tx: Prisma.TransactionClient, companyId: string, id: string) {
+    for (const type of ['TRANSACTION', 'TRANSACTION_PENDING', 'TRANSACTION_PAYMENT']) {
+      await this.ledgerPosting.reverseEntriesTx(tx, companyId, type, id);
+    }
+  }
+
+  // Wrapped in one $transaction: if the ledger posting throws, the change rolls back.
   //
-  // Whatever was previously posted for this transaction (a PENDING accrual
-  // entry, a COMPLETED real entry, or nothing if it was CANCELLED) is reversed
-  // first, then re-posted correctly for the new status AND/OR new amount. This
-  // keeps every transition — PENDING→COMPLETED, PENDING→CANCELLED,
-  // COMPLETED→CANCELLED, COMPLETED→PENDING, or just "the amount was wrong" —
-  // consistent with a single rule instead of only handling the status change.
+  // What can change after saving: date, amount, note, party name, reference,
+  // status, and the expense / income account. Any change that touches the books
+  // (date, amount, account, status, pay date) re-posts the ledger from the new
+  // state (postLedgerTx). The kind (expense, income…), how it was paid and the
+  // party account can't change: delete it and enter it again.
   //
-  // Note: changing category/type post-creation is NOT handled here — that would
-  // need the debit/credit *accounts* re-resolved, not just the amount reposted,
-  // and there's no UI path that edits those fields today.
-  // `companyId` (the param) comes from the controller's `@Query('companyId')`,
-  // which the frontend's generic update() call never actually sends — it's
-  // undefined in practice. That's harmless for `where` filters (Prisma omits
-  // undefined there), which is why the record lookup below still works, but it
-  // is NOT harmless for ledger *writes*: postManualJournalEntryTx/
-  // postPartyLedgerLineTx put companyId into a `create()` payload, where Prisma
-  // requires a real value. So everything below uses `record.companyId` (read
-  // straight from the found row) instead of the param, once the record is found.
+  // `companyId` (the param) may be undefined (the frontend's generic update()
+  // doesn't send it) — fine for `where`, so ledger writes use record.companyId.
   async update(id: string, companyId: string, dto: UpdateTransactionDTO) {
     return this.prisma.$transaction(async (tx) => {
       const record = await tx.transaction.findFirst({ where: { id, companyId } });
       if (!record) throw new NotFoundException('Transaction not found');
-      if (dto.status) assertKindRules(dto.category ?? record.category, dto.type ?? record.type, dto.status);
+      if (dto.category && dto.category !== record.category) {
+        throw new BadRequestException('What it is (expense, income, transfer…) can\'t change after saving. Delete it and enter it again.');
+      }
+      if (dto.type && dto.type !== record.type) {
+        throw new BadRequestException('How it was paid (cash, bank, cheque…) can\'t change after saving. Delete it and enter it again.');
+      }
+      if (dto.partyAccountId !== undefined && dto.partyAccountId !== record.partyAccountId) {
+        throw new BadRequestException('The party can\'t change after saving. Delete it and enter it again.');
+      }
+      // Only the expense / income account can change; the money side is fixed.
+      const headSide = record.category === 'EXPENSE' ? 'debitAccountId' : record.category === 'INCOME' ? 'creditAccountId' : null;
+      for (const side of ['debitAccountId', 'creditAccountId'] as const) {
+        if (dto[side] === undefined || dto[side] === record[side]) continue;
+        if (side !== headSide) throw new BadRequestException('Only the expense or income account can change after saving.');
+        const wanted = record.category === 'INCOME' ? 'INCOME' : 'EXPENSE';
+        const acct = await tx.ledgerAccount.findFirst({ where: { id: dto[side]!, companyId: record.companyId }, select: { accountType: true } });
+        if (!acct || acct.accountType !== wanted) throw new BadRequestException(`Choose an ${wanted === 'INCOME' ? 'income' : 'expense'} account.`);
+      }
+      const effectiveStatus = dto.status ?? record.status;
+      if (dto.status) assertKindRules(record.category, record.type, dto.status);
+
+      const dateAd = dto.dateAd ? new Date(dto.dateAd) : record.dateAd;
+      if (Number.isNaN(dateAd.getTime())) throw new BadRequestException('Invalid date');
+      const amount = dto.amount !== undefined ? Number(dto.amount) : Number(record.amount);
+
+      // When was it paid? Only a pay-later entry has its own pay date.
+      const lastPayment = await tx.ledgerEntry.findFirst({ where: { companyId: record.companyId, referenceType: 'TRANSACTION_PAYMENT', referenceId: record.id }, select: { dateAd: true } });
+      const oldPaidDate = record.status === 'COMPLETED' ? lastPayment?.dateAd ?? null : null;
+      let paidDate: Date | null = null;
+      if (effectiveStatus === 'COMPLETED' && (record.status === 'PENDING' || oldPaidDate)) {
+        if (dto.paidDate) {
+          paidDate = new Date(dto.paidDate);
+          if (Number.isNaN(paidDate.getTime())) throw new BadRequestException('Invalid pay date');
+          if (paidDate.getTime() > nepalToday().getTime()) throw new BadRequestException('The pay date can\'t be in the future.');
+        } else {
+          // Not given (e.g. its cheque cleared): the old pay date, or today.
+          paidDate = oldPaidDate ?? nepalToday();
+          if (paidDate.getTime() < dateAd.getTime()) paidDate = dateAd;
+        }
+        if (paidDate.getTime() < dateAd.getTime()) throw new BadRequestException('It can\'t be paid before its own date.');
+      }
+
+      const statusChanged = effectiveStatus !== record.status;
+      const amountChanged = amount !== Number(record.amount);
+      const dateChanged = dateAd.getTime() !== record.dateAd.getTime();
+      const headChanged = !!headSide && dto[headSide] !== undefined && dto[headSide] !== record[headSide];
+      const paidDateChanged = (paidDate?.getTime() ?? null) !== (oldPaidDate?.getTime() ?? null);
 
       // Bank and cheque details are fixed when the entry is made (its accounts were chosen from them).
-      const { bankAccountId: _bank, chequeNumber: _no, chequeDate: _date, ...changes } = dto;
-      const updated = await tx.transaction.update({ where: { id }, data: changes as any });
+      const { bankAccountId: _bank, chequeNumber: _no, chequeDate: _date, paidDate: _paid, ...changes } = dto;
+      const updated = await tx.transaction.update({
+        where: { id },
+        data: { ...changes, dateAd, ...(dateChanged && !dto.dateBs ? { dateBs: adToBs(dateAd) } : {}) } as any,
+      });
 
-      const statusChanged = !!dto.status && dto.status !== record.status;
-      const amountChanged = dto.amount !== undefined && Number(dto.amount) !== Number(record.amount);
-      const effectiveStatus = dto.status ?? record.status;
+      if (statusChanged || amountChanged || dateChanged || headChanged || paidDateChanged) {
+        await this.clearLedgerTx(tx, record.companyId, record.id);
+        await this.postLedgerTx(tx, updated, paidDate);
+      }
 
       // A cheque transaction marked done / cancelled (e.g. from the Dashboard): its cheque follows.
       if (statusChanged && record.type === 'CHEQUE' && (effectiveStatus === 'COMPLETED' || effectiveStatus === 'CANCELLED')) {
@@ -282,38 +348,6 @@ export class TransactionServiceImpl {
           where: { companyId: record.companyId, referenceType: 'TRANSACTION', referenceId: record.id, status: { in: ['ISSUED', 'DEPOSITED'] } },
           data: effectiveStatus === 'COMPLETED' ? { status: 'CLEARED', clearedAt: new Date() } : { status: 'CANCELLED' },
         });
-      }
-
-      if ((statusChanged || amountChanged) && record.debitAccountId && record.creditAccountId) {
-        await this.ledgerPosting.reverseEntriesTx(tx, record.companyId, 'TRANSACTION', record.id);
-        await this.ledgerPosting.reverseEntriesTx(tx, record.companyId, 'TRANSACTION_PENDING', record.id);
-
-        if (effectiveStatus === 'COMPLETED') {
-          await this.ledgerPosting.postManualJournalEntryTx(tx, record.companyId, {
-            debitAccountId: record.debitAccountId,
-            creditAccountId: record.creditAccountId,
-            amount: Number(updated.amount),
-            dateAd: updated.dateAd.toISOString(),
-            description: updated.description || 'Transaction entry',
-            referenceType: 'TRANSACTION',
-            referenceId: record.id,
-          });
-        } else if (effectiveStatus === 'PENDING') {
-          const pending = await this.resolvePendingAccounts(tx, record.companyId, updated.category, {
-            debitAccountId: record.debitAccountId,
-            creditAccountId: record.creditAccountId,
-          });
-          await this.ledgerPosting.postManualJournalEntryTx(tx, record.companyId, {
-            debitAccountId: pending.debitAccountId,
-            creditAccountId: pending.creditAccountId,
-            amount: Number(updated.amount),
-            dateAd: updated.dateAd.toISOString(),
-            description: `${updated.description || 'Transaction entry'} (pending)`,
-            referenceType: 'TRANSACTION_PENDING',
-            referenceId: record.id,
-          });
-        }
-        // CANCELLED: nothing to re-post — already reversed above.
       }
 
       // Party (vendor/customer) running ledger — never deletes/replaces a prior
@@ -331,7 +365,7 @@ export class TransactionServiceImpl {
             await this.ledgerPosting.postPartyLedgerLineTx(tx, record.companyId, {
               partyAccountId: record.partyAccountId,
               amount: Number(updated.amount),
-              dateAd: updated.dateAd.toISOString(),
+              dateAd: (side === 'DEBIT' && paidDate ? paidDate : updated.dateAd).toISOString(),
               description: updated.description || 'Transaction entry',
               referenceId: record.id,
               side,
@@ -373,9 +407,19 @@ export class TransactionServiceImpl {
       const record = await tx.transaction.findFirst({ where: { id, companyId } });
       if (!record) throw new NotFoundException('Transaction not found');
 
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'TRANSACTION', record.id);
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'TRANSACTION_PENDING', record.id);
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'TRANSACTION_MEMO', record.id);
+      // A cheque the bank has paid is real money: it can't just disappear.
+      const cheques = await tx.cheque.findMany({ where: { companyId: record.companyId, referenceType: 'TRANSACTION', referenceId: record.id } });
+      const cleared = cheques.find((c) => c.status === 'CLEARED');
+      if (cleared) {
+        throw new BadRequestException(`Cheque #${cleared.chequeNumber} has cleared — the bank paid it, so this can't be deleted.`);
+      }
+      await tx.cheque.updateMany({
+        where: { companyId: record.companyId, referenceType: 'TRANSACTION', referenceId: record.id, status: { in: ['ISSUED', 'DEPOSITED'] } },
+        data: { status: 'CANCELLED' },
+      });
+
+      await this.clearLedgerTx(tx, record.companyId, record.id);
+      await this.ledgerPosting.reverseEntriesTx(tx, record.companyId, 'TRANSACTION_MEMO', record.id);
 
       return tx.transaction.delete({ where: { id } });
     });

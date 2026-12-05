@@ -32,7 +32,9 @@ const saveMode = (m) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* 
 export default function Ledger() {
   const { t } = useTranslation();
   const companyId = getActiveCompanyId();
-  const { isAdmin } = useRole();
+  // Hidden accounts are the company admin's alone (not GeoInfosys support).
+  const { isAdmin, role } = useRole();
+  const isCompanyAdmin = role === 'ADMIN';
   const { user } = useAuth();
   const isSchool = user?.defaultCompany?.businessType === 'SCHOOL';
   const { toast } = useToast();
@@ -93,7 +95,7 @@ export default function Ledger() {
   // A plain right-click only offers "Open Account".
   const lastSpaceRightClick = useRef(null); // { id, at }
   function handleRowContextMenu(row, e) {
-    if (isAdmin && keysHeld.current.has('Space')) {
+    if (isCompanyAdmin && keysHeld.current.has('Space')) {
       const prev = lastSpaceRightClick.current;
       const now = Date.now();
       if (prev && prev.id === row.id && now - prev.at < 800) {
@@ -412,7 +414,7 @@ export default function Ledger() {
                 </Button>
               )}
             />
-          ) : searchIsEmpty && isAdmin ? (
+          ) : searchIsEmpty && isCompanyAdmin ? (
             <div className="bg-card rounded-xl border border-border p-10 text-center space-y-3">
               <EyeOff className="w-8 h-8 mx-auto text-muted-foreground" />
               <p className="text-sm font-medium">{t('ledger.noVisibleAccountsMatch', { defaultValue: `No visible accounts match "${search}"`, search })}</p>
@@ -633,7 +635,7 @@ export default function Ledger() {
           allAccounts={allAccounts}
           // Only a hidden account (opened via search + password) shows a button —
           // the "Unhide" one. Hiding is the Space + double right-click gesture.
-          onToggleHidden={isAdmin && (showAccountDetail.isHidden || showAccountDetail.is_hidden) ? () => {
+          onToggleHidden={isCompanyAdmin && (showAccountDetail.isHidden || showAccountDetail.is_hidden) ? () => {
             setPwDialog({ mode: 'hide', account: showAccountDetail });
             setPwInput('');
           } : undefined}

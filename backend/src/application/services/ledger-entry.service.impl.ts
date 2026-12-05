@@ -1,6 +1,6 @@
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
-import { CreateLedgerEntryDTO, UpdateLedgerEntryDTO } from '@easy-books/shared';
+import { CreateLedgerEntryDTO, UpdateLedgerEntryDTO, adToBs } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 
 @Injectable()
@@ -29,29 +29,46 @@ export class LedgerEntryServiceImpl {
     });
   }
 
-  async update(id: string, companyId: string, dto: UpdateLedgerEntryDTO) {
+  // Only a journal entry made here can be changed here; entries from bills,
+  // transactions, payroll… change from where they were made.
+  private async manualEntry(id: string, companyId: string, action: string) {
     const entry = await this.prisma.ledgerEntry.findFirst({ where: { id, companyId } });
     if (!entry) throw new NotFoundException('Ledger entry not found');
-    if (entry.isAutoPosted) {
-      throw new BadRequestException('Auto-posted ledger entries cannot be edited manually');
+    if (entry.isAutoPosted || (entry.referenceType && entry.referenceType !== 'MANUAL_JOURNAL')) {
+      throw new BadRequestException(`This entry was made by ${entry.referenceType ? entry.referenceType.toLowerCase().replace(/_/g, ' ') : 'the system'} — ${action} it there, not in the ledger.`);
     }
+    return entry;
+  }
 
-    return this.prisma.ledgerEntry.update({
-      where: { id },
-      data: {
-        description: dto.description,
-        ...(dto.dateAd ? { dateAd: new Date(dto.dateAd) } : {}),
-      },
+  // Both lines of the journal entry move together, and neither may leave or
+  // enter a closed year.
+  async update(id: string, companyId: string, dto: UpdateLedgerEntryDTO) {
+    const entry = await this.manualEntry(id, companyId, 'change');
+    return this.prisma.$transaction(async (tx) => {
+      const lines = entry.referenceId
+        ? await tx.ledgerEntry.findMany({ where: { companyId: entry.companyId, referenceType: entry.referenceType, referenceId: entry.referenceId } })
+        : [entry];
+      const date = dto.dateAd ? new Date(dto.dateAd) : null;
+      if (date && Number.isNaN(date.getTime())) throw new BadRequestException('Invalid date');
+      await this.ledgerPosting.assertOpenTx(tx, entry.companyId, [...lines.map((l) => l.dateAd), ...(date ? [date] : [])]);
+      await tx.ledgerEntry.updateMany({
+        where: { id: { in: lines.map((l) => l.id) } },
+        data: {
+          ...(dto.description !== undefined ? { description: dto.description } : {}),
+          ...(date ? { dateAd: date, dateBs: adToBs(date) } : {}),
+        },
+      });
+      return tx.ledgerEntry.findUnique({ where: { id } });
     });
   }
 
-  // Deletes both legs of the manual pair together and reverses both account balances.
+  // Deletes both lines of the journal entry together and reverses both balances.
   async remove(id: string, companyId: string) {
-    const entry = await this.prisma.ledgerEntry.findFirst({ where: { id, companyId } });
-    if (!entry) throw new NotFoundException('Ledger entry not found');
-    if (entry.isAutoPosted) {
-      throw new BadRequestException('Auto-posted ledger entries cannot be deleted manually');
+    const entry = await this.manualEntry(id, companyId, 'delete');
+    if (!entry.referenceId) {
+      await this.ledgerPosting.assertOpenTx(this.prisma, entry.companyId, [entry.dateAd]);
+      return this.ledgerPosting.reverseManualJournalEntry(entry.companyId, entry);
     }
-    return this.ledgerPosting.reverseManualJournalEntry(companyId, entry);
+    return this.prisma.$transaction((tx) => this.ledgerPosting.reverseEntriesTx(tx, entry.companyId, entry.referenceType!, entry.referenceId!));
   }
 }

@@ -6,9 +6,10 @@ import { LedgerDetailService } from '../../application/services/ledger-detail.se
 import { LedgerVoucherService } from '../../application/services/ledger-voucher.service';
 import { LedgerVoucherController } from '../../adapter/input/api/v1/ledger-voucher.controller';
 import { PartyStatementService } from '../../application/services/party-statement.service';
+import { LedgerPostingService } from '../../application/services/ledger-posting.service';
 
 @Module({
   controllers: [LedgerAccountController, LedgerVoucherController],
-  providers: [PrismaService, LedgerAccountServiceImpl, LedgerDetailService, LedgerVoucherService, PartyStatementService],
+  providers: [PrismaService, LedgerAccountServiceImpl, LedgerDetailService, LedgerVoucherService, PartyStatementService, LedgerPostingService],
 })
 export class LedgerAccountModule {}
