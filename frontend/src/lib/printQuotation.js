@@ -109,6 +109,49 @@ function documentHtml(kind, d, labels = {}, opts = {}) {
   </body></html>`;
 }
 
+// A letter on the company letterhead (Templates → Letter Head; also Forms):
+// letter = { refNo, dateAd, to, address, subject, body, signerName, signerTitle,
+// title (a form's heading instead of a subject), company, design }.
+export function letterHtml(letter, labels = {}) {
+  const L = { ref: 'Ref. No.', date: 'Date', to: 'To', subject: 'Subject', ...labels };
+  const design = { ...DEFAULT_PRINT_DESIGN, ...(letter.design || {}) };
+  const accent = safeColor(design.accentColor);
+  const c = letter.company || {};
+  const logo = design.showLogo && c.logoUrl ? `<img src="${esc(fileUrl(c.logoUrl))}" alt="" style="max-height:70px;max-width:170px">` : '';
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(letter.subject || letter.title || 'Letter')}</title><style>
+    @page{size:A4;margin:18mm}
+    body{font-family:system-ui,sans-serif;color:#111;max-width:760px;margin:auto;padding:24px;font-size:14px;line-height:1.55}
+    .head{display:flex;align-items:center;gap:16px;border-bottom:3px solid ${accent};padding-bottom:10px}
+    .co{font-size:20px;font-weight:700;color:${accent}}.m{font-size:12px;color:#444;margin:1px 0}
+    .row{display:flex;justify-content:space-between;margin-top:18px;font-size:13px}
+    h2{font-size:17px;text-align:center;margin:22px 0 6px;color:${accent}}
+    .subj{margin-top:16px;font-weight:600}.body{margin-top:14px;white-space:normal}
+    .sign{margin-top:56px;width:240px;margin-left:auto;text-align:center;font-size:13px}.sign .line{border-top:1px solid #555;padding-top:4px}
+    .foot{margin-top:36px;padding-top:8px;border-top:1px solid #ddd;font-size:11px;color:#666;text-align:center}
+    @media print{body{padding:0}}
+  </style></head><body>
+    <div class="head">
+      ${logo}
+      <div>
+        <div class="co">${esc(c.name)}</div>
+        ${design.headerNote ? `<p class="m">${esc(design.headerNote)}</p>` : ''}
+        ${c.address ? `<p class="m">${esc(c.address)}</p>` : ''}
+        ${c.phone || c.email ? `<p class="m">${esc([c.phone, c.email].filter(Boolean).join(' · '))}</p>` : ''}
+        ${c.panVat ? `<p class="m">PAN: ${esc(c.panVat)}</p>` : ''}
+      </div>
+    </div>
+    <div class="row"><span>${letter.refNo ? `${esc(L.ref)}: ${esc(letter.refNo)}` : ''}</span><span>${esc(L.date)}: ${esc(day(letter.dateAd))}${letter.dateAd ? ` (${esc(bs(letter.dateAd))} BS)` : ''}</span></div>
+    ${letter.title ? `<h2>${esc(letter.title)}</h2>` : ''}
+    ${letter.to || letter.address ? `<div style="margin-top:14px">${esc(L.to)},<br><b>${esc(letter.to)}</b>${letter.address ? `<br>${lines(letter.address)}` : ''}</div>` : ''}
+    ${letter.subject ? `<p class="subj">${esc(L.subject)}: ${esc(letter.subject)}</p>` : ''}
+    <div class="body">${lines(letter.body)}</div>
+    ${design.showSignature || letter.signerName ? `<div class="sign"><div class="line">${esc(letter.signerName || design.signatureLabel)}</div>${letter.signerTitle ? `<div>${esc(letter.signerTitle)}</div>` : ''}</div>` : ''}
+    ${design.footerNote ? `<p class="foot">${esc(design.footerNote)}</p>` : ''}
+  </body></html>`;
+}
+
+export const printLetter = (letter, labels, opts = {}) => openAndPrint(letterHtml(letter, labels), opts.win);
+
 export const quotationHtml = (q, labels, opts) => documentHtml('quotation', q, labels, opts);
 export const invoiceHtml = (sale, labels, opts) => documentHtml('invoice', sale, labels, opts);
 

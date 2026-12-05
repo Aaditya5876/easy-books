@@ -20,7 +20,9 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { ExternalLink, FileText, Calendar, Hash, User, Phone, Building2, Layers, Tag, Link2, Plus } from 'lucide-react';
+import { ExternalLink, FileText, Calendar, Hash, User, Phone, Building2, Layers, Tag, Link2, Plus, Printer } from 'lucide-react';
+import LetterDialog, { useLetterhead, letterLabels, letterFromMemo } from '@/components/templates/LetterDialog';
+import { printLetter } from '@/lib/printQuotation';
 import { motion } from 'framer-motion';
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
@@ -57,6 +59,11 @@ const CATEGORY_CONFIG = {
     label: 'Supporting Document',
     fields: ['doc_type', 'linked_reference', 'description', 'file'],
   },
+  // Written on the letterhead (Templates → Letter Head, or "Add" here).
+  letter: {
+    label: 'Letter',
+    fields: [],
+  },
 };
 
 const CATEGORIES = [
@@ -67,6 +74,7 @@ const CATEGORIES = [
   { value: 'order_slip',     label: 'Order Slips',             labelKey: 'memo.categoryOrderSlips' },
   { value: 'extra_work',     label: 'Extra Work / Pending',     labelKey: 'memo.categoryExtraWork' },
   { value: 'supporting_doc', label: 'Supporting Documents',     labelKey: 'memo.categorySupportingDocuments' },
+  { value: 'letter',         label: 'Letters',                  labelKey: 'memo.categoryLetters' },
 ];
 
 const REMARKS = ['Quoted', 'Work-done', 'Cancelled', 'Revised', 'Billed'];
@@ -124,6 +132,10 @@ export default function Memo() {
   const [documents, setDocuments]         = useState([]);
   const [loading, setLoading]             = useState(true);
   const [activeTab, setActiveTab]         = useState('quotation');
+  const [letterOpen, setLetterOpen]       = useState(false);
+  const letterhead = useLetterhead(activeTab === 'letter');
+  // A letter is written on the letterhead, not with the generic record form.
+  const addForTab = () => (activeTab === 'letter' ? setLetterOpen(true) : setShowAdd(true));
   const [search, setSearch]               = useState('');
   const [colFilters, setColFilters]       = useState({ client_name: '', reference_id: '', status: '' });
   const setCol = (key, val) => setColFilters(f => ({ ...f, [key]: val }));
@@ -379,6 +391,21 @@ export default function Memo() {
       ) : '-' },
   ];
 
+  // Letters: reprinted on today's letterhead and design.
+  const letterColumns = [
+    { key: 'date_ad', label: t('memo.colDate', { defaultValue: 'Date' }), render: (row) => (
+      <div className="text-xs"><div>{formatDate(row.date_ad)}</div><div className="text-muted-foreground">{row.date_bs}</div></div>
+    )},
+    { key: 'linked_reference', label: t('letters.refNo', { defaultValue: 'Ref. No.' }), render: (row) => <span className="text-sm font-mono">{row.linked_reference || '-'}</span> },
+    { key: 'client_name', label: t('letters.to', { defaultValue: 'To' }), render: (row) => <span className="font-medium">{row.client_name || '-'}</span> },
+    { key: 'title', label: t('letters.subject', { defaultValue: 'Subject' }) },
+    { key: 'actions', label: '', render: (row) => (
+      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={(e) => { e.stopPropagation(); printLetter({ ...letterFromMemo(row), ...letterhead }, letterLabels(t)); }}>
+        <Printer className="w-3.5 h-3.5 mr-1" />{t('letters.print', { defaultValue: 'Print' })}
+      </Button>
+    )},
+  ];
+
   const columnsByTab = {
     quotation:      quotationColumns,
     purchase_bill:  purchaseBillColumns,
@@ -387,6 +414,7 @@ export default function Memo() {
     order_slip:     orderSlipColumns,
     extra_work:     extraWorkColumns,
     supporting_doc: supportingDocColumns,
+    letter:         letterColumns,
   };
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -413,12 +441,13 @@ export default function Memo() {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      <LetterDialog open={letterOpen} onClose={() => { setLetterOpen(false); loadData(); }} />
       <PageHeader
         title={t('memo.title', { defaultValue: 'Memo' })}
         subtitle={t('memo.subtitle', { defaultValue: 'Document records and scanned files' })}
         searchValue={search}
         onSearchChange={setSearch}
-        onAdd={() => setShowAdd(true)}
+        onAdd={addForTab}
         addLabel={t('memo.addDocument', { defaultValue: 'Add Document' })}
         onDelete={() => {
           if (!selectedDoc) { toast.error(t('memo.selectDocumentToDelete', { defaultValue: 'Please select a document to delete' })); return; }
@@ -455,7 +484,7 @@ export default function Memo() {
               title={t('memo.noDocumentsYet', { defaultValue: 'No documents yet' })}
               description={t('memo.addFirstDocumentDescription', { defaultValue: 'Add your first document record for this category.' })}
               action={canCreate ? (
-                <Button onClick={() => setShowAdd(true)}>
+                <Button onClick={addForTab}>
                   <Plus className="w-4 h-4 mr-2" />{t('memo.addFirstRecord', { defaultValue: 'Add First Record' })}
                 </Button>
               ) : null}

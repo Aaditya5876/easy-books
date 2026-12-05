@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { quotationHtml, invoiceHtml, whatsappNumber, whatsappText, whatsappUrl } from './printQuotation';
+import { quotationHtml, invoiceHtml, letterHtml, whatsappNumber, whatsappText, whatsappUrl } from './printQuotation';
 import { remarksFor, toQuotationPayload } from './quotations';
 
 const q = {
@@ -70,5 +70,24 @@ describe('invoice print with the company design', () => {
     const html = invoiceHtml({ ...sale, design: { accentColor: 'red;}</style><script>', quotationTerms: 'Quote only' } });
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('Quote only');
+  });
+});
+
+describe('letter on the letterhead', () => {
+  const company = { name: 'JBL Retail', address: 'Baglung', panVat: '600000001' };
+  it('prints the letterhead, date (AD and BS), to, subject, body and signer; typed text stays text', () => {
+    const html = letterHtml({
+      refNo: '2083/84-12', dateAd: '2026-12-05', to: 'The Manager <b>', address: 'Nabil Bank\nBaglung', subject: 'Statement request',
+      body: 'Please send our statement.\nThank you.', signerName: 'Ram Thapa', signerTitle: 'Proprietor', company,
+      design: { accentColor: '#1f3a8a', footerNote: 'Baglung-2, Nepal' },
+    });
+    for (const text of ['JBL Retail', 'PAN: 600000001', '2083/84-12', '2026-12-05', '2083-08-19', 'Statement request', 'Please send our statement.<br>Thank you.', 'Ram Thapa', 'Proprietor', '#1f3a8a', 'Baglung-2, Nepal', 'Nabil Bank<br>Baglung']) {
+      expect(html).toContain(text);
+    }
+    expect(html).toContain('The Manager &lt;b&gt;');
+  });
+
+  it('a form prints its title as the heading', () => {
+    expect(letterHtml({ title: 'Delivery Note', body: 'x', company })).toContain('<h2>Delivery Note</h2>');
   });
 });
