@@ -3,11 +3,12 @@ import { Reflector } from '@nestjs/core';
 import { REQUIRES_MODULE_KEY } from '../decorators/requires-module.decorator';
 import { ModuleKey } from '../../../core/modules/module-keys';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { effectiveModules, hasModule } from '@easy-books/shared';
 
 // Enforces per-company module licensing for routes tagged with @RequiresModule().
-// Routes without the decorator are unaffected. A company with an empty
-// enabledModules list is treated as unrestricted (legacy/full-access) — this
-// only bites once a company has actually been scoped to a specific plan.
+// Routes without the decorator are unaffected. A company's modules are its
+// plan tier's plus any extras (enabledModules); a company with no plan and no
+// extras is treated as unrestricted (legacy/full-access).
 @Injectable()
 export class ModuleAccessGuard implements CanActivate {
   constructor(
@@ -40,18 +41,17 @@ export class ModuleAccessGuard implements CanActivate {
     for (const companyId of companyIds) {
       const company = await this.prisma.company.findUnique({
         where: { id: companyId },
-        select: { enabledModules: true, businessType: true },
+        select: { enabledModules: true, businessType: true, planTier: true },
       });
-      if (!company || company.enabledModules.length === 0) continue;
-
-      const legacyParent = required.startsWith('FINANCE_') ? 'FINANCE' : null;
-      const hasExplicitFinanceChild = company.enabledModules.some(module => module.startsWith('FINANCE_'));
+      if (!company) continue;
+      // The plan tier's features plus any extras GeoInfosys switched on
+      // (shared/plan-modules.ts). No plan and no extras = unrestricted.
+      const modules = effectiveModules(company);
+      const hasExplicitFinanceChild = (modules ?? []).some(module => module.startsWith('FINANCE_'));
       const legacySchoolFees = required === 'FINANCE_FEES'
         && company.businessType === 'SCHOOL'
         && !hasExplicitFinanceChild;
-      if (!company.enabledModules.includes(required)
-        && (!legacyParent || !company.enabledModules.includes(legacyParent))
-        && !legacySchoolFees) {
+      if (!hasModule(modules, required) && !legacySchoolFees) {
         throw new ForbiddenException(`Your plan does not include the ${required} module`);
       }
     }

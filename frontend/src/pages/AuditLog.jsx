@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
+import apiClient from '@/api/client';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { describeAuditLog } from '@/lib/describeAuditLog';
 import PageHeader from '../components/shared/PageHeader';
@@ -32,10 +33,21 @@ export default function AuditLog() {
   const [actionFilter, setActionFilter] = useState('');
   const [userFilter, setUserFilter] = useState('');
   const [viewingChanges, setViewingChanges] = useState(null);
+  // 100 a page, newest first; a new filter starts again at page 1.
+  const PAGE_SIZE = 100;
+  const [page, setPage] = useState(1);
+  const [modules, setModules] = useState([]);
 
+  useEffect(() => { setPage(1); }, [dateFrom, dateTo, moduleFilter, actionFilter]);
   useEffect(() => {
     if (companyId) loadData();
-  }, [companyId, dateFrom, dateTo, moduleFilter, actionFilter]);
+  }, [companyId, dateFrom, dateTo, moduleFilter, actionFilter, page]);
+  useEffect(() => {
+    if (!companyId) return;
+    apiClient.get('/api/v1/audit-logs/modules', { params: { companyId } })
+      .then(r => setModules(Array.isArray(r.data) ? r.data : []))
+      .catch(() => setModules([]));
+  }, [companyId]);
 
   async function loadData() {
     setLoading(true);
@@ -45,7 +57,8 @@ export default function AuditLog() {
       date_to: dateTo || undefined,
       module: moduleFilter || undefined,
       action: actionFilter || undefined,
-      limit: 200,
+      limit: PAGE_SIZE,
+      page,
     });
     setLogs(data);
     setLoading(false);
@@ -99,7 +112,14 @@ export default function AuditLog() {
           </div>
           <div className="flex-1 min-w-[140px]">
             <Label className="text-xs font-medium">{t('auditLog.module', { defaultValue: 'Module' })}</Label>
-            <Input className="h-9 text-sm mt-1" placeholder={t('auditLog.moduleExample', { defaultValue: 'e.g. transactions' })} value={moduleFilter} onChange={e => setModuleFilter(e.target.value)} />
+            <select
+              className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+              value={moduleFilter}
+              onChange={e => setModuleFilter(e.target.value)}
+            >
+              <option value="">{t('auditLog.allModules', { defaultValue: 'All modules' })}</option>
+              {modules.map(m => <option key={m} value={m}>{m}</option>)}
+            </select>
           </div>
           <div className="flex-1 min-w-[140px]">
             <Label className="text-xs font-medium">{t('auditLog.action', { defaultValue: 'Action' })}</Label>
@@ -131,6 +151,17 @@ export default function AuditLog() {
         />
       ) : (
         <DataTable columns={columns} data={filtered} emptyMessage={t('auditLog.noMatchingActivity', { defaultValue: 'No matching activity' })} />
+      )}
+      {(page > 1 || logs.length === PAGE_SIZE) && (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="outline" size="sm" disabled={page === 1 || loading} onClick={() => setPage(p => p - 1)}>
+            {t('auditLog.newer', { defaultValue: 'Newer' })}
+          </Button>
+          <span className="text-xs text-muted-foreground">{t('auditLog.pageN', { defaultValue: 'Page {{n}}', n: page })}</span>
+          <Button variant="outline" size="sm" disabled={logs.length < PAGE_SIZE || loading} onClick={() => setPage(p => p + 1)}>
+            {t('auditLog.older', { defaultValue: 'Older' })}
+          </Button>
+        </div>
       )}
 
       <Dialog open={!!viewingChanges} onOpenChange={open => !open && setViewingChanges(null)}>

@@ -2,12 +2,14 @@ import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req } from '@ne
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { TaskServiceImpl } from '../../../../application/services/task.service.impl';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
+import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
 import { CreateTaskSchema, UpdateTaskSchema, CreateTaskDTO, UpdateTaskDTO } from '@easy-books/shared';
 
 @ApiTags('Tasks')
 @ApiBearerAuth()
 @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+@RequiresModule('WORKFLOW') // Standard and up
 @Controller('api/v1/tasks')
 export class TaskController {
   constructor(private readonly service: TaskServiceImpl) {}

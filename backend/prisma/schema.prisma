@@ -558,7 +558,7 @@ model LeaveBalance {
   id            String    @id @default(uuid())
   companyId     String
   employeeId    String
-  employee      Employee  @relation(fields: [employeeId], references: [id])
+  employee      Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   leaveTypeId   String
   leaveType     LeaveType @relation(fields: [leaveTypeId], references: [id])
   fiscalYear    String
@@ -578,7 +578,7 @@ model LeaveRequest {
   id          String      @id @default(uuid())
   companyId   String
   employeeId  String
-  employee    Employee    @relation(fields: [employeeId], references: [id])
+  employee    Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   leaveTypeId String
   leaveType   LeaveType   @relation(fields: [leaveTypeId], references: [id])
   startDate   DateTime

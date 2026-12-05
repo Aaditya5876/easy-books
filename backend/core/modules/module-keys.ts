@@ -9,6 +9,8 @@ export const MODULE_KEYS = [
   'FINANCE_FEES',
   'FINANCE_TRANSACTIONS',
   'FINANCE_LEDGER',
+  'FINANCE_ADVANCED', // cash flow, Reports page, fixed assets, year close, bank guarantees
+  'WORKFLOW', // workflow jobs and spaces
   'HRMS', // employees, staff attendance, leave, payroll
   'HRMS_EMPLOYEES',
   'HRMS_ATTENDANCE',

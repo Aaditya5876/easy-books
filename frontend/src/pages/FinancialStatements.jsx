@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { apiErrorMessage, round2 } from '@/lib/bills';
 import { cn } from '@/lib/utils';
 import { getActiveCompanyId } from '@/lib/companyContext';
+import { useModules } from '@/lib/useModules';
 import {
   bsMonthName, capToToday, fiscalYearOfBs, fiscalYearOptions, fiscalYearPeriod, monthPeriod, monthsOfFiscalYear,
   previousFiscalYear, todayAd, todayBs,
@@ -27,6 +28,9 @@ const TABS = ['pl', 'bs', 'tb', 'cf', 'day', 'vat'];
 export default function FinancialStatements({ embedded = false }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState('pl');
+  // Cash flow is a Standard-plan report.
+  const { has } = useModules();
+  const tabs = TABS.filter((k) => k !== 'cf' || has('FINANCE_ADVANCED'));
   const [mode, setMode] = useState('fy'); // fy | month | custom
   const [fy, setFy] = useState(fiscalYearOfBs(todayBs()));
   const [month, setMonth] = useState(todayBs().slice(0, 7));
@@ -120,7 +124,7 @@ export default function FinancialStatements({ embedded = false }) {
       )}
 
       <div className="flex flex-wrap gap-1 rounded-lg bg-muted/40 p-1 w-fit">
-        {TABS.map((k) => (
+        {tabs.map((k) => (
           <button key={k} type="button" onClick={() => setTab(k)}
             className={cn('rounded-md px-3 py-1.5 text-xs font-medium', tab === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground')}>
             {tabTitle[k]}

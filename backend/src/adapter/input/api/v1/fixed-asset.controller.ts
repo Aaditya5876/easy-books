@@ -14,7 +14,7 @@ const company = (query?: string, body?: { companyId?: string }) => query || body
 @ApiTags('Fixed Assets')
 @ApiBearerAuth()
 @Roles('ACCOUNTANT', 'ADMIN')
-@RequiresModule('FINANCE_LEDGER')
+@RequiresModule('FINANCE_ADVANCED') // Standard and up
 @Controller('api/v1/fixed-assets')
 export class FixedAssetController {
   constructor(private readonly service: FixedAssetServiceImpl) {}

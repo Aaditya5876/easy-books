@@ -14,6 +14,7 @@ export class ReportsController {
   constructor(private readonly service: ReportsService, private readonly analysisService: BusinessAnalysisService) {}
 
   @Get('analysis')
+  @RequiresModule('FINANCE_ADVANCED') // Standard and up
   @ApiOperation({ summary: 'Reports page charts: who owes / is owed, top customers and suppliers, sales by month, items, late payers, quotations, slow stock' })
   @ApiQuery({ name: 'companyId', required: true })
   analysis(@Query('companyId') companyId: string, @Query('from') from: string, @Query('to') to: string) {
@@ -80,6 +81,7 @@ export class ReportsController {
   }
 
   @Get('monthly-profit')
+  @RequiresModule('FINANCE_ADVANCED') // Standard and up
   @ApiOperation({ summary: 'Income, expense and profit per BS month (for charts)' })
   @ApiQuery({ name: 'companyId', required: true })
   monthlyProfit(@Query('companyId') companyId: string, @Query('from') from: string, @Query('to') to: string) {
@@ -94,6 +96,7 @@ export class ReportsController {
   }
 
   @Get('cash-flow')
+  @RequiresModule('FINANCE_ADVANCED') // Standard and up
   @ApiOperation({ summary: 'Cash movement by Operating/Investing/Financing activity' })
   @ApiQuery({ name: 'companyId', required: true })
   @ApiQuery({ name: 'dateFrom', required: false })

@@ -38,9 +38,13 @@ export class AuditLogService {
     dateFrom?: string;
     dateTo?: string;
     limit?: number;
+    page?: number;
   }) {
-    const { companyId, userId, module, action, dateFrom, dateTo, limit } = params;
+    const { companyId, userId, module, action, dateFrom, dateTo } = params;
     if (!companyId) throw new BadRequestException('companyId is required');
+    // 100 a page (at most 500); page 1 is the newest.
+    const take = Math.min(500, Math.max(1, Math.floor(Number(params.limit) || 100)));
+    const page = Math.max(1, Math.floor(Number(params.page) || 1));
     return this.prisma.auditLog.findMany({
       where: {
         companyId,
@@ -57,7 +61,14 @@ export class AuditLogService {
           : {}),
       },
       orderBy: { createdAt: 'desc' },
-      take: limit ?? 100,
+      take,
+      skip: (page - 1) * take,
     });
+  }
+
+  async modules(companyId: string) {
+    if (!companyId) throw new BadRequestException('companyId is required');
+    const rows = await this.prisma.auditLog.groupBy({ by: ['module'], where: { companyId }, orderBy: { module: 'asc' } });
+    return rows.map((r) => r.module);
   }
 }

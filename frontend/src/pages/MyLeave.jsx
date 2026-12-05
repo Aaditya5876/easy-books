@@ -61,7 +61,7 @@ export default function MyLeave() {
   }, [applyForm.halfDay, applyForm.startDate, applyForm.endDate]);
 
   // "4 working days: 3 paid, 1 unpaid" — worked out by the server, as it will save it.
-  const previewReady = applyOpen && context?.linked && applyForm.leaveTypeId && applyForm.startDate && applyForm.endDate;
+  const previewReady = applyOpen && applyForm.leaveTypeId && applyForm.startDate && applyForm.endDate;
   const { data: preview, error: previewError } = useQuery({
     queryKey: ['leave-preview', applyForm.leaveTypeId, applyForm.startDate, applyForm.endDate, applyForm.halfDay],
     queryFn: () => leaveApi.previewSelf({

@@ -19,6 +19,10 @@ export default defineConfig({
       // compiles it, and edits to shared show up without a rebuild.
       '@easy-books/shared': path.resolve(import.meta.dirname, '../shared/src/index.ts'),
     },
+    // One React for every package: the dev pre-bundle once split React into
+    // two chunks (next-themes / react-router on one, the app on the other),
+    // and the page died with "Invalid hook call".
+    dedupe: ['react', 'react-dom'],
   },
   server: {
     port: 5173,

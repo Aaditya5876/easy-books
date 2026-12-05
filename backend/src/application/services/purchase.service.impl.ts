@@ -1,3 +1,4 @@
+import { assertPlanModule } from '../../../core/utils/plan-access';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
@@ -115,6 +116,7 @@ export class PurchaseServiceImpl {
 
     if (!items || items.length === 0) throw new BadRequestException('Order must have at least one item');
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
+    if (dto.createJob || rest.taskId) await assertPlanModule(this.prisma, companyId, 'WORKFLOW', 'Workflow');
     const payNow = parsePayNow(dto.payment);
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
