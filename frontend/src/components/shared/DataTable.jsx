@@ -30,7 +30,10 @@ export default function DataTable({ columns, data, onRowClick, onRowDoubleClick,
   }, []);
   const activeId = selectedId !== undefined ? selectedId : internalSelectedId;
   const hasColumnFilters = columns.some(col => col.filterValue !== undefined);
-  if (!data || data.length === 0) {
+  const empty = !data || data.length === 0;
+  // With filters, an empty result keeps the header and filter row, so the
+  // filter that hid everything can be seen and cleared.
+  if (empty && !filterRow && !hasColumnFilters) {
     return (
       <div className="bg-card rounded-xl border border-border p-12 text-center">
         <p className="text-muted-foreground text-sm">{emptyMessage}</p>
@@ -64,7 +67,17 @@ export default function DataTable({ columns, data, onRowClick, onRowDoubleClick,
               <TableRow className="hover:bg-transparent border-b">
                 {columns.map(col => (
                   <td key={col.key} className="px-2 py-1">
-                    {col.filterValue !== undefined ? (
+                    {col.filterValue !== undefined && col.filterOptions ? (
+                      // A pick-list filter: [{ value, label }], '' = all.
+                      <select
+                        value={col.filterValue}
+                        onChange={e => col.onFilterChange?.(e.target.value)}
+                        aria-label={col.filterPlaceholder || col.label}
+                        className="h-7 w-full rounded-md border border-input bg-transparent px-1 py-0 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        {col.filterOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    ) : col.filterValue !== undefined ? (
                       <input
                         type={col.filterType || 'text'}
                         placeholder={col.filterPlaceholder || col.label}
@@ -84,7 +97,12 @@ export default function DataTable({ columns, data, onRowClick, onRowDoubleClick,
             )}
           </TableHeader>
           <TableBody>
-            {data.map((row, idx) => (
+            {empty && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={columns.length} className="py-10 text-center text-sm text-muted-foreground">{emptyMessage}</TableCell>
+              </TableRow>
+            )}
+            {(data || []).map((row, idx) => (
               <TableRow
                 key={row.id || idx}
                 onClick={() => { setInternalSelectedId(row.id || idx); onRowClick?.(row); }}

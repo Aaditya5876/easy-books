@@ -6,8 +6,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils';
 import { PAYMENT_METHODS, round2, validatePayNow } from '@/lib/bills';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
+import { PaymentProofInput } from './PaymentProof';
 
-export const EMPTY_PAY_NOW = { mode: 'CREDIT', method: 'CASH', amount: '', reference: '', bank_account_id: '', cheque_date: '' };
+export const EMPTY_PAY_NOW = { mode: 'CREDIT', method: 'CASH', amount: '', reference: '', bank_account_id: '', cheque_date: '', proof: [] };
 
 // "Cheque no." (needed) for a cheque, otherwise an optional reference.
 export function ReferenceLabel({ t, cheque }) {
@@ -105,6 +106,9 @@ export default function PayNowSection({ kind, value, onChange, total }) {
             </div>
           )}
           <MoneyDetails kind={kind} value={value} onChange={set} banks={banks} />
+          <div className="col-span-2">
+            <PaymentProofInput files={value.proof} onChange={(proof) => set({ proof })} received={isSale} />
+          </div>
         </div>
       )}
 

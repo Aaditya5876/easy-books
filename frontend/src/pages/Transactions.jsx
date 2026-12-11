@@ -8,7 +8,9 @@ import { uploadApi, partyPaymentApi } from '@/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
 import PartyPaymentFields from '../components/transactions/PartyPaymentFields';
-import { PARTY_METHOD, FROM_PARTY_METHOD } from '@/lib/partyPayment';
+import { PARTY_METHOD, FROM_PARTY_METHOD, partyAllocations, billRowStatus } from '@/lib/partyPayment';
+import { billDue } from '@/lib/bills';
+import { useSearchParams } from 'react-router-dom';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { adToBs } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
@@ -34,6 +36,7 @@ import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import FloatingBankBrowser from '../components/FloatingBankBrowser';
 import { BankAccountSelect } from '../components/shared/BankAccountSelect';
+import { nepalToday } from '@/lib/nepalToday';
 
 // Transactions = money moving. Bills themselves (VAT, TDS, stock) are made in
 // Purchase / Sales; paying them is done here.
@@ -57,6 +60,8 @@ const MORE_KINDS = [
 ];
 const FLOW_KINDS = ['expense', 'income']; // the only kinds that can be "pay later"
 const PARTY_KINDS = ['purchase', 'sales']; // paid to a vendor / received from a client
+// Which tab a row is under: purchases, sales, expenses, or other money (income, owner, cash ↔ bank).
+const tabOf = (row) => (['purchase', 'sales', 'expense'].includes(row.category) ? row.category : 'other');
 
 const PAY_METHODS = [
   { id: 'cash',   emoji: '💵' },
@@ -82,12 +87,13 @@ function defaultStatusForMethod(payMethod) {
 const EMPTY_TXN = () => ({
   kind: 'purchase',
   party_id: '', attachments: [], // Purchase / Sales Account
+  picked: null, pay_mode: 'FULL', // the bills ticked (null = all owed) and Full / Part
   status: 'completed', amount: '', description: '',
   account_name: '', // expense / income account (e.g. Shop Rent); blank = General Expenses / Other Income
   party_name: '', // paid to / received from — just a name
   transfer_to: 'bank', // transfer: where the money goes
   bank_name: '', bank_account_number: '', bank_account_id: '', cheque_number: '', cheque_date: '', cheque_issue_date: '',
-  date_ad: new Date().toISOString().split('T')[0], reference_number: '', cash_bank_note: '',
+  date_ad: nepalToday(), reference_number: '', cash_bank_note: '',
 });
 
 export default function Transactions() {
@@ -98,7 +104,10 @@ export default function Transactions() {
   const [bankAccounts, setBankAccounts] = useState([]);
   const [ledgerAccounts, setLedgerAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Tabs are what it was (purchase, sales, expense, other); how it was paid is
+  // the Type filter in the table. "Bank accounts" manages the accounts.
   const [activeTab, setActiveTab] = useState('all');
+  const [typeFilter, setTypeFilter] = useState(''); // '' | cash | bank | wallet | cheque | credit
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -121,6 +130,7 @@ export default function Transactions() {
   const [showMore, setShowMore] = useState(false);
   const [removing, setRemoving] = useState(null); // a party payment row to delete
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
     if (companyId) loadData();
@@ -128,11 +138,13 @@ export default function Transactions() {
 
   async function loadData() {
     setLoading(true);
-    const [rawTxns, banks, ledgerAccountsData, partyPayments] = await Promise.all([
+    const [rawTxns, banks, ledgerAccountsData, partyPayments, purchases, sales] = await Promise.all([
       api.Transaction.filter({ company_id: companyId }, '-created_date', 100),
       api.BankAccount.filter({ company_id: companyId }),
       api.LedgerAccount.filter({ company_id: companyId }),
       partyPaymentApi.list().then((r) => r.data).catch(() => []),
+      api.PurchaseOrder.filter({ company_id: companyId }, '-created_date', 500).catch(() => []),
+      api.SalesOrder.filter({ company_id: companyId }, '-created_date', 500).catch(() => []),
     ]);
     // Backend stores/returns type|category|status as uppercase enums — normalize to
     // the lowercase/hyphenated form the rest of this page's filtering/display expects.
@@ -155,7 +167,22 @@ export default function Transactions() {
       bank_account_id: p.bankAccount?.id,
       cheque_date: null,
     }));
-    setTransactions([...payments, ...txns].sort((a, b) => String(b.date_ad).localeCompare(String(a.date_ad))));
+    // Every purchase / sales bill, with what is still owed: paid from here
+    // (Pay / Receive). Bills are not money, so they never count in the totals.
+    const billRow = (b, kind) => {
+      const due = billDue(b);
+      return {
+        id: `bill-${kind}-${b.id}`, bill: { ...b, kind, due, partyId: kind === 'purchase' ? b.vendor_id : b.client_id },
+        date_ad: String(b.date_ad || '').slice(0, 10), date_bs: b.date_bs,
+        type: 'credit', category: kind,
+        description: `${kind === 'purchase' ? t('transactions.purchaseBill', { defaultValue: 'Purchase bill' }) : t('transactions.salesBill', { defaultValue: 'Sales bill' })} ${kind === 'purchase' ? b.order_number : b.invoice_number} · ${t('transactions.billTotalLabel', { defaultValue: 'total' })} NPR ${Number(b.total_amount || 0).toLocaleString()}`,
+        party_name: kind === 'purchase' ? b.vendor_name : b.client_name,
+        amount: Number(b.total_amount || 0),
+        status: billRowStatus(due, b.total_amount, String(b.status).toUpperCase() === 'CANCELLED'),
+      };
+    };
+    const bills = [...purchases.map((b) => billRow(b, 'purchase')), ...sales.map((b) => billRow(b, 'sales'))];
+    setTransactions([...payments, ...bills, ...txns].sort((a, b) => String(b.date_ad).localeCompare(String(a.date_ad))));
     setBankAccounts(banks);
     setLedgerAccounts(ledgerAccountsData);
     if (banks.length > 0 && !activeBankId) setActiveBankId(banks[0].id);
@@ -226,13 +253,24 @@ export default function Transactions() {
       toast.error(t('transactions.chequeNumberRequired', { defaultValue: 'Write the cheque number.' }));
       return;
     }
-    // The server spreads it: opening balance first, then the oldest bills.
+    // The ticked bills: Full pays each in full, Part spreads the amount oldest first.
+    const owed = queryClient.getQueryData(['party-outstanding', form.kind, form.party_id]);
+    const plan = partyAllocations(owed?.items || [], form.picked || [], form.pay_mode || 'FULL', form.amount);
+    if (plan.error) {
+      toast.error(plan.error === 'pickBill'
+        ? t('partyPay.pickBill', { defaultValue: 'Tick at least one bill.' })
+        : plan.error === 'over'
+          ? t('partyPay.overTicked', { amount: `NPR ${Number(plan.total).toLocaleString()}`, defaultValue: 'More than the ticked bills owe ({{amount}}). Advance payments are not recorded here.' })
+          : t('transactions.amountRequired', { defaultValue: 'Amount *' }));
+      return;
+    }
     const notes = [form.description, form.cash_bank_note].map((x) => x.trim()).filter(Boolean).join(' — ');
     try {
       await partyPaymentApi.create({
         kind: form.kind === 'purchase' ? 'VENDOR' : 'CLIENT',
         partyId: form.party_id,
-        amount: Number(form.amount),
+        amount: plan.amount,
+        allocations: plan.allocations,
         paymentMethod: PARTY_METHOD[payMethod],
         dateAd: form.date_ad || nepalTodayAd(),
         referenceNumber: payMethod === 'cheque' ? form.cheque_number.trim() : (form.reference_number.trim() || undefined),
@@ -257,6 +295,23 @@ export default function Transactions() {
     loadData();
   }
 
+  // Pay / Receive a bill: the payment form for its vendor / client with only
+  // that bill ticked, in full (switch to Part to pay some of it).
+  function openPayBill(kind, partyId, billId) {
+    setForm({ ...EMPTY_TXN(), kind, party_id: partyId, picked: billId ? [billId] : null, pay_mode: 'FULL' });
+    setPayMethod('cash');
+    setShowNew(true);
+  }
+
+  // From Purchase / Sales / Dashboard: /transactions?pay=purchase&party=…&bill=…
+  useEffect(() => {
+    const kind = searchParams.get('pay');
+    const party = searchParams.get('party');
+    if (!PARTY_KINDS.includes(kind) || !party) return;
+    openPayBill(kind, party, searchParams.get('bill'));
+    setSearchParams({}, { replace: true });
+  }, [searchParams]);
+
   async function removePartyPayment(row) {
     try {
       await partyPaymentApi.remove(row.partyPayment.groupId);
@@ -273,7 +328,7 @@ export default function Transactions() {
   async function createTransaction() {
     if (PARTY_KINDS.includes(form.kind)) return createPartyPayment();
     if (!req.check({ amount: noAmount, description: !form.description?.trim() })) return;
-    const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = form.date_ad || nepalToday();
     const bsDate = adToBs(new Date(entryDate));
     const amount = Number(form.amount || 0);
     const description = form.cash_bank_note ? `${form.description} — ${form.cash_bank_note}` : form.description;
@@ -361,7 +416,8 @@ export default function Transactions() {
   }
 
   const filtered = transactions.filter(t => {
-    if (activeTab !== 'all' && t.type !== activeTab) return false;
+    if (activeTab !== 'all' && tabOf(t) !== activeTab) return false;
+    if (typeFilter && t.type !== typeFilter) return false;
     if (!(t.description?.toLowerCase().includes(search.toLowerCase()) ||
       t.party_name?.toLowerCase().includes(search.toLowerCase()))) return false;
     if (dateFrom && (t.date_ad || '') < dateFrom) return false;
@@ -385,7 +441,7 @@ export default function Transactions() {
     if (t.type !== 'cash') return 0;
     return ['income', 'investment', 'sales'].includes(t.category) ? a : -a;
   };
-  const cashBalance = transactions.filter(t => t.status === 'completed').reduce((sum, t) => sum + cashDelta(t), 0);
+  const cashBalance = transactions.filter(t => t.status === 'completed' && !t.bill).reduce((sum, t) => sum + cashDelta(t), 0);
   const bankTotal = bankAccounts.reduce((sum, b) => sum + (b.current_balance || 0), 0);
 
   const typeIcons = { cash: Banknote, bank: CreditCard, wallet: QrCode, cheque: FileCheck, credit: Receipt };
@@ -465,7 +521,14 @@ export default function Transactions() {
     { key: 'date_ad', label: t('transactions.colDate', { defaultValue: 'Date' }), render: (row) => (
       <div className="text-xs"><div>{formatDate(row.date_ad)}</div><div className="text-muted-foreground">{row.date_bs}</div></div>
     )},
-    { key: 'type', label: t('transactions.colType', { defaultValue: 'Type' }), render: (row) => {
+    { key: 'type', label: t('transactions.colType', { defaultValue: 'Type' }), filterValue: typeFilter, onFilterChange: setTypeFilter,
+      filterPlaceholder: t('transactions.colType', { defaultValue: 'Type' }),
+      filterOptions: [
+        { value: '', label: t('transactions.tabAll', { defaultValue: 'All' }) },
+        ...['cash', 'bank', 'wallet', 'cheque'].map((v) => ({ value: v, label: tabLabels[v] })),
+        { value: 'credit', label: t('transactions.typeCreditBills', { defaultValue: 'Credit (bills)' }) },
+      ],
+      render: (row) => {
       const Icon = typeIcons[row.type] || Banknote;
       return <div className="flex items-center gap-1.5"><Icon className="w-4 h-4" /><span className="text-sm">{tabLabels[row.type] || row.type}</span></div>;
     }},
@@ -480,17 +543,40 @@ export default function Transactions() {
     // Same inflow/outflow rule the old single Amount column used (only 'expense' is an
     // outflow) — now split across two columns instead of a +/- prefix on one.
     // Money out (expense, drawings, old purchase-type entries) vs money in.
-    { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => (
+    // A bill is not money: its total is in the description, Out / In stay empty.
+    { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => row.bill ? (
+      <span className="text-muted-foreground text-xs">—</span>
+    ) : (
       ['expense', 'hand-outs', 'purchase'].includes(row.category) || (row.category === 'transfer' && row.type === 'bank') ? (
         <span className="font-semibold font-mono text-red-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
-    { key: 'credit', label: t('transactions.colMoneyIn', { defaultValue: 'In' }), render: (row) => (
+    { key: 'credit', label: t('transactions.colMoneyIn', { defaultValue: 'In' }), render: (row) => row.bill ? (
+      <span className="text-muted-foreground text-xs">—</span>
+    ) : (
       ['income', 'investment', 'sales'].includes(row.category) || (row.category === 'transfer' && row.type === 'cash') ? (
         <span className="font-semibold font-mono text-green-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
-    { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => row.partyPayment ? (
+    { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => row.bill ? (
+      <div className="flex items-center gap-1.5 whitespace-nowrap">
+        <Badge variant="outline" className={row.status === 'paid' ? 'text-green-700' : row.status === 'cancelled' ? 'text-muted-foreground' : 'text-amber-700'}>
+          {{ paid: t('transactions.billPaid', { defaultValue: 'Paid' }), partial: t('transactions.billPartial', { defaultValue: 'Part paid' }), unpaid: t('transactions.billUnpaid', { defaultValue: 'Unpaid' }), cancelled: statusLabels.cancelled }[row.status]}
+        </Badge>
+        {row.bill.due > 0 && row.status !== 'cancelled' && (
+          <>
+            <span className="text-xs font-mono text-amber-700 dark:text-amber-400">{t('transactions.dueShort', { defaultValue: 'Due' })} {row.bill.due.toLocaleString()}</span>
+            {row.bill.partyId ? (
+              <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={e => { e.stopPropagation(); openPayBill(row.bill.kind, row.bill.partyId, row.bill.id); }}>
+                {row.bill.kind === 'purchase' ? t('transactions.payBill', { defaultValue: 'Pay' }) : t('transactions.receiveBill', { defaultValue: 'Receive' })}
+              </Button>
+            ) : (
+              <span className="text-[11px] text-muted-foreground" title={t('transactions.noPartyHint', { defaultValue: 'This bill has no saved vendor / client — edit the bill and pick one to pay it here.' })}>?</span>
+            )}
+          </>
+        )}
+      </div>
+    ) : row.partyPayment ? (
       // A vendor / client payment: its status follows its cheque (Cheques page).
       <div className="flex items-center gap-1.5">
         <Badge variant="outline" className={row.status === 'cancelled' ? 'text-red-600' : row.status === 'pending' ? 'text-amber-700' : 'text-green-700'}>
@@ -503,7 +589,7 @@ export default function Transactions() {
             <Paperclip className="w-3.5 h-3.5 text-muted-foreground hover:text-primary" />
           </a>
         )}
-        {canDeleteFinancialRecords && !row.partyPayment.voided && (
+        {canDeleteFinancialRecords && !row.partyPayment.voided && !row.partyPayment.fromBill && (
           <button type="button" aria-label={t('partyPay.delete', { defaultValue: 'Delete payment' })} onClick={e => { e.stopPropagation(); setRemoving(row); }}>
             <Trash2 className="w-3.5 h-3.5 text-muted-foreground hover:text-destructive" />
           </button>
@@ -533,12 +619,9 @@ export default function Transactions() {
         searchValue={search}
         onSearchChange={setSearch}
         onAdd={() => {
-          selectPayMethod(
-            activeTab === 'bank' ? 'bank' :
-            activeTab === 'cheque' ? 'cheque' :
-            activeTab === 'wallet' ? 'wallet' :
-            activeTab === 'credit' ? 'credit' : 'cash'
-          );
+          selectPayMethod(['bank', 'cheque', 'wallet'].includes(typeFilter) ? typeFilter : 'cash');
+          // Start on the open tab's kind (Purchases → Purchase Account, …).
+          if (['purchase', 'sales', 'expense'].includes(activeTab)) selectKind(activeTab);
           setShowNew(true);
         }}
         addLabel={t('transactions.newTransaction', { defaultValue: 'New Transaction' })}
@@ -581,17 +664,17 @@ export default function Transactions() {
         </div>
       </div>
 
-      <Tabs value={activeTab} onValueChange={v => { setActiveTab(v); if (v === 'bank' && bankAccounts.length > 0) setActiveBankId(bankAccounts[0].id); }}>
+      <Tabs value={activeTab} onValueChange={v => { setActiveTab(v); if (v === 'banks' && bankAccounts.length > 0) setActiveBankId(bankAccounts[0].id); }}>
         <TabsList>
           <TabsTrigger value="all">{t('transactions.tabAll', { defaultValue: 'All' })}</TabsTrigger>
-          <TabsTrigger value="cash">{tabLabels.cash}</TabsTrigger>
-          <TabsTrigger value="bank">{tabLabels.bank}</TabsTrigger>
-          <TabsTrigger value="wallet">{tabLabels.wallet}</TabsTrigger>
-          <TabsTrigger value="cheque">{tabLabels.cheque}</TabsTrigger>
-          <TabsTrigger value="credit">{tabLabels.credit}</TabsTrigger>
+          <TabsTrigger value="purchase">{t('transactions.tabPurchases', { defaultValue: 'Purchases' })}</TabsTrigger>
+          <TabsTrigger value="sales">{t('transactions.tabSales', { defaultValue: 'Sales' })}</TabsTrigger>
+          <TabsTrigger value="expense">{t('transactions.tabExpenses', { defaultValue: 'Expenses' })}</TabsTrigger>
+          <TabsTrigger value="other">{t('transactions.tabOther', { defaultValue: 'Other' })}</TabsTrigger>
+          <TabsTrigger value="banks">{t('transactions.tabBankAccounts', { defaultValue: 'Bank accounts' })}</TabsTrigger>
         </TabsList>
 
-        {activeTab === 'bank' ? (
+        {activeTab === 'banks' ? (
           <div className="mt-4 space-y-4">
             {/* Browser-style bank account tabs */}
             <div className="flex items-center gap-1 bg-muted/50 border border-border rounded-lg p-1 overflow-x-auto">
@@ -878,7 +961,7 @@ export default function Transactions() {
           </div>
         ) : (
           <TabsContent value={activeTab} className="mt-4">
-            {filtered.length === 0 ? (
+            {transactions.length === 0 ? (
               <EmptyState
                 icon={ArrowLeftRight}
                 title={t('transactions.noTransactionsYetTitle', { defaultValue: 'No transactions yet' })}
@@ -890,7 +973,7 @@ export default function Transactions() {
                 }
               />
             ) : (
-              <DataTable columns={columns} data={filtered} emptyMessage={t('transactions.noTransactionsYetTitle', { defaultValue: 'No transactions yet' })} />
+              <DataTable columns={columns} data={filtered} emptyMessage={t('transactions.noMatch', { defaultValue: 'Nothing here for this tab and filters.' })} />
             )}
           </TabsContent>
         )}
@@ -929,6 +1012,8 @@ export default function Transactions() {
                     className="rounded-l-none h-11 text-lg font-semibold flex-1"
                     value={form.amount}
                     aria-invalid={req.invalid('amount', noAmount)}
+                    // Paying ticked bills in full: the amount is what they owe.
+                    readOnly={PARTY_KINDS.includes(form.kind) && (form.pay_mode || 'FULL') === 'FULL'}
                     onChange={e => setForm({ ...form, amount: e.target.value })}
                     placeholder="0.00"
                   />
@@ -1188,11 +1273,11 @@ export default function Transactions() {
               {/* Receipt photos → Memo → Supporting Documents */}
               {PARTY_KINDS.includes(form.kind) && (
                 <div className="pt-1">
-                  <Label className="text-xs font-medium">{t('partyPay.receipts', { defaultValue: 'Receipt images' })}</Label>
+                  <Label className="text-xs font-medium">{t('bills.paymentProof', { defaultValue: 'Payment proof' })}</Label>
                   <FileAttachmentZone
                     files={form.attachments || []}
                     onChange={(files) => setForm(f => ({ ...f, attachments: files }))}
-                    label={t('partyPay.receiptsHint', { defaultValue: 'Attach photos of the receipt — kept in Memo → Supporting Documents' })}
+                    label={t('partyPay.proofHint', { defaultValue: "QR screenshot, cheque photo or slip — shown in each bill's payment history and Memo → Supporting Documents" })}
                     className="mt-1"
                   />
                 </div>

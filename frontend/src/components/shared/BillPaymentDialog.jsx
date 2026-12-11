@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { purchaseApi, salesApi } from '@/api';
@@ -14,10 +15,18 @@ import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validate
 import BillStatusBadge from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
+import { PaymentProofInput, PaymentProofLinks, proofUrls } from './PaymentProof';
 import { cn } from '@/lib/utils';
 import { chargeLabel, termsLabel } from './TradeFields';
+import { nepalToday } from '@/lib/nepalToday';
 
-const localToday = () => new Date().toLocaleDateString('en-CA');
+// Money is paid / received in Transactions (one place for all money). This
+// box shows the bill's payments; its old payment form is kept switched off —
+// it is still needed for foreign bills at a floating rate (paid in their
+// currency at the day's rate), which come back with CIF / import-export.
+const PAY_HERE = false;
+
+const localToday = () => nepalToday(); // Nepal date, whatever the computer's time zone
 const asRow = (b) => ({
   total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status,
   vat_amount: b?.vatAmount, tds_rate: b?.tdsRate, tds_amount: b?.tdsAmount, tds_withheld: b?.tdsWithheld,
@@ -34,7 +43,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
   const api = isSale ? salesApi : purchaseApi;
   const saveKey = useIdempotencyKey();
   const [bill, setBill] = useState(null);
-  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', fx_amount: '', fx_rate: '' });
+  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', fx_amount: '', fx_rate: '', proof: [] });
   const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -50,7 +59,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
     setBill(null);
     setTouched(false);
     load()
-      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', ...fxDefaults(b) }))
+      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', proof: [], ...fxDefaults(b) }))
       .catch((err) => toast.error(apiErrorMessage(err, t('bills.loadFailed', { defaultValue: 'Could not load this bill' }))));
   }, [open, billId]);
 
@@ -88,12 +97,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
         ...(form.reference.trim() ? { referenceNumber: form.reference.trim() } : {}),
         ...(form.method !== 'CASH' && form.bank_account_id ? { bankAccountId: form.bank_account_id } : {}),
         ...(form.method === 'CHEQUE' && form.cheque_date ? { chequeDate: form.cheque_date } : {}),
+        ...(form.proof?.length ? { attachments: proofUrls(form.proof) } : {}),
       }, { idempotencyKey: saveKey.key });
       saveKey.renew();
       toast.success(isSale ? t('bills.receivedToast', { defaultValue: 'Payment received' }) : t('bills.paidToast', { defaultValue: 'Payment recorded' }));
       const fresh = await load();
       setTouched(false);
-      setForm((f) => ({ ...f, amount: String(billDue(asRow(fresh)) || ''), reference: '', ...fxDefaults(fresh) }));
+      setForm((f) => ({ ...f, amount: String(billDue(asRow(fresh)) || ''), reference: '', proof: [], ...fxDefaults(fresh) }));
       onSaved?.();
     } catch (err) {
       toast.error(apiErrorMessage(err, t('bills.saveFailed', { defaultValue: 'Could not save the payment' })));
@@ -101,6 +111,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
       setSaving(false);
     }
   }
+
+  const navigate = useNavigate();
+  const partyId = bill ? (isSale ? bill.clientId : bill.vendorId) : null;
+  const payInTransactions = () => {
+    onOpenChange(false);
+    navigate(`/transactions?pay=${isSale ? 'sales' : 'purchase'}&party=${partyId}&bill=${billId}`);
+  };
 
   const number = bill ? (isSale ? bill.invoiceNumber : bill.orderNumber) : '';
   const party = bill ? (isSale ? bill.clientName : bill.vendorName) : '';
@@ -110,7 +127,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {isSale ? t('bills.receivePayment', { defaultValue: 'Receive Payment' }) : t('bills.recordPayment', { defaultValue: 'Record Payment' })}
+            {t('bills.payments', { defaultValue: 'Payments' })}
           </DialogTitle>
           {bill && <p className="text-sm text-muted-foreground">{number} · {party}</p>}
         </DialogHeader>
@@ -157,6 +174,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                       <span className="text-xs text-muted-foreground flex-1 truncate">
                         {paymentMethodLabel(t, p.paymentMethod)}{p.referenceNumber ? ` · ${p.referenceNumber}` : ''}
                       </span>
+                      <PaymentProofLinks files={p.attachments} />
                       {/* The cheque bounced / was cancelled: kept on record, no longer counts. */}
                       {p.voidedAt && (
                         <span className="shrink-0 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-800 dark:bg-red-500/15 dark:text-red-300">
@@ -181,7 +199,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
               )}
             </div>
 
-            {due > 0 && canPay ? (
+            {PAY_HERE && due > 0 && canPay ? (
               <div className="rounded-lg border bg-secondary/40 p-3 space-y-2">
                 {floating && (
                   <div className="grid grid-cols-2 gap-2">
@@ -242,6 +260,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                   </div>
                   <MoneyDetails kind={kind} value={form} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} banks={banks} />
                 </div>
+                <PaymentProofInput files={form.proof} onChange={(proof) => setForm((f) => ({ ...f, proof }))} received={isSale} />
                 {form.method === 'CHEQUE' && (
                   <p className="text-[11px] text-muted-foreground">
                     {isSale
@@ -256,6 +275,8 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                 )}
                 {touched && error && !fxError && <p className="text-xs text-destructive">{payErrorText(t, error, { forDue: true })}</p>}
               </div>
+            ) : due > 0 && !partyId ? (
+              <p className="text-xs text-muted-foreground">{t('bills.noPartyToPay', { defaultValue: 'This bill has no saved vendor / client. Edit the bill and pick one, then pay it in Transactions.' })}</p>
             ) : due <= 0 ? (
               <p className="text-sm text-emerald-600 dark:text-emerald-400">{t('bills.fullyPaid', { defaultValue: 'This bill is fully paid.' })}</p>
             ) : null}
@@ -264,7 +285,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('bills.close', { defaultValue: 'Close' })}</Button>
-          {bill && due > 0 && canPay && (
+          {/* Paid / received in Transactions, with this bill ticked. */}
+          {!PAY_HERE && bill && due > 0 && canPay && partyId && Number(bill.totalAmount) > 0 && String(bill.status) !== 'CANCELLED' && (
+            <Button onClick={payInTransactions}>
+              {isSale ? t('bills.receiveInTransactions', { defaultValue: 'Receive in Transactions' }) : t('bills.payInTransactions', { defaultValue: 'Pay in Transactions' })}
+            </Button>
+          )}
+          {PAY_HERE && bill && due > 0 && canPay && (
             <Button onClick={save} disabled={saving}>
               {saving ? t('bills.saving', { defaultValue: 'Saving…' }) : t('bills.savePayment', { defaultValue: 'Save Payment' })}
             </Button>

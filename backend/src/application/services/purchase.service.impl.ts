@@ -26,6 +26,8 @@ interface OrderItem {
   unit?: string;
   unitPrice: number;
   discountPercent?: number;
+  // Optional: the stock item's selling price (set / updated with the purchase).
+  sellingPrice?: unknown;
 }
 
 interface CreatePurchaseOrderInput {
@@ -123,6 +125,8 @@ export class PurchaseServiceImpl {
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
     if (dto.createJob || rest.taskId) await assertPlanModule(this.prisma, companyId, 'WORKFLOW', 'Workflow');
     const payNow = parsePayNow(dto.payment);
+    // Proof of the money paid now (QR screenshot, cheque photo…), kept on the payment.
+    const payNowProof = billAttachmentUrls(companyId, (dto.payment as { attachments?: unknown } | undefined)?.attachments);
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
     const customs = parseCustoms(dto.customs);
@@ -141,6 +145,15 @@ export class PurchaseServiceImpl {
     const orderedBy = parseOrderedBy(dto.orderedBy);
     await assertTaskLink(this.prisma, companyId, rest.taskId);
     const attachmentUrls = billAttachmentUrls(companyId, dto.attachments);
+
+    // Selling prices typed on the lines (for their stock items); blank = leave as it is.
+    const sellingPrices = items.map((i) => {
+      const raw = i.sellingPrice;
+      if (raw === undefined || raw === null || raw === '' || raw === 0 || raw === '0') return null;
+      const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+      if (!Number.isFinite(n) || n < 0) throw new BadRequestException(`Selling price of ${i.description || 'an item'} must be 0 or more`);
+      return round2(n);
+    });
 
     // Import priced in a foreign currency: lines converted to NPR at the bill's rate.
     const local = this.computeItems(items);
@@ -238,12 +251,16 @@ export class PurchaseServiceImpl {
 
       // Increase stock + update last purchase price (logged on the item). An
       // import's price is its landed cost (duty, freight… included).
-      for (const item of computedItems) {
+      for (const [n, item] of computedItems.entries()) {
         if (item.inventoryItemId) {
           moves.push(await moveStockTx(tx, companyId, {
             itemId: item.inventoryItemId, change: item.quantity, label: item.description,
             reason: `Purchase #${orderNumber} — ${vendor.name}`, date: dateAd, purchasePrice: item.landedUnitCost ?? item.unitPrice,
           }));
+          // A selling price typed on the line becomes the item's selling price.
+          if (sellingPrices[n] !== null) {
+            await tx.inventoryItem.update({ where: { id: item.inventoryItemId }, data: { unitSellingPrice: sellingPrices[n]! } });
+          }
         }
       }
 
@@ -264,7 +281,7 @@ export class PurchaseServiceImpl {
       if (payNow.type !== 'CREDIT' && paidNow > 0) {
         await this.applyPaymentTx(tx, companyId, created.id, {
           amount: paidNow, paymentMethod: payNow.paymentMethod, dateAd, referenceNumber: payNow.referenceNumber,
-          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate,
+          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate, attachments: payNowProof,
         });
       }
 
@@ -277,7 +294,7 @@ export class PurchaseServiceImpl {
   }
 
   async recordPayment(dto: RecordPaymentInput) {
-    const payment = parseBillPayment(dto);
+    const payment = { ...parseBillPayment(dto), attachments: billAttachmentUrls(dto.companyId, (dto as { attachments?: unknown }).attachments) };
     const order = await this.prisma.purchaseOrder.findFirst({
       where: { id: dto.purchaseOrderId, companyId: dto.companyId, deletedAt: null },
     });
@@ -331,6 +348,7 @@ export class PurchaseServiceImpl {
         dateBs: adToBs(payment.dateAd),
         notes: payment.notes,
         groupId: opts.groupId,
+        ...(payment.attachments?.length ? { attachments: payment.attachments } : {}),
       },
     });
 

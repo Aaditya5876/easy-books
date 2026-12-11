@@ -1,11 +1,13 @@
 import { assertPlanModule } from '../../../core/utils/plan-access';
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
+import { MailService } from './mail.service';
+import { EMAIL_RE, invoiceEmail } from '../../../core/utils/invoice-email';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
@@ -70,6 +72,7 @@ export class SalesServiceImpl {
     private readonly prisma: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
     private readonly notifications: NotificationServiceImpl,
+    private readonly mail: MailService,
   ) {}
 
   async findAll(companyId: string, filters?: { status?: string; clientId?: string }) {
@@ -80,7 +83,7 @@ export class SalesServiceImpl {
         ...(filters?.status ? { status: filters.status as any } : {}),
         ...(filters?.clientId ? { clientId: filters.clientId } : {}),
       },
-      include: { items: true, client: { select: { name: true, abbreviation: true } } },
+      include: { items: true, client: { select: { name: true, abbreviation: true, email: true, phone: true } } },
       orderBy: { createdAt: 'desc' },
     });
   }
@@ -111,6 +114,28 @@ export class SalesServiceImpl {
     return { ...bill, company: letterhead, design: printDesignOf(printDesign) };
   }
 
+  // Email a saved bill to the customer (to the address typed, which the page
+  // fills from the client's record). Cancelled bills aren't sent.
+  async emailInvoice(id: string, companyId: string, body: { to?: unknown; note?: unknown }) {
+    const to = String(body?.to ?? '').trim();
+    if (!EMAIL_RE.test(to) || to.length > 254) throw new BadRequestException('Enter a valid email address');
+    const note = body?.note == null ? '' : String(body.note).trim().slice(0, 1000);
+    const bill = await this.prisma.salesOrder.findFirst({
+      where: { id, companyId, deletedAt: null },
+      include: { items: { orderBy: { id: 'asc' } } },
+    });
+    if (!bill) throw new NotFoundException('Sales order not found');
+    if (bill.status === 'CANCELLED') throw new BadRequestException('A cancelled bill cannot be sent');
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      select: { name: true, address: true, phone: true, email: true, panVat: true },
+    });
+    const { subject, html } = invoiceEmail(bill, company, note);
+    const sent = await this.mail.sendInvoice(to, subject, html, company?.email);
+    if (!sent) throw new ServiceUnavailableException('The email could not be sent. Check the mail settings and try again.');
+    return { sent: true, to };
+  }
+
   // `inTx` runs inside the bill's own transaction, after the ledger posting —
   // callers that must change something together with the bill (closing a
   // Space) do it there, so both happen or neither does.
@@ -121,6 +146,8 @@ export class SalesServiceImpl {
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
     if (dto.createJob || rest.taskId) await assertPlanModule(this.prisma, companyId, 'WORKFLOW', 'Workflow');
     const payNow = parsePayNow(dto.payment);
+    // Proof of the money paid now (QR screenshot, cheque photo…), kept on the payment.
+    const payNowProof = billAttachmentUrls(companyId, (dto.payment as { attachments?: unknown } | undefined)?.attachments);
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
     const trade = parseTrade(dto.trade, 'EXPORT');
@@ -250,7 +277,7 @@ export class SalesServiceImpl {
       if (payNow.type !== 'CREDIT' && receivedNow > 0) {
         await this.applyPaymentTx(tx, companyId, created.id, {
           amount: receivedNow, paymentMethod: payNow.paymentMethod, dateAd, referenceNumber: payNow.referenceNumber,
-          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate,
+          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate, attachments: payNowProof,
         });
       }
       if (inTx) await inTx(tx, created);
@@ -278,7 +305,7 @@ export class SalesServiceImpl {
   }
 
   async recordPayment(dto: RecordPaymentInput) {
-    const payment = parseBillPayment(dto);
+    const payment = { ...parseBillPayment(dto), attachments: billAttachmentUrls(dto.companyId, (dto as { attachments?: unknown }).attachments) };
     const order = await this.prisma.salesOrder.findFirst({
       where: { id: dto.salesOrderId, companyId: dto.companyId, deletedAt: null },
     });
@@ -341,6 +368,7 @@ export class SalesServiceImpl {
         dateBs: adToBs(payment.dateAd),
         notes: payment.notes,
         groupId: opts.groupId,
+        ...(payment.attachments?.length ? { attachments: payment.attachments } : {}),
       },
     });
 

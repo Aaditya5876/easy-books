@@ -42,6 +42,8 @@ export const salesApi = {
   // Dashboard reminder: overdue and due-this-week money clients still owe.
   toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
+  // Email a saved bill to the customer: { to, note? }.
+  email: (id: string, data: { to: string; note?: string }) => apiClient.post(`/api/v1/sales/${id}/email`, data, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/sales', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/sales/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),

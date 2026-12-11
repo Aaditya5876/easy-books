@@ -79,13 +79,14 @@ export class PartyPaymentService {
 
       const created: { id: string }[] = [];
       for (const part of plan) {
-        const p = { ...payment, amount: part.amount, bankAccountId: bankAccountId ?? undefined };
+        const p = { ...payment, amount: part.amount, bankAccountId: bankAccountId ?? undefined, attachments };
         if (part.id === OPENING) {
           const row = await tx.payment.create({
             data: {
               companyId, ...(kind === 'VENDOR' ? { vendorId: party.id } : { clientId: party.id }), groupId,
               amount: part.amount, tdsAmount: 0, paymentMethod: payment.paymentMethod, referenceNumber: payment.referenceNumber,
               bankAccountId, dateAd: payment.dateAd, dateBs: adToBs(payment.dateAd), notes: payment.notes,
+              ...(attachments.length ? { attachments } : {}),
             },
           });
           if (kind === 'VENDOR') await this.ledgerPosting.postPaymentMade(companyId, row.id, tx);
@@ -143,7 +144,18 @@ export class PartyPaymentService {
       select: { referenceId: true, attachments: true },
     });
     const docBy = new Map(docs.map((d) => [d.referenceId, d.attachments]));
-    return [...groups.entries()].map(([groupId, parts]) => summarise(groupId, parts, docBy.get(groupId)));
+    const grouped = [...groups.entries()].map(([groupId, parts]) => ({ ...summarise(groupId, parts, docBy.get(groupId)), fromBill: false }));
+    // Money paid on the bill itself ("Paid now" on Purchase / Sales, or an older
+    // Record Payment): shown too, so Transactions lists all money in and out.
+    // Deleting one is done on its bill, not here.
+    const onBills = await this.prisma.payment.findMany({
+      where: { companyId, groupId: null, OR: [{ purchaseOrderId: { not: null } }, { salesOrderId: { not: null } }] },
+      orderBy: [{ dateAd: 'desc' }, { createdAt: 'desc' }],
+      take: 2000,
+      include: paymentInclude,
+    });
+    const single = onBills.map((p) => ({ ...summarise(p.id, [p], p.attachments), fromBill: true }));
+    return [...grouped, ...single].sort((a, b) => +new Date(b.dateAd) - +new Date(a.dateAd));
   }
 
   // Delete a payment made by mistake: every part comes off its bill (or the
@@ -248,7 +260,7 @@ function summarise(groupId: string, rows: PartRow[], attachments: unknown) {
       number: p.purchaseOrder?.orderNumber ?? p.salesOrder?.invoiceNumber ?? null,
       amount: Number(p.amount), tdsAmount: Number(p.tdsAmount),
     })),
-    attachments: Array.isArray(attachments) ? attachments : [],
+    attachments: Array.isArray(attachments) && attachments.length ? attachments : (Array.isArray(first.attachments) ? first.attachments : []),
   };
 }
 

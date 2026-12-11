@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { nepalToday } from '@/lib/nepalToday';
 
 // Templates → Invoice / Quotation: how the company's printed bills and
 // quotations LOOK. The contents always come from saved Sales / Quotations —
@@ -42,7 +43,7 @@ export default function PrintDesignDialog({ kind, onClose }) {
   const preview = useMemo(() => {
     if (!design) return '';
     const letterhead = { name: company.name, address: company.address, phone: company.phone, email: company.email, panVat: company.panVat, logoUrl: company.logoUrl };
-    const today = new Date().toISOString().slice(0, 10);
+    const today = nepalToday();
     const base = {
       company: letterhead, design, isVat: true, items: SAMPLE_ITEMS, dateAd: today,
       clientName: 'Hotel Annapurna', clientAddress: 'Baglung', clientContact: '9841234567', clientPanVat: '600000001',

@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import PageLoader from '../components/PageLoader';
 import { CalendarDays, Calendar, Clock, Users, MessageSquare } from 'lucide-react';
+import { nepalToday } from '@/lib/nepalToday';
 
 const statusColors = {
   PRESENT: 'bg-green-100 text-green-700',
@@ -35,7 +36,7 @@ export default function Attendance() {
   const [form, setForm] = useState({
     employee_id: '',
     employee_name: '',
-    date: new Date().toISOString().split('T')[0],
+    date: nepalToday(),
     check_in_time: '',
     check_out_time: '',
     status: 'PRESENT',

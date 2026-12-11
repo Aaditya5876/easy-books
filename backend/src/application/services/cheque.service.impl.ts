@@ -4,6 +4,7 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { TransactionServiceImpl } from './transaction.service.impl';
 import { undoChequePaymentsTx, assertChequeDue } from '../../../core/utils/cheques';
 import { nepalDateKey } from '../../../core/utils/nepal-time';
+import { nepalDay } from '../../../core/utils/bills-due';
 
 // Cheques come from money that moved by cheque — a bill payment ("Receive /
 // Record Payment" or "Paid now" by Cheque) or a Transaction. Received ones go
@@ -77,7 +78,7 @@ export class ChequeServiceImpl {
         if (status === 'CLEARED') {
           await this.ledgerPosting.postChequeClearTx(tx, companyId, {
             id: cheque.id, number: cheque.chequeNumber, partyName: cheque.partyName, amount: Number(cheque.amount),
-            received: cheque.isReceivable, bankAccountId, date: new Date(),
+            received: cheque.isReceivable, bankAccountId, date: nepalDay(),
           });
         }
         if ((status === 'BOUNCED' || status === 'CANCELLED') && cheque.paymentId) {

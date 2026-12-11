@@ -73,9 +73,11 @@ export class InventoryController {
   adjust(
     @Param('id') id: string,
     @Query('companyId') companyId: string,
-    @Body() body: { adjustmentType: 'ADDITION' | 'SUBTRACTION' | 'RECOUNT'; quantityChange: number; reason?: string; adjustedBy?: string },
+    @Body() body: { adjustmentType: 'ADDITION' | 'SUBTRACTION' | 'RECOUNT'; quantityChange: number; reason?: string },
+    @Req() req: any,
   ) {
-    return this.service.adjust(id, companyId, body);
+    // Who made the change comes from the login, not from the request.
+    return this.service.adjust(id, companyId, { ...body, adjustedBy: req.user?.sub });
   }
 
   @Get(':id/adjustments')

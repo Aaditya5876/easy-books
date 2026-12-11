@@ -4,6 +4,7 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { adToBs } from '@easy-books/shared';
 import { daysUntil, nepalToday } from '../../../core/utils/bills-due';
+import { nepalDay } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
 type Bg = Prisma.BankGuaranteeGetPayload<object>;
@@ -100,7 +101,7 @@ export class BankGuaranteeServiceImpl {
         where: { id },
         data: { expiryDateAd: expiry, expiryDateBs: adToBs(expiry), commission: { increment: commission }, reminderStage: null },
       });
-      await this.post(tx, companyId, bg, { type: 'EXTEND', date: new Date(), commission });
+      await this.post(tx, companyId, bg, { type: 'EXTEND', date: nepalDay(), commission });
       return updated;
     });
   }
@@ -110,7 +111,7 @@ export class BankGuaranteeServiceImpl {
     return this.prisma.$transaction(async (tx) => {
       const bg = await this.active(tx, id, companyId);
       const updated = await tx.bankGuarantee.update({ where: { id }, data: { status, closedAt: new Date() } });
-      await this.post(tx, companyId, bg, { type: 'RELEASE', date: new Date() });
+      await this.post(tx, companyId, bg, { type: 'RELEASE', date: nepalDay() });
       return updated;
     });
   }

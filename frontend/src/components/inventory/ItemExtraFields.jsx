@@ -4,6 +4,7 @@ import { companyApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { nepalToday } from '@/lib/nepalToday';
 
 // The company's own item fields (Size, Colour…), defined in Settings → Preferences.
 export function useItemFields() {
@@ -20,7 +21,7 @@ export function useItemFields() {
 // Days until an expiry date (date-only, UTC) — negative once expired.
 export function daysUntil(dateStr) {
   if (!dateStr) return null;
-  const today = Date.parse(new Date().toISOString().slice(0, 10));
+  const today = Date.parse(nepalToday());
   return Math.round((Date.parse(String(dateStr).slice(0, 10)) - today) / 86_400_000);
 }
 

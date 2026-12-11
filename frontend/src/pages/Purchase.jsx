@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { getActiveCompanyId } from '@/lib/companyContext';
@@ -27,7 +28,8 @@ import { WorkflowJobPicker, TaskBadge, useWorkflowTasks } from '../components/sh
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { toast } from 'sonner';
 import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
-import { TdsField, CustomsSection, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload, importCustomsError, importCustomsPayload } from '../components/shared/TaxFields';
+// Customs paid is hidden for now (to be released with CIF) — add CustomsSection back to this import with the switch below.
+import { TdsField, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload, importCustomsError, importCustomsPayload } from '../components/shared/TaxFields';
 // CIF / import-export is hidden for now (to be released later) — restore the TradeSection import with the box below.
 // import TradeSection from '../components/shared/TradeFields';
 import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradePayload, tradeRate } from '../components/shared/TradeFields';
@@ -40,6 +42,7 @@ import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
+import { nepalToday } from '@/lib/nepalToday';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -47,7 +50,7 @@ const EMPTY_FORM = {
   vendor_id: '', // saved vendor picked from the dropdown
   vendor_name: '', vendor_contact: '', vendor_address: '', vendor_pan: '',
   vendor_bill_number: '', ordered_by: '', // the vendor's own bill no.; JBL staff who ordered
-  date_ad: new Date().toISOString().split('T')[0],
+  date_ad: nepalToday(),
   due_date: '',
   pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Paid in full / Part paid
   is_vat: false,
@@ -55,13 +58,14 @@ const EMPTY_FORM = {
   customs: { ...EMPTY_CUSTOMS }, // import: duty + VAT paid at customs
   trade: { ...EMPTY_TRADE }, // Import (CIF / landed cost): currency, rate, costs paid to others
   notes: '',
-  items: [{ description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
+  items: [{ description: '', quantity: 1, unit: '', unit_price: 0, selling_price: '', total: 0 }],
   labor_items: [{ description: '', amount: 0 }],
   attachments: [],
 };
 
 export default function Purchase() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { canCreate } = useRole();
   const canReturn = canCreate; // ADMIN + ACCOUNTANT
   const companyId = getActiveCompanyId();
@@ -99,7 +103,7 @@ export default function Purchase() {
   useFromJob((job) => {
     const v = prefillParty(job, 'VENDOR');
     setForm({
-      ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0],
+      ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: nepalToday(),
       task_id: job.taskId, vendor_id: v.id, vendor_name: v.name, vendor_contact: v.contact,
     });
     setShowNew(true);
@@ -136,7 +140,7 @@ export default function Purchase() {
   function addItem() {
     setForm({
       ...form,
-      items: [...form.items, { description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }]
+      items: [...form.items, { description: '', quantity: 1, unit: '', unit_price: 0, selling_price: '', total: 0 }]
     });
   }
 
@@ -191,7 +195,7 @@ export default function Purchase() {
 
   async function createOrder() {
     if (!req.check({ vendor: !form.vendor_name.trim(), date: !form.date_ad, items: lines.any })) return;
-    const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = form.date_ad || nepalToday();
     const bsDate = adToBs(new Date(entryDate));
     if (tdsError(form.tds) || taxError) {
       toast.error(t('bills.fixTax', { defaultValue: 'Check the TDS / customs details' }));
@@ -205,7 +209,11 @@ export default function Purchase() {
     setSaving(true);
     try {
       const items = (await linkLinesToStock())
-        .map(i => ({ ...i, unit: i.unit && i.unit !== '__custom__' ? i.unit : UNITS[0] }));
+        .map(({ selling_price, ...i }) => ({
+          ...i, unit: i.unit && i.unit !== '__custom__' ? i.unit : UNITS[0],
+          // Typed: the stock item's selling price is set with the purchase.
+          ...(Number(selling_price) > 0 ? { selling_price: Number(selling_price) } : {}),
+        }));
 
       await api.PurchaseOrder.create({
         company_id: companyId,
@@ -245,7 +253,7 @@ export default function Purchase() {
       saveKey.renew();
       toast.success(t('purchase.saved', { defaultValue: 'Purchase saved' }));
 
-      setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0] });
+      setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: nepalToday() });
       setShowNew(false);
       loadData();
     } catch (err) {
@@ -322,8 +330,9 @@ export default function Purchase() {
     { key: 'actions', label: '', render: (row) => (
       <div className="flex items-center justify-end gap-1">
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
-          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
-            {t('bills.recordPayment', { defaultValue: 'Record Payment' })}
+          // Money is paid / received in Transactions, with this bill ticked (no saved vendor: the Payments box explains).
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); if (row.vendor_id) navigate(`/transactions?pay=purchase&party=${row.vendor_id}&bill=${row.id}`); else setPaymentBillId(row.id); }}>
+            {t('bills.payInTransactions', { defaultValue: 'Pay in Transactions' })}
           </Button>
         )}
         {/* A fixed asset's bill is sold / scrapped from Fixed Assets, not returned here. */}
@@ -380,7 +389,7 @@ export default function Purchase() {
       />
 
       {/* New Purchase Dialog */}
-      <Dialog open={showNew} onOpenChange={open => { setShowNew(open); if (!open) setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0] }); }}>
+      <Dialog open={showNew} onOpenChange={open => { setShowNew(open); if (!open) setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: nepalToday() }); }}>
         <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -569,8 +578,10 @@ export default function Purchase() {
                 lines={form.items}
               />
               */}
-              {/* Import: customs duty + VAT paid at customs (when CIF is back, show this only with form.customs.enabled) */}
+              {/* Import — customs paid: hidden for now (to be released with CIF). Uncomment (and add
+                  CustomsSection to the TaxFields import at the top) to bring it back; the server already supports it.
               {!imported && <CustomsSection value={form.customs} onChange={customs => setForm(f => ({ ...f, customs }))} />}
+              */}
 
               {/* Notes */}
               <div>
@@ -583,13 +594,13 @@ export default function Purchase() {
                 />
               </div>
 
-              {/* Attachments */}
+              {/* The vendor's bill (payment proof goes with the payment, below) */}
               <div>
-                <Label className="text-xs font-medium">{t('purchase.attachments', { defaultValue: 'Attachments' })}</Label>
+                <Label className="text-xs font-medium">{t('purchase.vendorBill', { defaultValue: "Vendor's bill / invoice" })}</Label>
                 <FileAttachmentZone
                   files={form.attachments || []}
                   onChange={(files) => setForm({ ...form, attachments: files })}
-                  label={t('purchase.attachmentsLabel', { defaultValue: 'Attach bills, receipts or photos' })}
+                  label={t('purchase.vendorBillLabel', { defaultValue: "Attach the vendor's bill / invoice (photo or PDF)" })}
                   className="mt-1"
                 />
               </div>
@@ -611,17 +622,19 @@ export default function Purchase() {
 
                 {/* Header row */}
                 <div className="grid grid-cols-12 gap-1 text-xs font-medium text-muted-foreground px-1 mb-1">
-                  <div className="col-span-5">{t('purchase.description', { defaultValue: 'Description' })}</div>
+                  <div className="col-span-3">{t('purchase.description', { defaultValue: 'Description' })}</div>
                   <div className="col-span-2">{t('purchase.qty', { defaultValue: 'Qty' })}</div>
                   <div className="col-span-2">{t('purchase.unit', { defaultValue: 'Unit' })}</div>
                   <div className="col-span-2">{t('purchase.buyPrice', { defaultValue: 'Buy Price' })}{foreign ? ` (${form.trade.currency})` : ''}</div>
+                  {/* Optional: becomes the stock item's selling price */}
+                  <div className="col-span-2">{t('purchase.sellPrice', { defaultValue: 'Sell Price' })}</div>
                   <div className="col-span-1"></div>
                 </div>
 
                 <div className="space-y-1">
                   {form.items.map((item, i) => (
                     <div key={i} className="grid grid-cols-12 gap-1 items-center">
-                      <div className="col-span-5">
+                      <div className="col-span-3">
                         <Input
                           placeholder={t('purchase.itemDescriptionPlaceholder', { defaultValue: 'Item description' })}
                           value={item.description}
@@ -666,6 +679,14 @@ export default function Purchase() {
                         <SmartNumberInput
                           value={item.unit_price}
                           onChange={e => updateItem(i, 'unit_price', parseFloat(e.target.value) || 0)}
+                          className="h-8 text-sm"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <SmartNumberInput
+                          value={item.selling_price}
+                          aria-label={t('purchase.sellPrice', { defaultValue: 'Sell Price' })}
+                          onChange={e => updateItem(i, 'selling_price', e.target.value)}
                           className="h-8 text-sm"
                         />
                       </div>

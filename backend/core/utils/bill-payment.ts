@@ -17,6 +17,9 @@ export interface BillPayment {
   // A foreign bill at a FLOATING rate: how much of its currency was paid and
   // that day's rate (amount is then worked out from them by the bill).
   fx?: { foreignAmount: number; exchangeRate: number };
+  // Payment proof (QR screenshot, cheque photo…), already checked with
+  // billAttachmentUrls by the service (it needs the company).
+  attachments?: string[];
 }
 
 // What the bill form chose: udharo (nothing paid yet), paid in full, or part paid.

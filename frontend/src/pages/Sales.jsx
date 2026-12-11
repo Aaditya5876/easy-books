@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { salesApi } from '@/api';
@@ -19,7 +20,8 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { Plus, Trash2, Receipt, Printer } from 'lucide-react';
+import { Plus, Trash2, Receipt, Printer, MessageCircle, Mail } from 'lucide-react';
+import { saleEmail, saleWhatsappUrl, salePhone } from '@/lib/saleShare';
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import { SmartNumberInput } from "@/components/ui/smart-number-input";
@@ -43,6 +45,7 @@ import { printInvoice } from '@/lib/printQuotation';
 import { invoiceLabels } from '@/lib/printLabels';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
+import { nepalToday } from '@/lib/nepalToday';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -55,7 +58,7 @@ const EMPTY_FORM = {
   tds: { ...EMPTY_TDS }, // TDS the customer keeps back when paying
   trade: { ...EMPTY_TRADE }, // Export: currency, rate, declaration, costs we pay
   pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Received in full / Part received
-  date_ad: new Date().toISOString().split('T')[0],
+  date_ad: nepalToday(),
   due_date: '',
   notes: '',
   items: [{ inventory_item_id: '', description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
@@ -65,6 +68,7 @@ const EMPTY_FORM = {
 
 export default function Sales() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { canSell: canCreate, canCreate: canCreateJobs, canEdit: canReturn } = useRole(); // canSell: ADMIN, ACCOUNTANT or STAFF with the Sales/Counter tag
   const companyId = getActiveCompanyId();
   const [orders, setOrders] = useState([]);
@@ -77,6 +81,7 @@ export default function Sales() {
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [emailFor, setEmailFor] = useState(null); // { row, to, note, sending } — the Email bill dialog
   const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
   const [paymentBillId, setPaymentBillId] = useState(null); // Receive Payment / history dialog
   const UNITS = useCompanyUnits(); // this company's own unit list
@@ -134,7 +139,7 @@ export default function Sales() {
       ...EMPTY_FORM,
       pay_now: { ...EMPTY_PAY_NOW },
       invoice_number: nextInvoice,
-      date_ad: new Date().toISOString().split('T')[0],
+      date_ad: nepalToday(),
     });
     setShowNew(true);
   }
@@ -214,7 +219,7 @@ export default function Sales() {
 
   async function createOrder(shouldPrint = false) {
     if (!req.check({ client: !form.client_name.trim(), date: !form.date_ad, items: lines.any, invoice: noManualNumber })) return;
-    const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = form.date_ad || nepalToday();
     const bsDate = adToBs(new Date(entryDate));
     const tdsRate = exported ? 0 : tdsRateOf(form.tds);
     if (tdsError(form.tds) || tradeError(form.trade)) {
@@ -283,7 +288,7 @@ export default function Sales() {
     setForm({
       ...EMPTY_FORM,
       pay_now: { ...EMPTY_PAY_NOW },
-      date_ad: new Date().toISOString().split('T')[0],
+      date_ad: nepalToday(),
     });
     setShowNew(false);
     loadData();
@@ -301,6 +306,37 @@ export default function Sales() {
     } catch (err) {
       w?.close();
       toast.error(apiErrorMessage(err, t('sales.printFailed', { defaultValue: 'Could not open the bill' })));
+    }
+  }
+
+  // WhatsApp: a message with the bill's details to the customer's number
+  // (WhatsApp links can't attach a file; Print / PDF gives the bill itself).
+  async function whatsappBill(row) {
+    const win = window.open('', '_blank'); // before the await, or the browser blocks it
+    let companyName = '';
+    try { companyName = (await salesApi.print(row.id)).data?.company?.name || ''; } catch { /* the message works without it */ }
+    const url = saleWhatsappUrl(row, companyName, {
+      greeting: t('sales.waGreeting', { defaultValue: 'Namaste' }),
+      intro: t('sales.waIntro', { defaultValue: 'Here is your bill' }),
+      total: t('sales.waTotal', { defaultValue: 'Total' }),
+      received: t('sales.waReceived', { defaultValue: 'Received' }),
+      due: t('sales.waDue', { defaultValue: 'Amount due' }),
+      dueBy: t('sales.waDueBy', { defaultValue: 'Due by' }),
+      thanks: t('sales.waThanks', { defaultValue: 'Thank you!' }),
+    });
+    if (win) win.location.href = url; else window.location.href = url;
+  }
+
+  async function sendBillEmail() {
+    if (!emailFor?.to?.trim()) return;
+    setEmailFor(f => ({ ...f, sending: true }));
+    try {
+      await salesApi.email(emailFor.row.id, { to: emailFor.to.trim(), note: emailFor.note || undefined });
+      toast.success(t('sales.emailSent', { defaultValue: 'Bill emailed to {{to}}', to: emailFor.to.trim() }));
+      setEmailFor(null);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, t('sales.emailFailed', { defaultValue: 'Could not email the bill' })));
+      setEmailFor(f => (f ? { ...f, sending: false } : f));
     }
   }
 
@@ -357,9 +393,24 @@ export default function Sales() {
           aria-label={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
           onClick={(e) => { e.stopPropagation(); printBill(row.id, { copy: true }); }}
         ><Printer className="w-3.5 h-3.5" /></Button>
+        {billStatusKey(row) !== 'CANCELLED' && (<>
+          <Button
+            size="icon" variant="ghost" className="h-7 w-7 text-green-600"
+            title={salePhone(row) ? t('sales.sendWhatsapp', { defaultValue: 'Send on WhatsApp' }) : t('sales.sendWhatsappNoNumber', { defaultValue: 'Send on WhatsApp (no number saved — WhatsApp will ask)' })}
+            aria-label={t('sales.sendWhatsapp', { defaultValue: 'Send on WhatsApp' })}
+            onClick={(e) => { e.stopPropagation(); whatsappBill(row); }}
+          ><MessageCircle className="w-3.5 h-3.5" /></Button>
+          <Button
+            size="icon" variant="ghost" className="h-7 w-7"
+            title={t('sales.sendEmail', { defaultValue: 'Email the bill' })}
+            aria-label={t('sales.sendEmail', { defaultValue: 'Email the bill' })}
+            onClick={(e) => { e.stopPropagation(); setEmailFor({ row, to: saleEmail(row), note: '', sending: false }); }}
+          ><Mail className="w-3.5 h-3.5" /></Button>
+        </>)}
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
-          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
-            {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}
+          // Money is paid / received in Transactions, with this bill ticked (no saved client: the Payments box explains).
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); if (row.client_id) navigate(`/transactions?pay=sales&party=${row.client_id}&bill=${row.id}`); else setPaymentBillId(row.id); }}>
+            {t('bills.receiveInTransactions', { defaultValue: 'Receive in Transactions' })}
           </Button>
         )}
         {canReturn && billStatusKey(row) !== 'CANCELLED' && (
@@ -405,6 +456,34 @@ export default function Sales() {
         onSaved={loadData}
         canEdit={canReturn}
       />
+
+      {/* Email a saved bill to the customer */}
+      <Dialog open={!!emailFor} onOpenChange={(o) => { if (!o && !emailFor?.sending) setEmailFor(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><Mail className="w-4 h-4" />{t('sales.emailBillTitle', { defaultValue: 'Email bill {{n}}', n: emailFor?.row?.invoice_number || '' })}</DialogTitle>
+          </DialogHeader>
+          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); sendBillEmail(); }}>
+            <div>
+              <Label>{t('sales.emailTo', { defaultValue: 'Send to' })} *</Label>
+              <Input type="email" name="bill-email-to" autoComplete="off" value={emailFor?.to || ''} placeholder="client@example.com"
+                onChange={e => setEmailFor(f => ({ ...f, to: e.target.value }))} autoFocus />
+              {!saleEmail(emailFor?.row) && <p className="text-xs text-muted-foreground mt-1">{t('sales.emailNoSaved', { defaultValue: 'No email saved for this client. Add it in Clients to fill it in next time.' })}</p>}
+            </div>
+            <div>
+              <Label>{t('sales.emailNote', { defaultValue: 'Message' })} <span className="text-xs text-muted-foreground">{t('sales.optional', { defaultValue: '(optional)' })}</span></Label>
+              <textarea className="w-full min-h-[70px] rounded-md border border-input bg-transparent px-3 py-2 text-sm" maxLength={1000}
+                value={emailFor?.note || ''} onChange={e => setEmailFor(f => ({ ...f, note: e.target.value }))}
+                placeholder={t('sales.emailNotePlaceholder', { defaultValue: 'e.g. Thank you for your business.' })} />
+            </div>
+            <p className="text-xs text-muted-foreground">{t('sales.emailHint', { defaultValue: 'The bill (items, VAT, total, received and due) goes in the email. Replies come to your company email.' })}</p>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setEmailFor(null)} disabled={emailFor?.sending}>{t('sales.cancel', { defaultValue: 'Cancel' })}</Button>
+              <Button type="submit" disabled={emailFor?.sending || !emailFor?.to?.trim()} className="gap-2"><Mail className="w-4 h-4" />{emailFor?.sending ? t('sales.sending', { defaultValue: 'Sending…' }) : t('sales.send', { defaultValue: 'Send' })}</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <BillPaymentDialog
         kind="sales"

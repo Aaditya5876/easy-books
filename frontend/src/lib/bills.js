@@ -85,6 +85,8 @@ export function buildPayNow(payNow) {
     ...(reference ? { referenceNumber: reference } : {}),
     ...(payNow.method !== 'CASH' && payNow.bank_account_id ? { bankAccountId: payNow.bank_account_id } : {}),
     ...(payNow.method === 'CHEQUE' && payNow.cheque_date ? { chequeDate: payNow.cheque_date } : {}),
+    // Payment proof (upload results or paths) → the paths the server keeps.
+    ...(payNow.proof?.length ? { attachments: payNow.proof.map((f) => (typeof f === 'string' ? f : f?.url)).filter(Boolean) } : {}),
   };
 }
 

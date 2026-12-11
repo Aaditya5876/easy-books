@@ -32,6 +32,7 @@ import { useFromJob } from '@/lib/useFromJob';
 import ConvertQuotationDialog from '../components/shared/ConvertQuotationDialog';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
+import { nepalToday } from '@/lib/nepalToday';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
 // (pending/sent/accepted…), which the API rejected.
@@ -52,7 +53,7 @@ const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
   client_name: '', client_contact: '', client_address: '', client_pan: '',
   quotation_number: '', is_vat: false, payment_type: 'cash',
-  date_ad: new Date().toISOString().split('T')[0],
+  date_ad: nepalToday(),
   valid_until: '', remark: 'QUOTED', notes: '',
   items: [{ description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
   labor_items: [{ description: '', amount: 0 }],
@@ -189,7 +190,7 @@ export default function Quotations() {
 
   async function openNew() {
     await Promise.all([loadData(), loadClients()]);
-    setForm({ ...EMPTY_FORM, date_ad: new Date().toISOString().split('T')[0] });
+    setForm({ ...EMPTY_FORM, date_ad: nepalToday() });
     setShowNew(true);
   }
 
@@ -497,7 +498,10 @@ export default function Quotations() {
   if (loading) return <PageLoader />;
 
   // ── Reusable dialog body renderer ────────────────────────────────────────────
-  function DialogBody({ data, setData, onClientSelect, items, onUpdateItem, onPickStock, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat }) {
+  // Called as a plain function, not used as <DialogBody />: a component made
+  // inside the page is a new component on every render, so React rebuilt the
+  // whole form on each keystroke and the box being typed in lost focus.
+  function renderDialogBody({ data, setData, onClientSelect, items, onUpdateItem, onPickStock, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat }) {
     const lines = missingLines(items, laborItems);
     const noClient = req.invalid('client', !data.client_name?.trim());
     const noDate = req.invalid('date', !data.date_ad);
@@ -783,23 +787,23 @@ export default function Quotations() {
             </DialogTitle>
           </DialogHeader>
 
-          <DialogBody
-            data={form}
-            setData={setForm}
-            onClientSelect={selectClientForForm}
-            items={form.items}
-            onUpdateItem={updateItem}
-            onPickStock={(idx, id) => setForm(f => ({ ...f, items: withStockItem(f.items, idx, id) }))}
-            onAddItem={addItem}
-            onRemoveItem={removeItem}
-            laborItems={form.labor_items}
-            onUpdateLabor={updateLaborItem}
-            onAddLabor={addLaborItem}
-            onRemoveLabor={removeLaborItem}
-            calcSubtotal={itemsSubtotal}
-            calcLabor={totalLabor}
-            calcVat={vatAmount}
-          />
+          {renderDialogBody({
+            data: form,
+            setData: setForm,
+            onClientSelect: selectClientForForm,
+            items: form.items,
+            onUpdateItem: updateItem,
+            onPickStock: (idx, id) => setForm(f => ({ ...f, items: withStockItem(f.items, idx, id) })),
+            onAddItem: addItem,
+            onRemoveItem: removeItem,
+            laborItems: form.labor_items,
+            onUpdateLabor: updateLaborItem,
+            onAddLabor: addLaborItem,
+            onRemoveLabor: removeLaborItem,
+            calcSubtotal: itemsSubtotal,
+            calcLabor: totalLabor,
+            calcVat: vatAmount,
+          })}
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('quotations.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -818,25 +822,23 @@ export default function Quotations() {
             </DialogTitle>
           </DialogHeader>
 
-          {editQuotation && (
-            <DialogBody
-              data={editQuotation}
-              setData={setEditQuotation}
-              onClientSelect={selectClientForEdit}
-              items={editQuotation.items}
-              onUpdateItem={updateEditItem}
-              onPickStock={(idx, id) => setEditQuotation(q => ({ ...q, items: withStockItem(q.items, idx, id) }))}
-              onAddItem={addEditItem}
-              onRemoveItem={removeEditItem}
-              laborItems={editQuotation.labor_items}
-              onUpdateLabor={updateEditLaborItem}
-              onAddLabor={addEditLaborItem}
-              onRemoveLabor={removeEditLaborItem}
-              calcSubtotal={editItemsSubtotal}
-              calcLabor={editTotalLabor}
-              calcVat={editVatAmount}
-            />
-          )}
+          {editQuotation && renderDialogBody({
+              data: editQuotation,
+              setData: setEditQuotation,
+              onClientSelect: selectClientForEdit,
+              items: editQuotation.items,
+              onUpdateItem: updateEditItem,
+              onPickStock: (idx, id) => setEditQuotation(q => ({ ...q, items: withStockItem(q.items, idx, id) })),
+              onAddItem: addEditItem,
+              onRemoveItem: removeEditItem,
+              laborItems: editQuotation.labor_items,
+              onUpdateLabor: updateEditLaborItem,
+              onAddLabor: addEditLaborItem,
+              onRemoveLabor: removeEditLaborItem,
+              calcSubtotal: editItemsSubtotal,
+              calcLabor: editTotalLabor,
+              calcVat: editVatAmount,
+          })}
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditQuotation(null)}>{t('quotations.cancel', { defaultValue: 'Cancel' })}</Button>

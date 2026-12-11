@@ -23,6 +23,10 @@ const dayNo = (d: string) => Math.round(new Date(`${d}T00:00:00Z`).getTime() / 8
 export const daysUntil = (date: Date, today = nepalToday()) => dayNo(date.toISOString().slice(0, 10)) - dayNo(today);
 
 export const nepalToday = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(now);
+// That Nepal day as a date (midnight UTC), the way bill dates are stored. The
+// server clock is UTC, so new Date() still says yesterday from midnight to
+// 5:45 am Nepal time — entries dated with it landed on the wrong day.
+export const nepalDay = (now = new Date()) => new Date(`${nepalToday(now)}T00:00:00Z`);
 
 // Each bill with money still owed: `due`, and `daysLeft` until its due date
 // (negative = overdue, null = no due date).
