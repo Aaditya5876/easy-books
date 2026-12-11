@@ -32,6 +32,7 @@ import { useFromJob } from '@/lib/useFromJob';
 import ConvertQuotationDialog from '../components/shared/ConvertQuotationDialog';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
+import { nepalToday } from '@/lib/nepalToday';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
 // (pending/sent/accepted…), which the API rejected.
@@ -52,7 +53,7 @@ const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
   client_name: '', client_contact: '', client_address: '', client_pan: '',
   quotation_number: '', is_vat: false, payment_type: 'cash',
-  date_ad: new Date().toISOString().split('T')[0],
+  date_ad: nepalToday(),
   valid_until: '', remark: 'QUOTED', notes: '',
   items: [{ description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
   labor_items: [{ description: '', amount: 0 }],
@@ -189,7 +190,7 @@ export default function Quotations() {
 
   async function openNew() {
     await Promise.all([loadData(), loadClients()]);
-    setForm({ ...EMPTY_FORM, date_ad: new Date().toISOString().split('T')[0] });
+    setForm({ ...EMPTY_FORM, date_ad: nepalToday() });
     setShowNew(true);
   }
 

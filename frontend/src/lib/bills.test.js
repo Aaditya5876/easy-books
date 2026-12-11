@@ -66,6 +66,12 @@ describe('validatePayNow / buildPayNow', () => {
     expect(validatePayNow({ mode: 'PARTIAL', method: 'CASH', amount: 200 }, 500)).toBeNull();
     expect(buildPayNow({ mode: 'PARTIAL', method: 'QR', amount: '200' })).toEqual({ type: 'PARTIAL', amount: 200, paymentMethod: 'QR' });
   });
+  it('sends the payment proof as file paths; none when empty or udharo', () => {
+    const proof = [{ url: '/uploads/c_1.jpg', originalName: 'qr.jpg' }, '/uploads/c_2.jpg'];
+    expect(buildPayNow({ mode: 'FULL', method: 'QR', proof })).toEqual({ type: 'FULL', paymentMethod: 'QR', attachments: ['/uploads/c_1.jpg', '/uploads/c_2.jpg'] });
+    expect(buildPayNow({ mode: 'FULL', method: 'QR', proof: [] })).toEqual({ type: 'FULL', paymentMethod: 'QR' });
+    expect(buildPayNow({ mode: 'CREDIT', method: 'QR', proof })).toEqual({ type: 'CREDIT' });
+  });
   it('paying now needs a method', () => {
     expect(validatePayNow({ mode: 'FULL', method: '' }, 500)).toBe('methodRequired');
   });

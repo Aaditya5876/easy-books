@@ -23,6 +23,7 @@ import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/components/ui/use-toast';
 import { ledgerTabFor } from '@/lib/ledgerTabs';
 import PartyLedger from '../components/ledger/PartyLedger';
+import { nepalToday } from '@/lib/nepalToday';
 
 // Parties (default) or the chart of accounts; remembered per browser.
 const MODE_KEY = 'ledger.mode';
@@ -140,7 +141,7 @@ export default function Ledger() {
     account_name: '', contact_name: '', contact_phone: '',
     address: '', pan_vat: '', account_type: 'purchase', notes: '', cost_behavior: '',
   });
-  const [newEntry, setNewEntry] = useState({ description: '', debit: 0, credit: 0, reference_id: '', contra_account_id: '', date_ad: new Date().toISOString().split('T')[0] });
+  const [newEntry, setNewEntry] = useState({ description: '', debit: 0, credit: 0, reference_id: '', contra_account_id: '', date_ad: nepalToday() });
   const [allAccounts, setAllAccounts] = useState([]);
 
   useEffect(() => {
@@ -247,14 +248,14 @@ export default function Ledger() {
     const amount = debitAmt || creditAmt;
     const debitAccountId = debitAmt > 0 ? showAccountDetail.id : newEntry.contra_account_id;
     const creditAccountId = debitAmt > 0 ? newEntry.contra_account_id : showAccountDetail.id;
-    const entryDate = newEntry.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = newEntry.date_ad || nepalToday();
     const description = newEntry.reference_id
       ? `${newEntry.description} (Ref: ${newEntry.reference_id})`
       : newEntry.description;
 
     try {
       await ledgerApi.entries.createJournal({ debitAccountId, creditAccountId, amount, dateAd: entryDate, description });
-      setNewEntry({ description: '', debit: 0, credit: 0, reference_id: '', contra_account_id: '', date_ad: new Date().toISOString().split('T')[0] });
+      setNewEntry({ description: '', debit: 0, credit: 0, reference_id: '', contra_account_id: '', date_ad: nepalToday() });
       setShowNewEntry(false);
       loadData();
     } catch (e) {

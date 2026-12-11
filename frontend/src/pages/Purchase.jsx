@@ -41,6 +41,7 @@ import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
+import { nepalToday } from '@/lib/nepalToday';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -48,7 +49,7 @@ const EMPTY_FORM = {
   vendor_id: '', // saved vendor picked from the dropdown
   vendor_name: '', vendor_contact: '', vendor_address: '', vendor_pan: '',
   vendor_bill_number: '', ordered_by: '', // the vendor's own bill no.; JBL staff who ordered
-  date_ad: new Date().toISOString().split('T')[0],
+  date_ad: nepalToday(),
   due_date: '',
   pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Paid in full / Part paid
   is_vat: false,
@@ -100,7 +101,7 @@ export default function Purchase() {
   useFromJob((job) => {
     const v = prefillParty(job, 'VENDOR');
     setForm({
-      ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0],
+      ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: nepalToday(),
       task_id: job.taskId, vendor_id: v.id, vendor_name: v.name, vendor_contact: v.contact,
     });
     setShowNew(true);
@@ -192,7 +193,7 @@ export default function Purchase() {
 
   async function createOrder() {
     if (!req.check({ vendor: !form.vendor_name.trim(), date: !form.date_ad, items: lines.any })) return;
-    const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = form.date_ad || nepalToday();
     const bsDate = adToBs(new Date(entryDate));
     if (tdsError(form.tds) || taxError) {
       toast.error(t('bills.fixTax', { defaultValue: 'Check the TDS / customs details' }));
@@ -250,7 +251,7 @@ export default function Purchase() {
       saveKey.renew();
       toast.success(t('purchase.saved', { defaultValue: 'Purchase saved' }));
 
-      setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0] });
+      setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: nepalToday() });
       setShowNew(false);
       loadData();
     } catch (err) {
@@ -385,7 +386,7 @@ export default function Purchase() {
       />
 
       {/* New Purchase Dialog */}
-      <Dialog open={showNew} onOpenChange={open => { setShowNew(open); if (!open) setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: new Date().toISOString().split('T')[0] }); }}>
+      <Dialog open={showNew} onOpenChange={open => { setShowNew(open); if (!open) setForm({ ...EMPTY_FORM, pay_now: { ...EMPTY_PAY_NOW }, date_ad: nepalToday() }); }}>
         <DialogContent className="max-w-5xl max-h-[90vh] overflow-hidden glass-card flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -590,13 +591,13 @@ export default function Purchase() {
                 />
               </div>
 
-              {/* Attachments */}
+              {/* The vendor's bill (payment proof goes with the payment, below) */}
               <div>
-                <Label className="text-xs font-medium">{t('purchase.attachments', { defaultValue: 'Attachments' })}</Label>
+                <Label className="text-xs font-medium">{t('purchase.vendorBill', { defaultValue: "Vendor's bill / invoice" })}</Label>
                 <FileAttachmentZone
                   files={form.attachments || []}
                   onChange={(files) => setForm({ ...form, attachments: files })}
-                  label={t('purchase.attachmentsLabel', { defaultValue: 'Attach bills, receipts or photos' })}
+                  label={t('purchase.vendorBillLabel', { defaultValue: "Attach the vendor's bill / invoice (photo or PDF)" })}
                   className="mt-1"
                 />
               </div>

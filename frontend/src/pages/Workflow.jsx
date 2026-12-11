@@ -30,6 +30,7 @@ import {
   toTaskPayload, defaultMemoFolder, isTaskOverdue, matchByName, jobPrefill,
   statusLabel, priorityLabel, workflowTypeLabel, partyTypeLabel, memoFolderLabel,
 } from '@/lib/tasks';
+import { nepalToday } from '@/lib/nepalToday';
 
 // ─── Look ─────────────────────────────────────────────────────────────────────
 
@@ -75,7 +76,7 @@ const EMPTY_TASK = {
   partyType: '', partyId: null, partyName: '', partyContact: '', notes: '',
 };
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const todayIso = () => nepalToday();
 const fmtDate = (d) => {
   if (!d) return null;
   const x = new Date(d);

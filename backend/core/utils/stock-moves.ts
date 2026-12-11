@@ -1,3 +1,4 @@
+import { nepalDay } from './bills-due';
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { adToBs } from '@easy-books/shared';
@@ -95,7 +96,7 @@ export async function recordOpeningStockTx(
 ) {
   const qty = Number(item.quantity);
   if (!(qty > 0)) return;
-  const now = new Date();
+  const now = nepalDay(); // today in Nepal, like a bill's date
   await tx.inventoryAdjustment.create({
     data: {
       companyId: item.companyId, inventoryItemId: item.id, adjustmentType: 'ADDITION',

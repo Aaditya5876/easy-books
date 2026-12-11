@@ -34,6 +34,7 @@ import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import FloatingBankBrowser from '../components/FloatingBankBrowser';
 import { BankAccountSelect } from '../components/shared/BankAccountSelect';
+import { nepalToday } from '@/lib/nepalToday';
 
 // Transactions = money moving. Bills themselves (VAT, TDS, stock) are made in
 // Purchase / Sales; paying them is done here.
@@ -87,7 +88,7 @@ const EMPTY_TXN = () => ({
   party_name: '', // paid to / received from — just a name
   transfer_to: 'bank', // transfer: where the money goes
   bank_name: '', bank_account_number: '', bank_account_id: '', cheque_number: '', cheque_date: '', cheque_issue_date: '',
-  date_ad: new Date().toISOString().split('T')[0], reference_number: '', cash_bank_note: '',
+  date_ad: nepalToday(), reference_number: '', cash_bank_note: '',
 });
 
 export default function Transactions() {
@@ -273,7 +274,7 @@ export default function Transactions() {
   async function createTransaction() {
     if (PARTY_KINDS.includes(form.kind)) return createPartyPayment();
     if (!req.check({ amount: noAmount, description: !form.description?.trim() })) return;
-    const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = form.date_ad || nepalToday();
     const bsDate = adToBs(new Date(entryDate));
     const amount = Number(form.amount || 0);
     const description = form.cash_bank_note ? `${form.description} — ${form.cash_bank_note}` : form.description;
@@ -1188,11 +1189,11 @@ export default function Transactions() {
               {/* Receipt photos → Memo → Supporting Documents */}
               {PARTY_KINDS.includes(form.kind) && (
                 <div className="pt-1">
-                  <Label className="text-xs font-medium">{t('partyPay.receipts', { defaultValue: 'Receipt images' })}</Label>
+                  <Label className="text-xs font-medium">{t('bills.paymentProof', { defaultValue: 'Payment proof' })}</Label>
                   <FileAttachmentZone
                     files={form.attachments || []}
                     onChange={(files) => setForm(f => ({ ...f, attachments: files }))}
-                    label={t('partyPay.receiptsHint', { defaultValue: 'Attach photos of the receipt — kept in Memo → Supporting Documents' })}
+                    label={t('partyPay.proofHint', { defaultValue: "QR screenshot, cheque photo or slip — shown in each bill's payment history and Memo → Supporting Documents" })}
                     className="mt-1"
                   />
                 </div>

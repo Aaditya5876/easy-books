@@ -44,6 +44,7 @@ import { printInvoice } from '@/lib/printQuotation';
 import { invoiceLabels } from '@/lib/printLabels';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
+import { nepalToday } from '@/lib/nepalToday';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -56,7 +57,7 @@ const EMPTY_FORM = {
   tds: { ...EMPTY_TDS }, // TDS the customer keeps back when paying
   trade: { ...EMPTY_TRADE }, // Export: currency, rate, declaration, costs we pay
   pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Received in full / Part received
-  date_ad: new Date().toISOString().split('T')[0],
+  date_ad: nepalToday(),
   due_date: '',
   notes: '',
   items: [{ inventory_item_id: '', description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
@@ -136,7 +137,7 @@ export default function Sales() {
       ...EMPTY_FORM,
       pay_now: { ...EMPTY_PAY_NOW },
       invoice_number: nextInvoice,
-      date_ad: new Date().toISOString().split('T')[0],
+      date_ad: nepalToday(),
     });
     setShowNew(true);
   }
@@ -216,7 +217,7 @@ export default function Sales() {
 
   async function createOrder(shouldPrint = false) {
     if (!req.check({ client: !form.client_name.trim(), date: !form.date_ad, items: lines.any, invoice: noManualNumber })) return;
-    const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
+    const entryDate = form.date_ad || nepalToday();
     const bsDate = adToBs(new Date(entryDate));
     const tdsRate = exported ? 0 : tdsRateOf(form.tds);
     if (tdsError(form.tds) || tradeError(form.trade)) {
@@ -285,7 +286,7 @@ export default function Sales() {
     setForm({
       ...EMPTY_FORM,
       pay_now: { ...EMPTY_PAY_NOW },
-      date_ad: new Date().toISOString().split('T')[0],
+      date_ad: nepalToday(),
     });
     setShowNew(false);
     loadData();

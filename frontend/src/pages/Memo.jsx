@@ -27,6 +27,7 @@ import { motion } from 'framer-motion';
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import { useRole } from '@/lib/useRole';
+import { nepalToday } from '@/lib/nepalToday';
 
 // ─── Category config ──────────────────────────────────────────────────────────
 const CATEGORY_CONFIG = {
@@ -89,7 +90,7 @@ const REMARK_LABEL_KEYS = {
   Billed:      'memo.remarkBilled',
 };
 
-const today = new Date().toISOString().split('T')[0];
+const today = nepalToday();
 
 const EMPTY_FORM = {
   category: 'purchase_bill',

@@ -146,6 +146,8 @@ export class SalesServiceImpl {
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
     if (dto.createJob || rest.taskId) await assertPlanModule(this.prisma, companyId, 'WORKFLOW', 'Workflow');
     const payNow = parsePayNow(dto.payment);
+    // Proof of the money paid now (QR screenshot, cheque photo…), kept on the payment.
+    const payNowProof = billAttachmentUrls(companyId, (dto.payment as { attachments?: unknown } | undefined)?.attachments);
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
     const trade = parseTrade(dto.trade, 'EXPORT');
@@ -275,7 +277,7 @@ export class SalesServiceImpl {
       if (payNow.type !== 'CREDIT' && receivedNow > 0) {
         await this.applyPaymentTx(tx, companyId, created.id, {
           amount: receivedNow, paymentMethod: payNow.paymentMethod, dateAd, referenceNumber: payNow.referenceNumber,
-          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate,
+          bankAccountId: payNow.bankAccountId, chequeDate: payNow.chequeDate, attachments: payNowProof,
         });
       }
       if (inTx) await inTx(tx, created);
@@ -303,7 +305,7 @@ export class SalesServiceImpl {
   }
 
   async recordPayment(dto: RecordPaymentInput) {
-    const payment = parseBillPayment(dto);
+    const payment = { ...parseBillPayment(dto), attachments: billAttachmentUrls(dto.companyId, (dto as { attachments?: unknown }).attachments) };
     const order = await this.prisma.salesOrder.findFirst({
       where: { id: dto.salesOrderId, companyId: dto.companyId, deletedAt: null },
     });
@@ -366,6 +368,7 @@ export class SalesServiceImpl {
         dateBs: adToBs(payment.dateAd),
         notes: payment.notes,
         groupId: opts.groupId,
+        ...(payment.attachments?.length ? { attachments: payment.attachments } : {}),
       },
     });
 

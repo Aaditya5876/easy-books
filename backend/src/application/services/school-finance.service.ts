@@ -8,6 +8,7 @@ import { NotificationServiceImpl } from './notification.service.impl';
 import { PortalNotificationService } from './portal-notification.service';
 import { SmsService } from './sms.service';
 import { adToBs, bsYearMonth, isValidBsYearMonth } from '@easy-books/shared';
+import { nepalDay } from '../../../core/utils/bills-due';
 
 // Short, QR-friendly code — not the DB id, so a scanned/printed receipt
 // doesn't leak the payment's UUID. Collisions are practically impossible at
@@ -717,7 +718,7 @@ export class SchoolFinanceService {
         data: {
           companyId,
           bankAccountId: input.bankAccountId,
-          dateAd: new Date(),
+          dateAd: nepalDay(),
           type: transactionType as any,
           category: 'INCOME' as any,
           amount: input.amount,

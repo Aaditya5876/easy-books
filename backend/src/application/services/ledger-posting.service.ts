@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { adToBs, bsFiscalYearOfAd, bsToAd } from '@easy-books/shared';
 import { CHARGE_LABELS } from '../../../core/utils/trade';
+import { nepalDay } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
 
@@ -461,7 +462,7 @@ export class LedgerPostingService {
     const cheque = await tx.cheque.findFirst({ where: { id: chequeId, companyId } });
     if (!cheque) return;
 
-    const date = new Date();
+    const date = nepalDay();
     const dateBs = adToBs(date);
     const amount = Number(cheque.amount);
 
@@ -592,7 +593,7 @@ export class LedgerPostingService {
     const money = await this.moneyLineTx(tx, companyId, payroll.paymentMethod ?? 'CASH', payroll.bankAccountId, 'OUT');
     const amount = Number(payroll.netSalary);
     await this.postLines(tx, companyId, {
-      date: new Date(), description: `Net Salary Paid ${payroll.month} — ${payroll.employee.name}`,
+      date: nepalDay(), description: `Net Salary Paid ${payroll.month} — ${payroll.employee.name}`,
       referenceType: 'PAYROLL', referenceId: payrollId,
       lines: [
         { account: SYSTEM_ACCOUNTS.SALARY_PAYABLE, type: 'LIABILITY', debit: amount },
@@ -861,7 +862,7 @@ export class LedgerPostingService {
     if (!amount) return;
     // A negative opening balance = overdraft.
     await this.postLines(tx, companyId, {
-      date: b.date, description: `Opening balance — ${b.name}`, referenceType: 'BANK_OPENING', referenceId: b.id,
+      date: nepalDay(b.date), description: `Opening balance — ${b.name}`, referenceType: 'BANK_OPENING', referenceId: b.id,
       lines: amount > 0
         ? [{ account: b.name, type: 'ASSET', accountId: b.ledgerAccountId, debit: amount }, { account: SYSTEM_ACCOUNTS.OPENING_BALANCE_EQUITY, type: 'EQUITY', credit: amount }]
         : [{ account: SYSTEM_ACCOUNTS.OPENING_BALANCE_EQUITY, type: 'EQUITY', debit: -amount }, { account: b.name, type: 'ASSET', accountId: b.ledgerAccountId, credit: -amount }],

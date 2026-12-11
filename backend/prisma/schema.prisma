@@ -1278,6 +1278,8 @@ model Payment {
   dateAd          DateTime
   dateBs          String?
   notes           String?
+  // Payment proof (QR screenshot, cheque photo, deposit slip): this company's /uploads/ paths.
+  attachments     Json?
   // The cheque behind it bounced or was cancelled: the payment is undone by
   // reversing entries (PAYMENT_VOID) but kept on record.
   voidedAt        DateTime?

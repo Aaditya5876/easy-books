@@ -79,13 +79,14 @@ export class PartyPaymentService {
 
       const created: { id: string }[] = [];
       for (const part of plan) {
-        const p = { ...payment, amount: part.amount, bankAccountId: bankAccountId ?? undefined };
+        const p = { ...payment, amount: part.amount, bankAccountId: bankAccountId ?? undefined, attachments };
         if (part.id === OPENING) {
           const row = await tx.payment.create({
             data: {
               companyId, ...(kind === 'VENDOR' ? { vendorId: party.id } : { clientId: party.id }), groupId,
               amount: part.amount, tdsAmount: 0, paymentMethod: payment.paymentMethod, referenceNumber: payment.referenceNumber,
               bankAccountId, dateAd: payment.dateAd, dateBs: adToBs(payment.dateAd), notes: payment.notes,
+              ...(attachments.length ? { attachments } : {}),
             },
           });
           if (kind === 'VENDOR') await this.ledgerPosting.postPaymentMade(companyId, row.id, tx);

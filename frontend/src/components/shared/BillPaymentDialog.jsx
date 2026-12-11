@@ -14,10 +14,12 @@ import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validate
 import BillStatusBadge from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
+import { PaymentProofInput, PaymentProofLinks, proofUrls } from './PaymentProof';
 import { cn } from '@/lib/utils';
 import { chargeLabel, termsLabel } from './TradeFields';
+import { nepalToday } from '@/lib/nepalToday';
 
-const localToday = () => new Date().toLocaleDateString('en-CA');
+const localToday = () => nepalToday(); // Nepal date, whatever the computer's time zone
 const asRow = (b) => ({
   total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status,
   vat_amount: b?.vatAmount, tds_rate: b?.tdsRate, tds_amount: b?.tdsAmount, tds_withheld: b?.tdsWithheld,
@@ -34,7 +36,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
   const api = isSale ? salesApi : purchaseApi;
   const saveKey = useIdempotencyKey();
   const [bill, setBill] = useState(null);
-  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', fx_amount: '', fx_rate: '' });
+  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', fx_amount: '', fx_rate: '', proof: [] });
   const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -50,7 +52,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
     setBill(null);
     setTouched(false);
     load()
-      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', ...fxDefaults(b) }))
+      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', proof: [], ...fxDefaults(b) }))
       .catch((err) => toast.error(apiErrorMessage(err, t('bills.loadFailed', { defaultValue: 'Could not load this bill' }))));
   }, [open, billId]);
 
@@ -88,12 +90,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
         ...(form.reference.trim() ? { referenceNumber: form.reference.trim() } : {}),
         ...(form.method !== 'CASH' && form.bank_account_id ? { bankAccountId: form.bank_account_id } : {}),
         ...(form.method === 'CHEQUE' && form.cheque_date ? { chequeDate: form.cheque_date } : {}),
+        ...(form.proof?.length ? { attachments: proofUrls(form.proof) } : {}),
       }, { idempotencyKey: saveKey.key });
       saveKey.renew();
       toast.success(isSale ? t('bills.receivedToast', { defaultValue: 'Payment received' }) : t('bills.paidToast', { defaultValue: 'Payment recorded' }));
       const fresh = await load();
       setTouched(false);
-      setForm((f) => ({ ...f, amount: String(billDue(asRow(fresh)) || ''), reference: '', ...fxDefaults(fresh) }));
+      setForm((f) => ({ ...f, amount: String(billDue(asRow(fresh)) || ''), reference: '', proof: [], ...fxDefaults(fresh) }));
       onSaved?.();
     } catch (err) {
       toast.error(apiErrorMessage(err, t('bills.saveFailed', { defaultValue: 'Could not save the payment' })));
@@ -157,6 +160,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                       <span className="text-xs text-muted-foreground flex-1 truncate">
                         {paymentMethodLabel(t, p.paymentMethod)}{p.referenceNumber ? ` · ${p.referenceNumber}` : ''}
                       </span>
+                      <PaymentProofLinks files={p.attachments} />
                       {/* The cheque bounced / was cancelled: kept on record, no longer counts. */}
                       {p.voidedAt && (
                         <span className="shrink-0 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-medium text-red-800 dark:bg-red-500/15 dark:text-red-300">
@@ -242,6 +246,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                   </div>
                   <MoneyDetails kind={kind} value={form} onChange={(patch) => setForm((f) => ({ ...f, ...patch }))} banks={banks} />
                 </div>
+                <PaymentProofInput files={form.proof} onChange={(proof) => setForm((f) => ({ ...f, proof }))} received={isSale} />
                 {form.method === 'CHEQUE' && (
                   <p className="text-[11px] text-muted-foreground">
                     {isSale
