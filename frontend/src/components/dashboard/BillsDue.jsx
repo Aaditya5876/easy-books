@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AlarmClock, HandCoins, CheckCircle2 } from 'lucide-react';
 import { purchaseApi, salesApi } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ const fmtDate = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric',
 //   kind 'collect' — sales money clients still owe (Receive Payment)
 export default function BillsDue({ kind }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const isPay = kind === 'pay';
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -47,7 +48,12 @@ export default function BillsDue({ kind }) {
         <p className="font-mono text-sm font-semibold">{npr(b.due)}</p>
         <p className={cn('text-[11px] font-medium', late ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400')}>{when(b)}</p>
       </div>
-      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setBillId(b.id)}>
+      {/* Paid / received in Transactions with this bill ticked (no saved party: the Payments box explains). */}
+      <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => {
+        const party = isPay ? b.vendorId : b.clientId;
+        if (party) navigate(`/transactions?pay=${isPay ? 'purchase' : 'sales'}&party=${party}&bill=${b.id}`);
+        else setBillId(b.id);
+      }}>
         {isPay ? t('dashboard.pay', { defaultValue: 'Pay' }) : t('dashboard.receive', { defaultValue: 'Receive' })}
       </Button>
     </li>

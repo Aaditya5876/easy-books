@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { purchaseApi, salesApi } from '@/api';
@@ -18,6 +19,12 @@ import { PaymentProofInput, PaymentProofLinks, proofUrls } from './PaymentProof'
 import { cn } from '@/lib/utils';
 import { chargeLabel, termsLabel } from './TradeFields';
 import { nepalToday } from '@/lib/nepalToday';
+
+// Money is paid / received in Transactions (one place for all money). This
+// box shows the bill's payments; its old payment form is kept switched off —
+// it is still needed for foreign bills at a floating rate (paid in their
+// currency at the day's rate), which come back with CIF / import-export.
+const PAY_HERE = false;
 
 const localToday = () => nepalToday(); // Nepal date, whatever the computer's time zone
 const asRow = (b) => ({
@@ -105,6 +112,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
     }
   }
 
+  const navigate = useNavigate();
+  const partyId = bill ? (isSale ? bill.clientId : bill.vendorId) : null;
+  const payInTransactions = () => {
+    onOpenChange(false);
+    navigate(`/transactions?pay=${isSale ? 'sales' : 'purchase'}&party=${partyId}&bill=${billId}`);
+  };
+
   const number = bill ? (isSale ? bill.invoiceNumber : bill.orderNumber) : '';
   const party = bill ? (isSale ? bill.clientName : bill.vendorName) : '';
 
@@ -113,7 +127,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {isSale ? t('bills.receivePayment', { defaultValue: 'Receive Payment' }) : t('bills.recordPayment', { defaultValue: 'Record Payment' })}
+            {t('bills.payments', { defaultValue: 'Payments' })}
           </DialogTitle>
           {bill && <p className="text-sm text-muted-foreground">{number} · {party}</p>}
         </DialogHeader>
@@ -185,7 +199,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
               )}
             </div>
 
-            {due > 0 && canPay ? (
+            {PAY_HERE && due > 0 && canPay ? (
               <div className="rounded-lg border bg-secondary/40 p-3 space-y-2">
                 {floating && (
                   <div className="grid grid-cols-2 gap-2">
@@ -261,6 +275,8 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                 )}
                 {touched && error && !fxError && <p className="text-xs text-destructive">{payErrorText(t, error, { forDue: true })}</p>}
               </div>
+            ) : due > 0 && !partyId ? (
+              <p className="text-xs text-muted-foreground">{t('bills.noPartyToPay', { defaultValue: 'This bill has no saved vendor / client. Edit the bill and pick one, then pay it in Transactions.' })}</p>
             ) : due <= 0 ? (
               <p className="text-sm text-emerald-600 dark:text-emerald-400">{t('bills.fullyPaid', { defaultValue: 'This bill is fully paid.' })}</p>
             ) : null}
@@ -269,7 +285,13 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('bills.close', { defaultValue: 'Close' })}</Button>
-          {bill && due > 0 && canPay && (
+          {/* Paid / received in Transactions, with this bill ticked. */}
+          {!PAY_HERE && bill && due > 0 && canPay && partyId && Number(bill.totalAmount) > 0 && String(bill.status) !== 'CANCELLED' && (
+            <Button onClick={payInTransactions}>
+              {isSale ? t('bills.receiveInTransactions', { defaultValue: 'Receive in Transactions' }) : t('bills.payInTransactions', { defaultValue: 'Pay in Transactions' })}
+            </Button>
+          )}
+          {PAY_HERE && bill && due > 0 && canPay && (
             <Button onClick={save} disabled={saving}>
               {saving ? t('bills.saving', { defaultValue: 'Saving…' }) : t('bills.savePayment', { defaultValue: 'Save Payment' })}
             </Button>

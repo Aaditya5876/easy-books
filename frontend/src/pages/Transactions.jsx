@@ -8,7 +8,9 @@ import { uploadApi, partyPaymentApi } from '@/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
 import PartyPaymentFields from '../components/transactions/PartyPaymentFields';
-import { PARTY_METHOD, FROM_PARTY_METHOD } from '@/lib/partyPayment';
+import { PARTY_METHOD, FROM_PARTY_METHOD, partyAllocations, billRowStatus } from '@/lib/partyPayment';
+import { billDue } from '@/lib/bills';
+import { useSearchParams } from 'react-router-dom';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { adToBs } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
@@ -83,6 +85,7 @@ function defaultStatusForMethod(payMethod) {
 const EMPTY_TXN = () => ({
   kind: 'purchase',
   party_id: '', attachments: [], // Purchase / Sales Account
+  picked: null, pay_mode: 'FULL', // the bills ticked (null = all owed) and Full / Part
   status: 'completed', amount: '', description: '',
   account_name: '', // expense / income account (e.g. Shop Rent); blank = General Expenses / Other Income
   party_name: '', // paid to / received from — just a name
@@ -122,6 +125,7 @@ export default function Transactions() {
   const [showMore, setShowMore] = useState(false);
   const [removing, setRemoving] = useState(null); // a party payment row to delete
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
     if (companyId) loadData();
@@ -129,11 +133,13 @@ export default function Transactions() {
 
   async function loadData() {
     setLoading(true);
-    const [rawTxns, banks, ledgerAccountsData, partyPayments] = await Promise.all([
+    const [rawTxns, banks, ledgerAccountsData, partyPayments, purchases, sales] = await Promise.all([
       api.Transaction.filter({ company_id: companyId }, '-created_date', 100),
       api.BankAccount.filter({ company_id: companyId }),
       api.LedgerAccount.filter({ company_id: companyId }),
       partyPaymentApi.list().then((r) => r.data).catch(() => []),
+      api.PurchaseOrder.filter({ company_id: companyId }, '-created_date', 500).catch(() => []),
+      api.SalesOrder.filter({ company_id: companyId }, '-created_date', 500).catch(() => []),
     ]);
     // Backend stores/returns type|category|status as uppercase enums — normalize to
     // the lowercase/hyphenated form the rest of this page's filtering/display expects.
@@ -156,7 +162,22 @@ export default function Transactions() {
       bank_account_id: p.bankAccount?.id,
       cheque_date: null,
     }));
-    setTransactions([...payments, ...txns].sort((a, b) => String(b.date_ad).localeCompare(String(a.date_ad))));
+    // Every purchase / sales bill, with what is still owed: paid from here
+    // (Pay / Receive). Bills are not money, so they never count in the totals.
+    const billRow = (b, kind) => {
+      const due = billDue(b);
+      return {
+        id: `bill-${kind}-${b.id}`, bill: { ...b, kind, due, partyId: kind === 'purchase' ? b.vendor_id : b.client_id },
+        date_ad: String(b.date_ad || '').slice(0, 10), date_bs: b.date_bs,
+        type: 'credit', category: kind,
+        description: `${kind === 'purchase' ? t('transactions.purchaseBill', { defaultValue: 'Purchase bill' }) : t('transactions.salesBill', { defaultValue: 'Sales bill' })} ${kind === 'purchase' ? b.order_number : b.invoice_number}`,
+        party_name: kind === 'purchase' ? b.vendor_name : b.client_name,
+        amount: Number(b.total_amount || 0),
+        status: billRowStatus(due, b.total_amount, String(b.status).toUpperCase() === 'CANCELLED'),
+      };
+    };
+    const bills = [...purchases.map((b) => billRow(b, 'purchase')), ...sales.map((b) => billRow(b, 'sales'))];
+    setTransactions([...payments, ...bills, ...txns].sort((a, b) => String(b.date_ad).localeCompare(String(a.date_ad))));
     setBankAccounts(banks);
     setLedgerAccounts(ledgerAccountsData);
     if (banks.length > 0 && !activeBankId) setActiveBankId(banks[0].id);
@@ -227,13 +248,24 @@ export default function Transactions() {
       toast.error(t('transactions.chequeNumberRequired', { defaultValue: 'Write the cheque number.' }));
       return;
     }
-    // The server spreads it: opening balance first, then the oldest bills.
+    // The ticked bills: Full pays each in full, Part spreads the amount oldest first.
+    const owed = queryClient.getQueryData(['party-outstanding', form.kind, form.party_id]);
+    const plan = partyAllocations(owed?.items || [], form.picked || [], form.pay_mode || 'FULL', form.amount);
+    if (plan.error) {
+      toast.error(plan.error === 'pickBill'
+        ? t('partyPay.pickBill', { defaultValue: 'Tick at least one bill.' })
+        : plan.error === 'over'
+          ? t('partyPay.overTicked', { amount: `NPR ${Number(plan.total).toLocaleString()}`, defaultValue: 'More than the ticked bills owe ({{amount}}). Advance payments are not recorded here.' })
+          : t('transactions.amountRequired', { defaultValue: 'Amount *' }));
+      return;
+    }
     const notes = [form.description, form.cash_bank_note].map((x) => x.trim()).filter(Boolean).join(' — ');
     try {
       await partyPaymentApi.create({
         kind: form.kind === 'purchase' ? 'VENDOR' : 'CLIENT',
         partyId: form.party_id,
-        amount: Number(form.amount),
+        amount: plan.amount,
+        allocations: plan.allocations,
         paymentMethod: PARTY_METHOD[payMethod],
         dateAd: form.date_ad || nepalTodayAd(),
         referenceNumber: payMethod === 'cheque' ? form.cheque_number.trim() : (form.reference_number.trim() || undefined),
@@ -257,6 +289,23 @@ export default function Transactions() {
     setShowNew(false);
     loadData();
   }
+
+  // Pay / Receive a bill: the payment form for its vendor / client with only
+  // that bill ticked, in full (switch to Part to pay some of it).
+  function openPayBill(kind, partyId, billId) {
+    setForm({ ...EMPTY_TXN(), kind, party_id: partyId, picked: billId ? [billId] : null, pay_mode: 'FULL' });
+    setPayMethod('cash');
+    setShowNew(true);
+  }
+
+  // From Purchase / Sales / Dashboard: /transactions?pay=purchase&party=…&bill=…
+  useEffect(() => {
+    const kind = searchParams.get('pay');
+    const party = searchParams.get('party');
+    if (!PARTY_KINDS.includes(kind) || !party) return;
+    openPayBill(kind, party, searchParams.get('bill'));
+    setSearchParams({}, { replace: true });
+  }, [searchParams]);
 
   async function removePartyPayment(row) {
     try {
@@ -386,7 +435,7 @@ export default function Transactions() {
     if (t.type !== 'cash') return 0;
     return ['income', 'investment', 'sales'].includes(t.category) ? a : -a;
   };
-  const cashBalance = transactions.filter(t => t.status === 'completed').reduce((sum, t) => sum + cashDelta(t), 0);
+  const cashBalance = transactions.filter(t => t.status === 'completed' && !t.bill).reduce((sum, t) => sum + cashDelta(t), 0);
   const bankTotal = bankAccounts.reduce((sum, b) => sum + (b.current_balance || 0), 0);
 
   const typeIcons = { cash: Banknote, bank: CreditCard, wallet: QrCode, cheque: FileCheck, credit: Receipt };
@@ -481,17 +530,39 @@ export default function Transactions() {
     // Same inflow/outflow rule the old single Amount column used (only 'expense' is an
     // outflow) — now split across two columns instead of a +/- prefix on one.
     // Money out (expense, drawings, old purchase-type entries) vs money in.
-    { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => (
+    { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => row.bill ? (
+      <span className="text-xs text-muted-foreground font-mono">{t('transactions.billTotal', { defaultValue: 'Bill' })} {row.amount.toLocaleString()}</span>
+    ) : (
       ['expense', 'hand-outs', 'purchase'].includes(row.category) || (row.category === 'transfer' && row.type === 'bank') ? (
         <span className="font-semibold font-mono text-red-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
-    { key: 'credit', label: t('transactions.colMoneyIn', { defaultValue: 'In' }), render: (row) => (
+    { key: 'credit', label: t('transactions.colMoneyIn', { defaultValue: 'In' }), render: (row) => row.bill ? (
+      <span className="text-muted-foreground text-xs">—</span>
+    ) : (
       ['income', 'investment', 'sales'].includes(row.category) || (row.category === 'transfer' && row.type === 'cash') ? (
         <span className="font-semibold font-mono text-green-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
-    { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => row.partyPayment ? (
+    { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => row.bill ? (
+      <div className="flex items-center gap-1.5 whitespace-nowrap">
+        <Badge variant="outline" className={row.status === 'paid' ? 'text-green-700' : row.status === 'cancelled' ? 'text-muted-foreground' : 'text-amber-700'}>
+          {{ paid: t('transactions.billPaid', { defaultValue: 'Paid' }), partial: t('transactions.billPartial', { defaultValue: 'Part paid' }), unpaid: t('transactions.billUnpaid', { defaultValue: 'Unpaid' }), cancelled: statusLabels.cancelled }[row.status]}
+        </Badge>
+        {row.bill.due > 0 && row.status !== 'cancelled' && (
+          <>
+            <span className="text-xs font-mono text-amber-700 dark:text-amber-400">{t('transactions.dueShort', { defaultValue: 'Due' })} {row.bill.due.toLocaleString()}</span>
+            {row.bill.partyId ? (
+              <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={e => { e.stopPropagation(); openPayBill(row.bill.kind, row.bill.partyId, row.bill.id); }}>
+                {row.bill.kind === 'purchase' ? t('transactions.payBill', { defaultValue: 'Pay' }) : t('transactions.receiveBill', { defaultValue: 'Receive' })}
+              </Button>
+            ) : (
+              <span className="text-[11px] text-muted-foreground" title={t('transactions.noPartyHint', { defaultValue: 'This bill has no saved vendor / client — edit the bill and pick one to pay it here.' })}>?</span>
+            )}
+          </>
+        )}
+      </div>
+    ) : row.partyPayment ? (
       // A vendor / client payment: its status follows its cheque (Cheques page).
       <div className="flex items-center gap-1.5">
         <Badge variant="outline" className={row.status === 'cancelled' ? 'text-red-600' : row.status === 'pending' ? 'text-amber-700' : 'text-green-700'}>
@@ -504,7 +575,7 @@ export default function Transactions() {
             <Paperclip className="w-3.5 h-3.5 text-muted-foreground hover:text-primary" />
           </a>
         )}
-        {canDeleteFinancialRecords && !row.partyPayment.voided && (
+        {canDeleteFinancialRecords && !row.partyPayment.voided && !row.partyPayment.fromBill && (
           <button type="button" aria-label={t('partyPay.delete', { defaultValue: 'Delete payment' })} onClick={e => { e.stopPropagation(); setRemoving(row); }}>
             <Trash2 className="w-3.5 h-3.5 text-muted-foreground hover:text-destructive" />
           </button>
@@ -930,6 +1001,8 @@ export default function Transactions() {
                     className="rounded-l-none h-11 text-lg font-semibold flex-1"
                     value={form.amount}
                     aria-invalid={req.invalid('amount', noAmount)}
+                    // Paying ticked bills in full: the amount is what they owe.
+                    readOnly={PARTY_KINDS.includes(form.kind) && (form.pay_mode || 'FULL') === 'FULL'}
                     onChange={e => setForm({ ...form, amount: e.target.value })}
                     placeholder="0.00"
                   />

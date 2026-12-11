@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { getActiveCompanyId } from '@/lib/companyContext';
@@ -64,6 +65,7 @@ const EMPTY_FORM = {
 
 export default function Purchase() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { canCreate } = useRole();
   const canReturn = canCreate; // ADMIN + ACCOUNTANT
   const companyId = getActiveCompanyId();
@@ -328,8 +330,9 @@ export default function Purchase() {
     { key: 'actions', label: '', render: (row) => (
       <div className="flex items-center justify-end gap-1">
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
-          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
-            {t('bills.recordPayment', { defaultValue: 'Record Payment' })}
+          // Money is paid / received in Transactions, with this bill ticked (no saved vendor: the Payments box explains).
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); if (row.vendor_id) navigate(`/transactions?pay=purchase&party=${row.vendor_id}&bill=${row.id}`); else setPaymentBillId(row.id); }}>
+            {t('bills.payInTransactions', { defaultValue: 'Pay in Transactions' })}
           </Button>
         )}
         {/* A fixed asset's bill is sold / scrapped from Fixed Assets, not returned here. */}

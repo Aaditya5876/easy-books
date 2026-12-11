@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { salesApi } from '@/api';
@@ -67,6 +68,7 @@ const EMPTY_FORM = {
 
 export default function Sales() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { canSell: canCreate, canCreate: canCreateJobs, canEdit: canReturn } = useRole(); // canSell: ADMIN, ACCOUNTANT or STAFF with the Sales/Counter tag
   const companyId = getActiveCompanyId();
   const [orders, setOrders] = useState([]);
@@ -406,8 +408,9 @@ export default function Sales() {
           ><Mail className="w-3.5 h-3.5" /></Button>
         </>)}
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
-          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
-            {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}
+          // Money is paid / received in Transactions, with this bill ticked (no saved client: the Payments box explains).
+          <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); if (row.client_id) navigate(`/transactions?pay=sales&party=${row.client_id}&bill=${row.id}`); else setPaymentBillId(row.id); }}>
+            {t('bills.receiveInTransactions', { defaultValue: 'Receive in Transactions' })}
           </Button>
         )}
         {canReturn && billStatusKey(row) !== 'CANCELLED' && (
