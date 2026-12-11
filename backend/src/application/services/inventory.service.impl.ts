@@ -94,6 +94,20 @@ export class InventoryServiceImpl {
       throw new BadRequestException('Use Adjust Stock to change the quantity');
     }
     delete (dto as any).quantity;
+    // Renaming: a name is required, and can't copy another item's name unless
+    // the batch differs (same medicine, different batch, is a separate item).
+    if (dto.itemName !== undefined) {
+      const name = String(dto.itemName ?? '').trim();
+      if (!name) throw new BadRequestException('Item name is required');
+      dto.itemName = name;
+      const batch = dto.batchNo !== undefined ? dto.batchNo : before.batchNo;
+      const changed = name.toLowerCase() !== String(before.itemName ?? '').trim().toLowerCase() || (batch || null) !== (before.batchNo || null);
+      const clash = changed && await this.prisma.inventoryItem.findFirst({
+        where: { companyId, deletedAt: null, id: { not: id }, itemName: { equals: name, mode: 'insensitive' }, batchNo: batch || null },
+        select: { id: true },
+      });
+      if (clash) throw new ConflictException(`Another item is already called "${name}"${batch ? ` (batch ${batch})` : ''}`);
+    }
     const data = await this.prepare(companyId, dto, false);
     return this.prisma.inventoryItem.update({ where: { id }, data: data as any });
   }

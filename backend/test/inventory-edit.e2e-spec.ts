@@ -53,6 +53,27 @@ describe('Inventory edits', () => {
     expect([Number(log!.quantityAfter), log!.adjustedBy]).toEqual([15, adminId]);
   });
 
+  it('an item can be renamed; blank or duplicate names are refused, other batches may share it', async () => {
+    const a = await newItem('Paracetamol');
+    const b = await newItem('Brufen');
+    const put = (id: string, body: object) => admin.put(`/api/v1/inventory/${id}`, { ...body, password: PASSWORD });
+    expect((await put(a.id, { itemName: '  Cetamol 500  ', brand: 'Nepal Pharma', unit: 'Strip', lowStockThreshold: 3 })).status).toBe(200);
+    const saved = await ctx.prisma.inventoryItem.findUnique({ where: { id: a.id } });
+    expect([saved!.itemName, saved!.brand, saved!.unit, Number(saved!.lowStockThreshold), Number(saved!.quantity)]).toEqual(['Cetamol 500', 'Nepal Pharma', 'Strip', 3, 10]);
+    expect((await put(a.id, { itemName: '   ' })).status).toBe(400);
+    const dup = await put(b.id, { itemName: 'cetamol 500' });
+    expect(dup.status).toBe(409);
+    expect(dup.body.message).toMatch(/already called/);
+    // Same name, different batch: allowed.
+    expect((await put(b.id, { itemName: 'Cetamol 500', batchNo: 'B-2' })).status).toBe(200);
+    // Keeping its own name is fine.
+    expect((await put(a.id, { itemName: 'Cetamol 500' })).status).toBe(200);
+    // Two items that already share a name can still have other fields edited.
+    const c = await newItem('Twin'); const d = await newItem('Twin');
+    expect((await put(d.id, { itemName: 'Twin', unitSellingPrice: 40 })).status).toBe(200);
+    expect(c.id).not.toBe(d.id);
+  });
+
   it('a deleted item cannot be edited or adjusted', async () => {
     const item = await newItem('Old stock');
     expect((await admin.del(`/api/v1/inventory/${item.id}`)).status).toBeLessThan(300);

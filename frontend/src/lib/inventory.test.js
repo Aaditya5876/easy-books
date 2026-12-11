@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updatePayload, matchesFilters, EMPTY_FILTERS } from './inventory';
+import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updateFormError, updatePayload, matchesFilters, EMPTY_FILTERS } from './inventory';
 
 describe('inventory helpers', () => {
   it('turns API decimal text into numbers', () => {
@@ -25,10 +25,19 @@ describe('inventory helpers', () => {
   });
 
   it('update dialog saves the listed prices as numbers', () => {
-    const form = updateFormFrom({ unit_purchase_price: '20', unit_selling_price: '0', stock_location: null, image_url: '/x.png' });
-    expect([form.unit_purchase_price, form.unit_selling_price]).toEqual(['20', '']);
-    expect(updatePayload(form)).toEqual({ unit_purchase_price: 20, unit_selling_price: 0, image_url: '/x.png', stock_location: '' });
-    expect(updatePayload({ ...form, image_url: '' }, { location: false })).toEqual({ unit_purchase_price: 20, unit_selling_price: 0, image_url: '' });
+    const form = updateFormFrom({ item_name: 'Cetamol', unit: 'Strip', low_stock_threshold: '5.000', aging_days: 90, quantity: '44', unit_purchase_price: '20', unit_selling_price: '0', stock_location: null, image_url: '/x.png' });
+    expect([form.unit_purchase_price, form.unit_selling_price, form.low_stock_threshold]).toEqual(['20', '', '5']);
+    const p = updatePayload({ ...form, item_name: '  Cetamol 500 ' });
+    expect(p).toMatchObject({ item_name: 'Cetamol 500', unit: 'Strip', low_stock_threshold: 5, aging_days: 90, unit_purchase_price: 20, unit_selling_price: 0, image_url: '/x.png', stock_location: '', brand: '' });
+    expect('quantity' in p).toBe(false);
+    const q = updatePayload({ ...form, image_url: '', aging_days: '' }, { location: false });
+    expect(['stock_location' in q, 'aging_days' in q, q.image_url]).toEqual([false, false, '']);
+  });
+
+  it('update needs a name and a unit', () => {
+    expect(updateFormError({ item_name: ' ', unit: 'PCS' })).toBe('name');
+    expect(updateFormError({ item_name: 'A', unit: '__custom__' })).toBe('unit');
+    expect(updateFormError({ item_name: 'A', unit: 'PCS' })).toBe('');
   });
 
   it('filters use numbers and the added date', () => {

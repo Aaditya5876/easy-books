@@ -31,7 +31,7 @@ import { useRole } from "@/lib/useRole";
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import ItemExtraFields, { useItemFields, extraFieldsPayload, ExpiryTag } from '@/components/inventory/ItemExtraFields';
-import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updatePayload, matchesFilters, EMPTY_FILTERS } from '@/lib/inventory';
+import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updateFormError, updatePayload, matchesFilters, EMPTY_FILTERS } from '@/lib/inventory';
 
 // Which optional field groups to show per business type
 const FIELDS = {
@@ -174,6 +174,7 @@ export default function Inventory() {
   const [showAdjLogDialog, setShowAdjLogDialog] = useState(false);
   const [adjLog, setAdjLog] = useState([]);
   const [showExtraFields, setShowExtraFields] = useState(false);
+  const [viewImage, setViewImage] = useState(null); // { url, name } — the product photo opened from the list
 
   const isOtherType = company?.business_type?.toUpperCase() === 'OTHER';
   const isSchoolType = company?.business_type?.toUpperCase() === 'SCHOOL';
@@ -273,6 +274,13 @@ export default function Inventory() {
 
   async function handleUpdateSubmit() {
     if (!selectedItem) return;
+    const problem = updateFormError(updateForm);
+    if (problem) {
+      toast.error(problem === 'name'
+        ? t('inventory.nameRequired', { defaultValue: 'Item name is required.' })
+        : t('inventory.typeUnitAlert', { defaultValue: 'Type the unit, or pick one from the list.' }));
+      return;
+    }
     const payload = { ...updatePayload(updateForm, { location: f.location }), ...extraFieldsPayload(updateForm, itemFieldDefs), password: confirmedPassword };
     try {
       await api.InventoryItem.update(selectedItem.id, payload);
@@ -368,7 +376,19 @@ export default function Inventory() {
   const filtered = items.filter(i => matchesFilters(i, filters));
 
   const columns = [
-    { key: 'item_name', label: t('inventory.colName', { defaultValue: 'Name' }), render: (row) => <span className="font-medium max-w-[200px] truncate block">{row.item_name || '—'}</span> },
+    // A small product photo, when there is one; clicking it opens it large.
+    { key: 'item_name', label: t('inventory.colName', { defaultValue: 'Name' }), render: (row) => (
+      <div className="flex items-center gap-2">
+        {row.image_url ? (
+          <button type="button" title={t('inventory.viewImage', { defaultValue: 'View image' })}
+            onClick={(e) => { e.stopPropagation(); setViewImage({ url: row.image_url, name: row.item_name }); }}
+            className="shrink-0 rounded border overflow-hidden w-8 h-8 hover:ring-2 hover:ring-primary">
+            <img src={fileUrl(row.image_url)} alt="" className="w-8 h-8 object-cover" loading="lazy" />
+          </button>
+        ) : null}
+        <span className="font-medium max-w-[200px] truncate block">{row.item_name || '—'}</span>
+      </div>
+    ) },
     // Expired / expiring soon (pharmacy, food…), and the company's own fields marked "show in list".
     ...(f.expiry || f.batch ? [{ key: 'expiry_date', label: t('inventory.colExpiry', { defaultValue: 'Expiry' }), render: (row) => row.expiry_date ? (
       <span className="whitespace-nowrap text-xs">{String(row.expiry_date).slice(0, 10)}{row.batch_no ? <span className="text-muted-foreground"> · {row.batch_no}</span> : null}<ExpiryTag expiryDate={row.expiry_date} alertDays={row.expiry_alert_days} /></span>
@@ -499,6 +519,14 @@ export default function Inventory() {
       />
       )}
 
+      {/* Product photo, opened from the list */}
+      <Dialog open={!!viewImage} onOpenChange={(o) => { if (!o) setViewImage(null); }}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader><DialogTitle>{viewImage?.name || t('inventory.productImage', { defaultValue: 'Product Image' })}</DialogTitle></DialogHeader>
+          {viewImage && <img src={fileUrl(viewImage.url)} alt={viewImage.name || ''} className="w-full max-h-[70vh] object-contain rounded-lg border" />}
+        </DialogContent>
+      </Dialog>
+
       {/* Update Password Dialog */}
       <Dialog open={showUpdatePasswordDialog} onOpenChange={setShowUpdatePasswordDialog}>
         <DialogContent className="max-w-md">
@@ -522,7 +550,7 @@ export default function Inventory() {
 
       {/* Update Price/Location/Image Dialog */}
       <Dialog open={showUpdateDialog} onOpenChange={(o) => { setShowUpdateDialog(o); if (!o) setConfirmedPassword(''); }}>
-        <DialogContent className="glass-dialog max-w-lg overflow-hidden flex flex-col">
+        <DialogContent className="glass-dialog max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
           <div className="h-1 bg-gradient-to-r from-cyan-400 to-sky-500 -mx-6 -mt-6 mb-4" />
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -555,6 +583,70 @@ export default function Inventory() {
                 </label>
               )}
             </div>
+
+            {/* Item details — everything except quantity, which changes only through Adjust Stock. */}
+            <div>
+              <Label className="text-sm font-medium mb-1.5 block">{t('inventory.itemName', { defaultValue: 'Item Name' })} *</Label>
+              <Input className="h-9 text-sm" value={updateForm.item_name ?? ''} onChange={e => setUpdateForm(f => ({ ...f, item_name: e.target.value }))} />
+              <p className="text-xs text-muted-foreground mt-1">{t('inventory.renameHint', { defaultValue: 'Old bills keep the name they were made with.' })}</p>
+            </div>
+            <div>
+              <Label className="text-sm font-medium mb-1.5 block">{t('inventory.colDetails', { defaultValue: 'Description' })}</Label>
+              <Input className="h-9 text-sm" value={updateForm.description ?? ''} onChange={e => setUpdateForm(f => ({ ...f, description: e.target.value }))} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {f.brand && (
+                <div>
+                  <Label className="text-sm font-medium mb-1.5 block">{t('inventory.colBrand', { defaultValue: 'Brand' })}</Label>
+                  <Input className="h-9 text-sm" value={updateForm.brand ?? ''} onChange={e => setUpdateForm(f => ({ ...f, brand: e.target.value }))} />
+                </div>
+              )}
+              {f.modelNo && (
+                <div>
+                  <Label className="text-sm font-medium mb-1.5 block">{t('inventory.modelPartNo', { defaultValue: 'Model / Part No.' })}</Label>
+                  <Input className="h-9 text-sm" value={updateForm.model_no ?? ''} onChange={e => setUpdateForm(f => ({ ...f, model_no: e.target.value }))} />
+                </div>
+              )}
+              {f.application && (
+                <div>
+                  <Label className="text-sm font-medium mb-1.5 block">{t('inventory.usagePurpose', { defaultValue: 'Usage / Purpose' })}</Label>
+                  <Input className="h-9 text-sm" value={updateForm.application ?? ''} onChange={e => setUpdateForm(f => ({ ...f, application: e.target.value }))} />
+                </div>
+              )}
+              <div>
+                <Label className="text-sm font-medium mb-1.5 block">{t('inventory.supplierName', { defaultValue: 'Supplier Name' })}</Label>
+                <Input className="h-9 text-sm" value={updateForm.supplier_name ?? ''} onChange={e => setUpdateForm(f => ({ ...f, supplier_name: e.target.value }))} />
+              </div>
+              <div>
+                <Label className="text-sm font-medium mb-1.5 block">{t('inventory.unit', { defaultValue: 'Unit' })} *</Label>
+                {!updateForm.unit || UNITS.includes(updateForm.unit) ? (
+                  <Select value={updateForm.unit || UNITS[0]} onValueChange={v => setUpdateForm(f => ({ ...f, unit: v }))}>
+                    <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {UNITS.map(u => <SelectItem key={u} value={u}>{t(`inventory.unit${u}`, { defaultValue: u })}</SelectItem>)}
+                      <SelectItem value="__custom__">{t('inventory.customEllipsis', { defaultValue: 'Custom...' })}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <div className="flex gap-2">
+                    <Input className="h-9 text-sm" value={updateForm.unit === '__custom__' ? '' : updateForm.unit}
+                      onChange={e => setUpdateForm(f => ({ ...f, unit: e.target.value || '__custom__' }))} placeholder={t('inventory.customUnit', { defaultValue: 'Custom unit' })} />
+                    <Button type="button" variant="outline" size="sm" onClick={() => setUpdateForm(f => ({ ...f, unit: UNITS[0] }))}>↩</Button>
+                  </div>
+                )}
+              </div>
+              <div>
+                <Label className="text-sm font-medium mb-1.5 block">{t('inventory.lowStockAlert', { defaultValue: 'Low Stock Alert' })}</Label>
+                <SmartNumberInput className="h-9 text-sm" value={updateForm.low_stock_threshold ?? ''} onChange={e => setUpdateForm(f => ({ ...f, low_stock_threshold: e.target.value }))} placeholder="0" />
+              </div>
+              {f.aging && (
+                <div>
+                  <Label className="text-sm font-medium mb-1.5 block">{t('inventory.agingAlertDays', { defaultValue: 'Aging Alert (Days)' })}</Label>
+                  <SmartNumberInput className="h-9 text-sm" value={updateForm.aging_days ?? ''} onChange={e => setUpdateForm(f => ({ ...f, aging_days: e.target.value }))} placeholder="90" />
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{t('inventory.qtyViaAdjust', { defaultValue: 'To change the quantity, use Adjust Stock (each change is logged).' })}</p>
 
             {/* Purchase Price */}
             <div>

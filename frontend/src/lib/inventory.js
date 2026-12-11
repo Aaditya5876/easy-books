@@ -26,6 +26,15 @@ export const marginPercent = (buy, sell) => {
 
 // Values for the Update dialog, from a listed item.
 export const updateFormFrom = (item) => ({
+  item_name: item.item_name || '',
+  description: item.description || '',
+  brand: item.brand || '',
+  model_no: item.model_no || '',
+  application: item.application || '',
+  supplier_name: item.supplier_name || '',
+  unit: item.unit || '',
+  low_stock_threshold: String(num(item.low_stock_threshold)),
+  aging_days: item.aging_days ? String(item.aging_days) : '',
   unit_purchase_price: num(item.unit_purchase_price) ? String(num(item.unit_purchase_price)) : '',
   unit_selling_price: num(item.unit_selling_price) ? String(num(item.unit_selling_price)) : '',
   stock_location: item.stock_location || '',
@@ -36,15 +45,34 @@ export const updateFormFrom = (item) => ({
   custom_fields: item.custom_fields || {},
 });
 
+// Why the Update dialog can't save yet ('' = fine).
+export const updateFormError = (form) => {
+  if (!String(form.item_name || '').trim()) return 'name';
+  if (!String(form.unit || '').trim() || form.unit === '__custom__') return 'unit';
+  return '';
+};
+
 // What the Update dialog saves. Prices go as numbers (blank = 0, "not set");
-// location and image go even when emptied, so they can be cleared.
+// text fields, location and image go even when emptied, so they can be cleared.
+// Quantity is never sent: it changes only through Adjust Stock.
 export const updatePayload = (form, { location = true } = {}) => {
+  const text = (v) => String(v || '').trim();
   const p = {
+    item_name: text(form.item_name),
+    description: text(form.description),
+    brand: text(form.brand),
+    model_no: text(form.model_no),
+    application: text(form.application),
+    supplier_name: text(form.supplier_name),
+    unit: text(form.unit),
+    low_stock_threshold: num(form.low_stock_threshold),
     unit_purchase_price: num(form.unit_purchase_price),
     unit_selling_price: num(form.unit_selling_price),
     image_url: form.image_url || '',
   };
-  if (location) p.stock_location = (form.stock_location || '').trim();
+  if (location) p.stock_location = text(form.stock_location);
+  const aging = Math.floor(num(form.aging_days));
+  if (aging > 0) p.aging_days = aging; // blank keeps the current setting
   return p;
 };
 
