@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
-import { adToBs } from '@easy-books/shared';
-import { nepalToday } from '../../../core/utils/nepal-time';
+import { adToBs, bsToAd } from '@easy-books/shared';
+import { nepalDateKey, nepalToday } from '../../../core/utils/nepal-time';
+import { withDue } from '../../../core/utils/bills-due';
 import { tdsForBillPayment } from '../../../core/utils/tax-input';
 import { netOfReturns } from '@easy-books/shared';
 
@@ -21,7 +22,49 @@ export interface PartyBalance {
   // the cash actually left to pay / receive: due − tdsLeft.
   tdsLeft: number;
   cashDue: number;
+  // Cash still owed on bills past their due date, and how late the oldest is.
+  overdue: number;
+  overdueDays: number;
+  // Day ("YYYY-MM-DD") of the latest payment made / received, null if none;
+  // and the cash paid / received in this Nepali (BS) month.
+  lastPaymentDate: string | null;
+  paidThisMonth: number;
 }
+
+type Activity = { id: string | null; overdue: number; overdueDays: number; lastPaymentDate: string | null; paidThisMonth: number };
+
+// First day of this BS month, as an AD "YYYY-MM-DD".
+function bsMonthStart(): string {
+  const bs = adToBs(new Date(`${nepalDateKey()}T12:00:00Z`));
+  const d = bsToAd(`${bs.slice(0, 7)}-01`);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// Per party: overdue bills and payments, from open bills and every payment.
+function activityOf(
+  openBills: { party: string | null; dueDate: Date | null; totalAmount: unknown; paidAmount: unknown; tdsAmount: unknown; tdsWithheld: unknown; returnedAmount: unknown }[],
+  payments: { party: string | null; amount: unknown; dateAd: Date }[],
+): Activity[] {
+  const by = new Map<string | null, Activity>();
+  const get = (id: string | null) => by.get(id) ?? by.set(id, { id, overdue: 0, overdueDays: 0, lastPaymentDate: null, paidThisMonth: 0 }).get(id)!;
+  for (const b of withDue(openBills.map((x, i) => ({ ...x, id: String(i) })))) {
+    if (b.daysLeft == null || b.daysLeft >= 0) continue;
+    const a = get(b.party);
+    a.overdue = round(a.overdue + b.due);
+    a.overdueDays = Math.max(a.overdueDays, b.daysOverdue);
+  }
+  const monthStart = bsMonthStart();
+  for (const p of payments) {
+    const a = get(p.party);
+    const d = day(p.dateAd);
+    if (!a.lastPaymentDate || d > a.lastPaymentDate) a.lastPaymentDate = d;
+    if (d >= monthStart) a.paidThisMonth = round(a.paidThisMonth + n(p.amount));
+  }
+  return [...by.values()];
+}
+
+const DUE_SELECT = { dueDate: true, totalAmount: true, paidAmount: true, tdsAmount: true, tdsWithheld: true, returnedAmount: true } as const;
+const OPEN = ['PENDING', 'PARTIALLY_PAID'] as const;
 
 export interface StatementLine {
   date: Date;
@@ -63,8 +106,16 @@ export class PartyStatementService {
       this.prisma.debitNote.groupBy({ by: ['vendorId'], where: { companyId, vendorId: { not: null }, status: { notIn: ['CANCELLED', 'CLOSED'] } }, _sum: { amount: true } }),
       this.prisma.payment.groupBy({ by: ['vendorId'], where: { companyId, vendorId: { not: null }, purchaseOrderId: null, voidedAt: null }, _sum: { amount: true } }),
     ]);
-    const tds = await this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, vendorId: { not: null }, tdsRate: { gt: 0 }, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, select: { ...TDS_SELECT, vendorId: true } });
-    return this.toBalances(vendors, bills.map((b) => ({ id: b.vendorId, ...b._sum })), notes.map((x) => ({ id: x.vendorId, amount: x._sum.amount })), openingPaid.map((x) => ({ id: x.vendorId, amount: x._sum.amount })), tds.map((b) => ({ id: b.vendorId, tds: tdsLeftOn(b) })));
+    const [tds, open, payments] = await Promise.all([
+      this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, vendorId: { not: null }, tdsRate: { gt: 0 }, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, select: { ...TDS_SELECT, vendorId: true } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, vendorId: { not: null }, status: { in: [...OPEN] }, dueDate: { not: null } }, select: { ...DUE_SELECT, vendorId: true } }),
+      this.prisma.payment.findMany({
+        where: { companyId, voidedAt: null, OR: [{ vendorId: { not: null } }, { purchaseOrder: { vendorId: { not: null }, deletedAt: null } }] },
+        select: { amount: true, dateAd: true, vendorId: true, purchaseOrder: { select: { vendorId: true } } },
+      }),
+    ]);
+    const activity = activityOf(open.map(({ vendorId, ...b }) => ({ party: vendorId, ...b })), payments.map((p) => ({ party: p.vendorId ?? p.purchaseOrder?.vendorId ?? null, amount: p.amount, dateAd: p.dateAd })));
+    return this.toBalances(vendors, bills.map((b) => ({ id: b.vendorId, ...b._sum })), notes.map((x) => ({ id: x.vendorId, amount: x._sum.amount })), openingPaid.map((x) => ({ id: x.vendorId, amount: x._sum.amount })), tds.map((b) => ({ id: b.vendorId, tds: tdsLeftOn(b) })), activity);
   }
 
   async clientBalances(companyId: string): Promise<Map<string, PartyBalance>> {
@@ -77,8 +128,16 @@ export class PartyStatementService {
       this.prisma.creditNote.groupBy({ by: ['clientId'], where: { companyId, clientId: { not: null }, status: { notIn: ['CANCELLED', 'CLOSED'] } }, _sum: { amount: true } }),
       this.prisma.payment.groupBy({ by: ['clientId'], where: { companyId, clientId: { not: null }, salesOrderId: null, voidedAt: null }, _sum: { amount: true } }),
     ]);
-    const tds = await this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, clientId: { not: null }, tdsRate: { gt: 0 }, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, select: { ...TDS_SELECT, clientId: true } });
-    return this.toBalances(clients, bills.map((b) => ({ id: b.clientId, ...b._sum })), notes.map((x) => ({ id: x.clientId, amount: x._sum.amount })), openingPaid.map((x) => ({ id: x.clientId, amount: x._sum.amount })), tds.map((b) => ({ id: b.clientId, tds: tdsLeftOn(b) })));
+    const [tds, open, payments] = await Promise.all([
+      this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, clientId: { not: null }, tdsRate: { gt: 0 }, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, select: { ...TDS_SELECT, clientId: true } }),
+      this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, clientId: { not: null }, status: { in: [...OPEN] }, dueDate: { not: null } }, select: { ...DUE_SELECT, clientId: true } }),
+      this.prisma.payment.findMany({
+        where: { companyId, voidedAt: null, OR: [{ clientId: { not: null } }, { salesOrder: { clientId: { not: null }, deletedAt: null } }] },
+        select: { amount: true, dateAd: true, clientId: true, salesOrder: { select: { clientId: true } } },
+      }),
+    ]);
+    const activity = activityOf(open.map(({ clientId, ...b }) => ({ party: clientId, ...b })), payments.map((p) => ({ party: p.clientId ?? p.salesOrder?.clientId ?? null, amount: p.amount, dateAd: p.dateAd })));
+    return this.toBalances(clients, bills.map((b) => ({ id: b.clientId, ...b._sum })), notes.map((x) => ({ id: x.clientId, amount: x._sum.amount })), openingPaid.map((x) => ({ id: x.clientId, amount: x._sum.amount })), tds.map((b) => ({ id: b.clientId, tds: tdsLeftOn(b) })), activity);
   }
 
   async vendorStatement(companyId: string, vendorId: string, period: StatementPeriod = {}) {
@@ -214,7 +273,9 @@ export class PartyStatementService {
     notes: { id: string | null; amount: unknown }[],
     openingPaid: { id: string | null; amount: unknown }[] = [],
     tdsLeft: { id: string | null; tds: number }[] = [],
-  ) {
+    activity: Activity[] = [],
+  ): Map<string, PartyBalance> {
+    const activityBy = new Map(activity.map((a) => [a.id, a]));
     const tdsBy = new Map<string | null, number>();
     for (const x of tdsLeft) tdsBy.set(x.id, (tdsBy.get(x.id) ?? 0) + x.tds);
     const billBy = new Map(bills.map((b) => [b.id, b]));
@@ -228,7 +289,11 @@ export class PartyStatementService {
       const returns = round(noteBy.get(p.id) ?? 0);
       const due = round(openingBalance + billed - paid - returns);
       const tdsLeft = round(tdsBy.get(p.id) ?? 0);
-      return [p.id, { openingBalance, billed, paid, returns, due, tdsLeft, cashDue: round(due - tdsLeft) }];
+      const a = activityBy.get(p.id);
+      return [p.id, {
+        openingBalance, billed, paid, returns, due, tdsLeft, cashDue: round(due - tdsLeft),
+        overdue: a?.overdue ?? 0, overdueDays: a?.overdueDays ?? 0, lastPaymentDate: a?.lastPaymentDate ?? null, paidThisMonth: a?.paidThisMonth ?? 0,
+      }];
     }));
   }
 

@@ -2,7 +2,9 @@ import { useMemo, useRef, useState } from 'react';
 import { printSection, useCompanyInfo } from '@/lib/printSection';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { FileText, Printer, Search } from 'lucide-react';
+import { ArrowDownUp, FileText, Printer, Search } from 'lucide-react';
+import { adToBs } from '@easy-books/shared';
+import { creditUse, partyTotals, sortParties } from '@/lib/partyLedger';
 import { clientApi, reportsApi, vendorApi } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -79,30 +81,53 @@ function useParties(kind) {
   });
 }
 
-// Every vendor (Purchase Account) or client (Sales Account) with what is owed.
+// Every vendor (Purchase Account) or client (Sales Account): opening, what was
+// billed, paid / received, returns, the balance (with the credit limit used),
+// what is overdue and the last payment. Sort by name, balance or overdue.
 function PartyList({ kind }) {
   const { t } = useTranslation();
   const isVendor = kind === 'vendor';
   const { data, isLoading } = useParties(kind);
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState('name');
   const [statementFor, setStatementFor] = useState(null);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (data || [])
-      .filter((p) => !q || [p.name, p.phone, p.panVat, p.contactPerson].some((v) => v?.toLowerCase().includes(q)))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [data, search]);
-  const total = (data || []).reduce((s, p) => s + Number(p.balance?.due || 0), 0);
+    return sortParties((data || []).filter((p) => !q || [p.name, p.phone, p.panVat, p.contactPerson].some((v) => v?.toLowerCase().includes(q))), sortBy);
+  }, [data, search, sortBy]);
+  const totals = partyTotals(data || []);
   const owedClass = isVendor ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400';
+  const money = (v) => (Number(v || 0) ? npr(v) : '—');
+  const num = 'px-3 py-2 text-right font-mono whitespace-nowrap';
+  const COLS = 10;
+
+  const sortHead = (key, label, align = 'text-right') => (
+    <th className={`px-3 py-2 font-medium ${align}`} aria-sort={sortBy === key ? 'descending' : 'none'}>
+      <button type="button" onClick={() => setSortBy(sortBy === key ? 'name' : key)} className={`inline-flex items-center gap-1 hover:text-foreground ${sortBy === key ? 'text-foreground' : ''}`} title={t('ledger.sortBy', { defaultValue: 'Sort by this' })}>
+        {label} <ArrowDownUp className="h-3 w-3" />
+      </button>
+    </th>
+  );
+  const card = (label, value, cls, note) => (
+    <div className="rounded-xl border bg-card px-4 py-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className={`text-lg font-semibold font-mono ${cls}`}>{npr(value)}</p>
+      {note && <p className="text-[11px] text-muted-foreground">{note}</p>}
+    </div>
+  );
+  const nameTip = (p) => [
+    p.contactPerson && `${t('ledger.contactPerson', { defaultValue: 'Contact person' })}: ${p.contactPerson}`,
+    p.panVat && `${t('ledger.pan', { defaultValue: 'PAN / VAT' })}: ${p.panVat}`,
+  ].filter(Boolean).join('\n') || undefined;
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-3">
-        <div className="rounded-xl border bg-card px-4 py-3">
-          <p className="text-xs text-muted-foreground">{isVendor ? t('ledger.weOweVendors', { defaultValue: 'We owe vendors' }) : t('ledger.clientsOweUs', { defaultValue: 'Clients owe us' })}</p>
-          <p className={`text-lg font-semibold font-mono ${owedClass}`}>{npr(total)}</p>
-        </div>
+        {card(isVendor ? t('ledger.weOweVendors', { defaultValue: 'We owe vendors' }) : t('ledger.clientsOweUs', { defaultValue: 'Clients owe us' }), totals.due, owedClass)}
+        {card(t('ledger.overdue', { defaultValue: 'Overdue' }), totals.overdue, totals.overdue > 0 ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground',
+          totals.overdueCount ? t(isVendor ? 'ledger.overdueVendors' : 'ledger.overdueClients', { count: totals.overdueCount, defaultValue: isVendor ? '{{count}} vendor(s) past due' : '{{count}} client(s) past due' }) : null)}
+        {card(isVendor ? t('ledger.paidThisMonth', { defaultValue: 'Paid this month' }) : t('ledger.receivedThisMonth', { defaultValue: 'Received this month' }), totals.paidThisMonth, 'text-foreground')}
         <div className="relative ml-auto w-full sm:w-64">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input className="h-9 pl-8 text-sm" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('ledger.searchParty', { defaultValue: 'Search name, phone, PAN' })} />
@@ -113,34 +138,67 @@ function PartyList({ kind }) {
         <table className="w-full text-sm">
           <thead className="bg-muted/60 text-xs text-muted-foreground">
             <tr>
-              <th className="px-3 py-2 text-left font-medium">{isVendor ? t('ledger.vendor', { defaultValue: 'Vendor' }) : t('ledger.client', { defaultValue: 'Client' })}</th>
+              {sortHead('name', isVendor ? t('ledger.vendor', { defaultValue: 'Vendor' }) : t('ledger.client', { defaultValue: 'Client' }), 'text-left')}
               <th className="px-3 py-2 text-left font-medium">{t('ledger.phone', { defaultValue: 'Phone' })}</th>
-              <th className="px-3 py-2 text-right font-medium">{t('ledger.colOpening', { defaultValue: 'Opening balance' })}</th>
-              <th className="px-3 py-2 text-right font-medium">{t('ledger.balance', { defaultValue: 'Balance' })}</th>
+              <th className="px-3 py-2 text-right font-medium">{t('ledger.colOpeningShort', { defaultValue: 'Opening' })}</th>
+              <th className="px-3 py-2 text-right font-medium">{isVendor ? t('ledger.colPurchases', { defaultValue: 'Purchases' }) : t('ledger.colSales', { defaultValue: 'Sales' })}</th>
+              <th className="px-3 py-2 text-right font-medium">{isVendor ? t('ledger.colPaid', { defaultValue: 'Paid' }) : t('ledger.colReceived', { defaultValue: 'Received' })}</th>
+              <th className="px-3 py-2 text-right font-medium">{t('ledger.colReturns', { defaultValue: 'Returns' })}</th>
+              {sortHead('balance', t('ledger.balance', { defaultValue: 'Balance' }))}
+              {sortHead('overdue', t('ledger.overdue', { defaultValue: 'Overdue' }))}
+              <th className="px-3 py-2 text-left font-medium whitespace-nowrap">{t('ledger.lastPayment', { defaultValue: 'Last payment' })}</th>
               <th className="px-3 py-2" />
             </tr>
           </thead>
           <tbody className="divide-y">
             {isLoading ? (
-              <tr><td colSpan={5} className="px-3 py-10 text-center text-muted-foreground">{t('statement.loading', { defaultValue: 'Loading…' })}</td></tr>
+              <tr><td colSpan={COLS} className="px-3 py-10 text-center text-muted-foreground">{t('statement.loading', { defaultValue: 'Loading…' })}</td></tr>
             ) : rows.length === 0 ? (
-              <tr><td colSpan={5} className="px-3 py-10 text-center text-muted-foreground">
+              <tr><td colSpan={COLS} className="px-3 py-10 text-center text-muted-foreground">
                 {search ? t('ledger.noPartyMatch', { defaultValue: 'No vendor or client matches.' })
                   : isVendor ? t('ledger.noVendors', { defaultValue: 'No vendors yet. Add them in Vendors, or from a purchase bill.' })
                     : t('ledger.noClients', { defaultValue: 'No clients yet. Add them in Clients, or from a sales bill.' })}
               </td></tr>
             ) : rows.map((p) => {
-              const due = Number(p.balance?.due || 0);
+              const b = p.balance || {};
+              const due = Number(b.due || 0);
+              const overdue = Number(b.overdue || 0);
+              const credit = creditUse(p);
               return (
                 <tr key={p.id} className="hover:bg-muted/40">
                   <td className="px-3 py-2">
-                    <button type="button" className="font-medium text-primary hover:underline text-left" onClick={() => setStatementFor(p)}>{p.name}</button>
+                    <button type="button" title={nameTip(p)} className="font-medium text-primary hover:underline text-left" onClick={() => setStatementFor(p)}>{p.name}</button>
+                    {p.contactPerson && <span className="block text-[11px] text-muted-foreground">{p.contactPerson}</span>}
                   </td>
-                  <td className="px-3 py-2 text-muted-foreground">{p.phone || '—'}</td>
-                  <td className="px-3 py-2 text-right font-mono">{Number(p.balance?.openingBalance || 0) ? npr(p.balance.openingBalance) : '—'}</td>
-                  <td className="px-3 py-2 text-right">
+                  <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{p.phone || '—'}</td>
+                  <td className={num}>{money(b.openingBalance)}</td>
+                  <td className={num}>{money(b.billed)}</td>
+                  <td className={num}>{money(b.paid)}</td>
+                  <td className={num}>{money(b.returns)}</td>
+                  <td className="px-3 py-2 text-right whitespace-nowrap">
                     <span className={`font-mono font-semibold ${due > 0 ? owedClass : 'text-muted-foreground'}`}>{npr(due)}</span>
                     {due > 0 && <span className="block text-[11px] text-muted-foreground">{isVendor ? t('statement.weOwe', { defaultValue: 'We owe' }) : t('statement.owesUs', { defaultValue: 'Owes us' })}</span>}
+                    {credit && (
+                      <span className={`block text-[11px] ${credit.over ? 'font-medium text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
+                        {t('ledger.creditUsed', { percent: credit.percent, limit: npr(credit.limit), defaultValue: '{{percent}}% of {{limit}} limit' })}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                    {overdue > 0 ? (
+                      <>
+                        <span className="font-mono font-semibold text-red-600 dark:text-red-400">{npr(overdue)}</span>
+                        <span className="block text-[11px] text-red-600/80 dark:text-red-400/80">{t('ledger.daysLate', { count: b.overdueDays, defaultValue_one: '{{count}} day late', defaultValue: '{{count}} days late' })}</span>
+                      </>
+                    ) : <span className="text-muted-foreground">—</span>}
+                  </td>
+                  <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">
+                    {b.lastPaymentDate ? (
+                      <>
+                        {adToBs(new Date(`${b.lastPaymentDate}T12:00:00Z`))}
+                        <span className="block text-[11px]">{b.lastPaymentDate}</span>
+                      </>
+                    ) : t('ledger.neverPaid', { defaultValue: 'None yet' })}
                   </td>
                   <td className="px-3 py-2 text-right">
                     <Button size="sm" variant="outline" className="h-7 gap-1" onClick={() => setStatementFor(p)}>
@@ -153,6 +211,9 @@ function PartyList({ kind }) {
           </tbody>
         </table>
       </div>
+      <p className="text-xs text-muted-foreground">
+        {t('ledger.partyHint', { defaultValue: 'Balance = Opening + {{billed}} − {{paid}} − Returns. Overdue = still owed on bills past their due date. Click Balance or Overdue to sort; hover a name for PAN and contact person.', billed: isVendor ? t('ledger.colPurchases', { defaultValue: 'Purchases' }) : t('ledger.colSales', { defaultValue: 'Sales' }), paid: isVendor ? t('ledger.colPaid', { defaultValue: 'Paid' }) : t('ledger.colReceived', { defaultValue: 'Received' }) })}
+      </p>
 
       <PartyStatementDialog kind={kind} party={statementFor} open={!!statementFor} onOpenChange={(o) => { if (!o) setStatementFor(null); }} />
     </>
