@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { TransactionServiceImpl } from './transaction.service.impl';
-import { undoPaymentTx, assertChequeDue } from '../../../core/utils/cheques';
+import { undoChequePaymentsTx, assertChequeDue } from '../../../core/utils/cheques';
 import { nepalDateKey } from '../../../core/utils/nepal-time';
 
 // Cheques come from money that moved by cheque — a bill payment ("Receive /
@@ -82,7 +82,7 @@ export class ChequeServiceImpl {
         }
         if ((status === 'BOUNCED' || status === 'CANCELLED') && cheque.paymentId) {
           const what = `Cheque #${cheque.chequeNumber} ${status === 'BOUNCED' ? 'bounced' : 'cancelled'} — ${cheque.partyName}`;
-          await undoPaymentTx(tx, companyId, cheque.paymentId, (t, c, pid, date) => this.ledgerPosting.voidPaymentTx(t, c, pid, date, what));
+          await undoChequePaymentsTx(tx, companyId, cheque.paymentId, (t, c, pid, date) => this.ledgerPosting.voidPaymentTx(t, c, pid, date, what));
         }
         return tx.cheque.update({
           where: { id },

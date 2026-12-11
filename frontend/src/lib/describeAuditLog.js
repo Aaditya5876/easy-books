@@ -13,7 +13,14 @@ const SENTENCE_OVERRIDES = {
   'auth/register': (who) => `${who} created an account`,
   'auth/change-password': (who) => `${who} changed their password`,
   'auth/refresh': (who) => `${who}'s session was refreshed`,
-  'ledger/accounts/toggle-hidden': (who) => `${who} hid or unhid a Ledger Account`,
+  'ledger/accounts/toggle-hidden': (who, row) => {
+    const c = row.changes || {};
+    const name = c.accountName ? ` "${c.accountName}"` : '';
+    if (c.hidden === true) return `${who} hid the Ledger Account${name}`;
+    if (c.hidden === false) return `${who} unhid the Ledger Account${name}`;
+    return `${who} hid or unhid a Ledger Account`;
+  },
+  'ledger/accounts/hidden': (who, row) => `${who} deleted the hidden Ledger Account${row.changes?.accountName ? ` "${row.changes.accountName}"` : ''}`,
   'ledger/accounts/hidden/search': (who) => `${who} looked up a hidden account`,
 };
 
@@ -79,7 +86,7 @@ function extractDetail(changes) {
 export function describeAuditLog(row) {
   const who = row.user_email || row.userEmail || 'Someone';
   const override = SENTENCE_OVERRIDES[row.module];
-  if (override) return override(who);
+  if (override) return override(who, row);
 
   const verb = ACTION_VERB[row.action] || (row.action || 'did something to').toLowerCase();
   const what = humanizeModule(row.module);

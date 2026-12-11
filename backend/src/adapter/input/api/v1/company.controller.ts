@@ -66,6 +66,21 @@ export class CompanyController {
     return this.service.setUnits(id, body.units, req.user.sub, req.user.role);
   }
 
+  // How printed invoices / quotations look — everyone who prints reads it; the admin designs it.
+  @Get(':id/print-design')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN', 'TEACHER')
+  @ApiOperation({ summary: "The company's print design for invoices and quotations" })
+  getPrintDesign(@Param('id') id: string, @Req() req: any) {
+    return this.service.getPrintDesign(id, req.user.sub, req.user.role);
+  }
+
+  @Put(':id/print-design')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'Save the print design (colour, notes, terms, bank details, signature)' })
+  setPrintDesign(@Param('id') id: string, @Body() body: unknown, @Req() req: any) {
+    return this.service.setPrintDesign(id, body, req.user.sub, req.user.role);
+  }
+
   @Get(':id/item-fields')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: "The company's custom item fields (Size, Colour…)" })

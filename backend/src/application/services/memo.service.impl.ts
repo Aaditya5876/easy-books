@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { CreateMemoDocumentDTO, UpdateMemoDocumentDTO } from '@easy-books/shared';
+import { assertTaskLink } from '../../../core/utils/task-link';
 
 // The Memo form sends plain YYYY-MM-DD dates ('' for blank ones); the
 // columns are DateTime, which rejected them — no document could be saved.
@@ -34,17 +35,19 @@ export class MemoServiceImpl {
     // uses — derive a sensible one server-side so the recycle bin still has something
     // meaningful to display, without requiring the frontend to invent a "title" concept.
     const title = dto.title || (dto as any).clientName || (dto as any).vendorName || dto.category || 'Document';
+    await assertTaskLink(this.prisma, dto.companyId, (dto as any).referenceId);
     return this.prisma.memoDocument.create({ data: { ...withDates(dto), title } as any });
   }
 
   async update(id: string, companyId: string, dto: UpdateMemoDocumentDTO) {
-    const existing = await this.prisma.memoDocument.findFirst({ where: { id, companyId } });
+    const existing = await this.prisma.memoDocument.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!existing) throw new NotFoundException('Document not found');
+    await assertTaskLink(this.prisma, existing.companyId, (dto as any).referenceId);
     return this.prisma.memoDocument.update({ where: { id }, data: withDates(dto) as any });
   }
 
   async remove(id: string, companyId: string) {
-    const existing = await this.prisma.memoDocument.findFirst({ where: { id, companyId } });
+    const existing = await this.prisma.memoDocument.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!existing) throw new NotFoundException('Document not found');
     return this.prisma.memoDocument.update({ where: { id }, data: { deletedAt: new Date() } });
   }

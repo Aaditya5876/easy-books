@@ -8,6 +8,7 @@
   "scripts": {
     "postinstall": "prisma generate",
     "backfill:uploads": "ts-node scripts/backfill-upload-owners.ts",
+    "backfill:fee-banks": "ts-node scripts/move-fee-receipts-to-banks.ts",
     "dev": "nest start --watch --entry-file backend/src/main",
     "prebuild": "npm run build --prefix ../shared",
     "build": "prisma generate && nest build",

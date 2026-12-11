@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, BookOpen, ArrowLeftRight, Users, UserCheck, Layers,
-  Package, ShoppingCart, Receipt, FileText, MessageSquare,
+  Package, ShoppingCart, Receipt, FileText,
   FileSpreadsheet, CalendarCheck, Banknote, FileCheck, ShieldCheck, Monitor,
   ChevronLeft, ChevronRight, ChevronDown, ClipboardList, BarChart2,
   Kanban, BedDouble, UserCircle, Settings, Shield,
@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { useTranslation } from 'react-i18next';
 import { useRole } from "@/lib/useRole";
 import { usePreferences, isColorDark } from '@/lib/PreferencesContext';
+import { useModules } from '@/lib/useModules';
 import { useAuth } from '@/lib/AuthContext';
 
 const navSections = [
@@ -25,7 +26,10 @@ const navSections = [
       { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
       { icon: Fingerprint, label: 'My Attendance', path: '/my-attendance', module: 'HRMS_ATTENDANCE' },
       { icon: CalendarDays, label: 'My Leave', path: '/my-leave', module: 'HRMS_LEAVE' },
-      { icon: BarChart2, label: 'Reports', path: '/reports' },
+      // The reports read the books: Accountant / Admin only, like the server.
+      // Financial Statements and TDS & Tax are tabs inside Reports (Analysis
+      // only on advanced-finance plans), so every plan with the books sees it.
+      { icon: BarChart2, label: 'Reports', path: '/reports', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: LifeBuoy, label: 'Help & Guide', path: '/help' },
     ]
   },
@@ -39,11 +43,9 @@ const navSections = [
     items: [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', module: 'FINANCE_TRANSACTIONS' },
-      { icon: FileSpreadsheet, label: 'Financial Statements', path: '/financial-statements', module: 'FINANCE_LEDGER' },
-      { icon: Percent, label: 'TDS & Tax', path: '/tds', module: 'FINANCE_LEDGER' },
       { icon: FileCheck, label: 'Cheques', path: '/cheques', module: 'FINANCE_TRANSACTIONS' },
-      { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', module: 'FINANCE_TRANSACTIONS' },
-      { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', module: 'FINANCE_LEDGER' },
+      { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', module: 'FINANCE_ADVANCED' },
+      { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', module: 'FINANCE_ADVANCED' },
     ]
   },
   {
@@ -58,7 +60,7 @@ const navSections = [
       { icon: Receipt, label: 'Sales', path: '/sales' },
       { icon: ClipboardList, label: 'Quotations', path: '/quotations' },
       // Rooms / tables / beds — occupy, charges, close & bill.
-      { icon: BedDouble, label: 'Spaces', path: '/spaces' },
+      { icon: BedDouble, label: 'Spaces', path: '/spaces', module: 'WORKFLOW' },
     ]
   },
   {
@@ -66,7 +68,7 @@ const navSections = [
     labelColor: 'text-amber-400',
     activeClass: 'bg-amber-600 text-white shadow-sm shadow-amber-900/30',
     items: [
-      { icon: Kanban, label: 'Workflow', path: '/workflow' },
+      { icon: Kanban, label: 'Workflow', path: '/workflow', module: 'WORKFLOW' },
     ]
   },
   {
@@ -75,7 +77,6 @@ const navSections = [
     activeClass: 'bg-violet-600 text-white shadow-sm shadow-violet-900/30',
     items: [
       { icon: FileText, label: 'Memo', path: '/memo', module: 'COMMUNICATION_MEMO' },
-      { icon: MessageSquare, label: 'Communication', path: '/communication', module: 'COMMUNICATION' },
       { icon: FileSpreadsheet, label: 'Templates', path: '/templates' },
     ]
   },
@@ -177,8 +178,8 @@ const schoolNavSections = [
       { icon: FileSpreadsheet, label: 'Financial Statements', path: '/financial-statements', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: Percent, label: 'TDS & Tax', path: '/tds', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: FileCheck, label: 'Cheques', path: '/cheques', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
-      { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
-      { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', minRole: 'accountant', module: 'FINANCE_LEDGER' },
+      { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', minRole: 'accountant', module: 'FINANCE_ADVANCED' },
+      { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', minRole: 'accountant', module: 'FINANCE_ADVANCED' },
     ]
   },
   {
@@ -232,12 +233,9 @@ export default function SidebarNav({ collapsed, onToggle, mobile = false, open =
   const { prefs } = usePreferences();
   const { user } = useAuth();
   const isSchool = user?.defaultCompany?.businessType === 'SCHOOL';
-  // Empty/missing enabledModules = unrestricted (legacy/full-access plan) —
-  // mirrors ModuleAccessGuard's backend behavior for the same field.
-  const enabledModules = user?.defaultCompany?.enabledModules || [];
-  const isModuleEnabled = (moduleKey) => !moduleKey || enabledModules.length === 0
-    || enabledModules.includes(moduleKey)
-    || enabledModules.includes(moduleKey.replace(/_(FEES|TRANSACTIONS|LEDGER)$/, ''));
+  // The plan tier's features plus extras — the same rule ModuleAccessGuard
+  // applies on the server (shared/plan-modules.ts).
+  const { has: isModuleEnabled } = useModules();
   const [expandedSections, setExpandedSections] = useState(
     Array(Math.max(navSections.length, schoolNavSections.length)).fill(true)
   );

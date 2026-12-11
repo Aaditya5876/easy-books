@@ -255,7 +255,7 @@ describe('Bills — pay now / pay later, party balances, workflow job', () => {
       await purchase({ vendorName: 'Someone Else', items: books(1, 999) });
 
       const row = (await admin.get('/api/v1/vendors')).body.find((v: any) => v.id === hari);
-      expect(row.balance).toEqual({ openingBalance: 1000, billed: 5000, paid: 2000, returns: 500, due: 3500 });
+      expect(row.balance).toEqual({ openingBalance: 1000, billed: 5000, paid: 2000, returns: 500, due: 3500, tdsLeft: 0, cashDue: 3500 });
 
       const st = (await admin.get(`/api/v1/vendors/${hari}/statement`)).body;
       expect(st.lines.map((l: any) => [l.type, l.debit, l.credit, l.balance])).toEqual([
@@ -275,7 +275,7 @@ describe('Bills — pay now / pay later, party balances, workflow job', () => {
       expect((await admin.post('/api/v1/credit-notes', { clientId: gopal, salesOrderId: bill.id, dateAd: today, amount: 100, reason: 'Returned' })).status).toBe(201);
 
       const row = (await admin.get('/api/v1/clients')).body.find((c: any) => c.id === gopal);
-      expect(row.balance).toEqual({ openingBalance: 500, billed: 1000, paid: 400, returns: 100, due: 1000 });
+      expect(row.balance).toEqual({ openingBalance: 500, billed: 1000, paid: 400, returns: 100, due: 1000, tdsLeft: 0, cashDue: 1000 });
 
       const st = (await admin.get(`/api/v1/clients/${gopal}/statement`)).body;
       expect(st.lines.map((l: any) => [l.type, l.debit, l.credit, l.balance])).toEqual([

@@ -32,6 +32,15 @@ export class SalesController {
     return this.service.toCollect(companyId);
   }
 
+  // Reprint a saved bill (customer's copy) — anyone who can see sales.
+  @Get(':id/print')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'A saved bill with the company letterhead and print design' })
+  @ApiQuery({ name: 'companyId', required: true })
+  printable(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.printable(id, companyId);
+  }
+
   @Get(':id')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Get a sales order by id' })

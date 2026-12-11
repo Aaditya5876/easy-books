@@ -3,7 +3,8 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { CreateVendorDTO, UpdateVendorDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
-import { PartyStatementService } from './party-statement.service';
+import { PartyStatementService, StatementPeriod } from './party-statement.service';
+import { assertOpeningCoversPaid } from '../../../core/utils/opening-paid';
 
 @Injectable()
 export class VendorServiceImpl {
@@ -28,8 +29,8 @@ export class VendorServiceImpl {
     return vendor;
   }
 
-  statement(id: string, companyId: string) {
-    return this.statements.vendorStatement(companyId, id);
+  statement(id: string, companyId: string, period: StatementPeriod = {}) {
+    return this.statements.vendorStatement(companyId, id, period);
   }
 
   // The opening balance is posted with the vendor (DR Opening Balance Equity /
@@ -49,6 +50,7 @@ export class VendorServiceImpl {
     const vendor = await this.prisma.vendor.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     await assertTaskLink(this.prisma, companyId, dto.taskId);
+    if (dto.openingBalance !== undefined) await assertOpeningCoversPaid(this.prisma, companyId, 'VENDOR', id, dto.openingBalance);
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.vendor.update({ where: { id }, data: dto as any });
       if (dto.openingBalance !== undefined && Number(updated.openingBalance) !== Number(vendor.openingBalance)) {
@@ -67,7 +69,7 @@ export class VendorServiceImpl {
     // the vendor list while it stays in the ledger.
     const due = (await this.statements.vendorBalances(companyId)).get(id)?.due ?? 0;
     if (Math.abs(due) > 0.005) {
-      throw new BadRequestException(`Can't delete: we still owe ${vendor.name} NPR ${due.toLocaleString('en-IN')} — pay it (Purchase → Record Payment) before deleting`);
+      throw new BadRequestException(`Can't delete: we still owe ${vendor.name} NPR ${due.toLocaleString('en-IN')} — pay it (Transactions → Purchase Account) before deleting`);
     }
     return this.prisma.vendor.update({ where: { id }, data: { deletedAt: new Date() } });
   }

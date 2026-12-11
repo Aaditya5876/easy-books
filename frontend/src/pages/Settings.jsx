@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { tierModules } from '@easy-books/shared';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -111,6 +112,11 @@ const MODULE_CATALOG = [
     { value: 'FINANCE_FEES', label: 'Fees', desc: 'Fee structures, invoices and payments', schoolOnly: true },
     { value: 'FINANCE_TRANSACTIONS', label: 'Transactions', desc: 'Income and expense transactions' },
     { value: 'FINANCE_LEDGER', label: 'Ledger', desc: 'Accounts, entries and financial reports' },
+    { value: 'FINANCE_ADVANCED', label: 'Advanced finance', desc: 'Cash flow, Reports page, fixed assets, year close, bank guarantees' },
+  ] },
+  { value: 'WORKFLOW', i18n: 'settings.moduleWorkflow', label: 'Workflow', desc: 'Workflow jobs and spaces', businessOnly: true },
+  { value: 'COMMUNICATION', i18n: 'settings.moduleCommunication', label: 'Communication', desc: 'Messages and SMS', children: [
+    { value: 'COMMUNICATION_MEMO', label: 'Memo', desc: 'Memos and letters' },
   ] },
   { value: 'INVENTORY', i18n: 'settings.moduleInventory', label: 'Inventory', desc: 'Inventory services', children: [
     { value: 'INVENTORY_STOCK', label: 'Stock', desc: 'Items, stock movements and adjustments' },
@@ -132,7 +138,7 @@ const MODULE_CATALOG = [
 // a non-school company, so offering them there would be a toggle that lies.
 function moduleCatalogFor(company) {
   const isSchoolClient = company?.businessType === 'SCHOOL';
-  return (isSchoolClient ? MODULE_CATALOG : MODULE_CATALOG.filter(m => !m.schoolOnly)).map(module => ({
+  return (isSchoolClient ? MODULE_CATALOG.filter(m => !m.businessOnly) : MODULE_CATALOG.filter(m => !m.schoolOnly)).map(module => ({
     ...module,
     children: module.children?.filter(child => isSchoolClient || !child.schoolOnly),
   }));
@@ -774,18 +780,6 @@ export default function Settings() {
   }
 
   // ── Clients — platform-wide client directory (SUPER_ADMIN only) ──────────
-  const PACKAGE_MODULES = {
-    BASE: ['BASE'],
-    STANDARD: ['BASE', 'SCHOOL_ACADEMICS', 'SCHOOL_ACADEMICS_ROUTINE', 'SCHOOL_ACADEMICS_EXAMS', 'SCHOOL_ACADEMICS_STUDY_MATERIALS', 'SCHOOL_ACADEMICS_HOMEWORK'],
-    PREMIUM: ['BASE', 'SCHOOL_ACADEMICS', 'SCHOOL_ACADEMICS_ROUTINE', 'SCHOOL_ACADEMICS_EXAMS', 'SCHOOL_ACADEMICS_STUDY_MATERIALS', 'SCHOOL_ACADEMICS_HOMEWORK', 'FACILITIES', 'FACILITIES_LIBRARY', 'FACILITIES_HOSTEL', 'FACILITIES_TRANSPORT', 'HRMS', 'HRMS_EMPLOYEES', 'HRMS_ATTENDANCE', 'HRMS_LEAVE', 'HRMS_PAYROLL', 'AI', 'AI_NOTICES', 'AI_INSIGHTS', 'AI_REPORT_CARDS', 'BULK_IMPORT', 'BULK_IMPORT_STUDENTS', 'BULK_IMPORT_EMPLOYEES', 'BULK_IMPORT_ITEMS', 'FINANCE_FEES', 'FINANCE_TRANSACTIONS', 'FINANCE_LEDGER', 'INVENTORY', 'INVENTORY_STOCK'],
-  };
-
-  function packageTierOf(enabledModules) {
-    if (!enabledModules || enabledModules.length === 0) return null; // legacy/unrestricted — not on a tier yet
-    if (enabledModules.includes('FACILITIES')) return 'PREMIUM';
-    if (enabledModules.includes('SCHOOL_ACADEMICS')) return 'STANDARD';
-    return 'BASE';
-  }
 
   // Same admin can end up running more than one company (e.g. they self-serve
   // "Add Company" for a second branch via their own Companies tab). Grouping
@@ -820,14 +814,9 @@ export default function Settings() {
     }
   }
 
-  // Tier buttons and module checkboxes below only stage a change locally —
-  // nothing is sent to the server until "Save" is clicked and confirmed.
-  // pendingClientModules[companyId] undefined = no staged change, show the
-  // company's actual saved enabledModules instead.
-  function stageClientTier(company, tier) {
-    setPendingClientModules(p => ({ ...p, [company.id]: PACKAGE_MODULES[tier] }));
-  }
-
+  // Module checkboxes below only stage a change locally — nothing is sent
+  // until "Save" is clicked and confirmed. pendingClientModules[companyId]
+  // undefined = no staged change, show the saved extras instead.
   // BASE is force-included whenever the resulting set is non-empty (an empty
   // enabledModules means "unrestricted/legacy" to ModuleAccessGuard — the
   // opposite of what unchecking everything should mean).
@@ -860,6 +849,13 @@ export default function Settings() {
   function isClientModuleActive(effectiveModules, module, child) {
     const key = child?.value || module.value;
     return (effectiveModules || []).includes(key) || (!child && (effectiveModules || []).includes(module.value));
+  }
+
+  // In the client's plan tier: always on, not a toggle (shared/plan-modules.ts).
+  function isInClientTier(company, module, child) {
+    const included = tierModules(company.businessType, company.planTier);
+    const key = child?.value || module.value;
+    return included.includes(key);
   }
 
   function toggleClientModuleExpanded(companyId, moduleValue) {
@@ -1085,7 +1081,7 @@ export default function Settings() {
         businessType,
         adminName: provisionForm.adminName,
         adminEmail: provisionForm.adminEmail,
-        enabledModules: businessType === 'SCHOOL' ? ['BASE'] : [],
+        enabledModules: [], // the plan tier decides the features; extras are added later
         ...(businessType !== 'SCHOOL' && provisionForm.units?.length ? { units: provisionForm.units } : {}),
         ...(provisionForm.startPlan !== 'TRIAL' ? { plan: { planTier: provisionForm.startPlan, paymentMethod: provisionForm.paymentMethod } } : {}),
       });
@@ -1355,7 +1351,6 @@ export default function Settings() {
                           const isExpanded = expandedClientId === c.id;
                           const hasPendingChange = pendingClientModules[c.id] !== undefined;
                           const effectiveModules = pendingClientModules[c.id] ?? c.enabledModules;
-                          const tier = packageTierOf(effectiveModules);
                           const hasThreeDayExtension = !!c.subscriptionExtensionUsedAt;
                           const isExpired = c.subscriptionExpiresAt && new Date(c.subscriptionExpiresAt).getTime() <= nowTick;
                           const extensionStatusText = hasThreeDayExtension && !isExpired ? 'Extended' : null;
@@ -1453,22 +1448,16 @@ export default function Settings() {
                                   <div className="rounded-lg border divide-y overflow-hidden mt-1">
                                     {/* Plan row */}
                                     <div className="flex flex-wrap items-center gap-4 px-3 py-2.5 bg-card">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="text-xs font-medium text-muted-foreground" title={t('subscription.modulesHint', { defaultValue: 'Which school modules are switched on — separate from the paid plan (Manage plan).' })}>{t('subscription.modulesHeading', { defaultValue: 'Modules' })}</span>
-                                        {['BASE', 'STANDARD', 'PREMIUM'].map(pt => (
-                                          <button
-                                            key={pt}
-                                            type="button"
-                                            disabled={clientPackageSaving === c.id}
-                                            onClick={() => stageClientTier(c, pt)}
-                                            className={`px-2 py-1 rounded-md border text-xs font-medium transition-colors disabled:opacity-50 ${
-                                              tier === pt ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted'
-                                            }`}
-                                          >
-                                            {t(`settings.package${pt}`, { defaultValue: pt.charAt(0) + pt.slice(1).toLowerCase() })}
-                                          </button>
-                                        ))}
-                                        {!tier && <span className="text-xs text-muted-foreground">{t('settings.noPackageSetShort', { defaultValue: '(unrestricted/legacy)' })}</span>}
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-xs font-medium text-muted-foreground">{t('subscription.featuresHeading', { defaultValue: 'Features' })}</span>
+                                        {c.planTier ? (
+                                          <span className="px-2 py-1 rounded-md border border-primary bg-primary/10 text-primary text-xs font-medium">
+                                            {t('subscription.featuresOfTier', { defaultValue: 'Everything in {{tier}}', tier: t(`settings.package${c.planTier}`, { defaultValue: c.planTier.charAt(0) + c.planTier.slice(1).toLowerCase() }) })}
+                                          </span>
+                                        ) : (
+                                          <span className="text-xs text-muted-foreground">{t('settings.noPackageSetShort', { defaultValue: '(unrestricted/legacy)' })}</span>
+                                        )}
+                                        <span className="text-[11px] text-muted-foreground">{t('subscription.featuresHint', { defaultValue: 'The plan decides the features (Manage plan). Tick extras below to add more for this client.' })}</span>
                                       </div>
 
                                     </div>
@@ -1567,23 +1556,23 @@ export default function Settings() {
                                       <div className="flex items-center gap-1.5 mb-1.5">
                                         <Layers className="w-3 h-3 text-muted-foreground" />
                                         <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                                          {t('settings.addOnModulesHeading', { defaultValue: 'Add-on Modules' })}
+                                          {t('settings.extraModulesHeading', { defaultValue: 'Modules (locked = in the plan; tick to add extras)' })}
                                         </span>
                                       </div>
                                       <div className="space-y-1.5">
                                         {moduleCatalogFor(c).map(mod => {
                                           const children = mod.children || [];
-                                          const active = children.length
-                                            ? children.some(child => isClientModuleActive(effectiveModules, mod, child))
-                                            : isClientModuleActive(effectiveModules, mod);
-                                          const allChildrenActive = children.length > 0 && children.every(child => isClientModuleActive(effectiveModules, mod, child));
+                                          const on = (child) => isInClientTier(c, mod, child) || isClientModuleActive(effectiveModules, mod, child);
+                                          const active = children.length ? children.some(child => on(child)) : on();
+                                          const allChildrenActive = children.length > 0 && children.every(child => on(child));
+                                          const parentLocked = isInClientTier(c, mod) && (children.length === 0 || children.every(child => isInClientTier(c, mod, child)));
                                           const moduleExpanded = !!expandedClientModules[`${c.id}:${mod.value}`];
                                           return (
                                             <div key={mod.value} className="rounded-md border border-border/70 overflow-hidden">
                                               <div className="flex items-center gap-1.5 px-2 py-1.5 bg-muted/20">
                                                 <button
                                                   type="button"
-                                                  disabled={clientPackageSaving === c.id}
+                                                  disabled={clientPackageSaving === c.id || parentLocked}
                                                   onClick={() => stageClientModuleToggle(c, mod.value)}
                                                   title={t(`${mod.i18n}Desc`, { defaultValue: mod.desc })}
                                                   className={`flex flex-1 items-center gap-1.5 text-left text-xs font-medium transition-colors disabled:opacity-50 ${
@@ -1594,7 +1583,8 @@ export default function Settings() {
                                                     {(allChildrenActive || (children.length === 0 && active)) && <Check className="w-2.5 h-2.5 text-primary-foreground" />}
                                                   </span>
                                                   {t(mod.i18n, { defaultValue: mod.label })}
-                                                  {children.length > 0 && <span className="text-[10px] text-muted-foreground">{children.filter(child => isClientModuleActive(effectiveModules, mod, child)).length}/{children.length}</span>}
+                                                  {children.length > 0 && <span className="text-[10px] text-muted-foreground">{children.filter(child => on(child)).length}/{children.length}</span>}
+                                                  {parentLocked && <Lock className="w-3 h-3 text-muted-foreground" aria-label={t('settings.inPlan', { defaultValue: 'In the plan' })} />}
                                                 </button>
                                                 {children.length > 0 && (
                                                   <button
@@ -1610,12 +1600,13 @@ export default function Settings() {
                                               {moduleExpanded && (
                                                 <div className="flex flex-wrap gap-1.5 px-2 py-2 bg-card border-t">
                                                   {children.map(child => {
-                                                    const childActive = isClientModuleActive(effectiveModules, mod, child);
+                                                    const childLocked = isInClientTier(c, mod, child);
+                                                    const childActive = childLocked || isClientModuleActive(effectiveModules, mod, child);
                                                     return (
                                                       <button
                                                         key={child.value}
                                                         type="button"
-                                                        disabled={clientPackageSaving === c.id}
+                                                        disabled={clientPackageSaving === c.id || childLocked}
                                                         onClick={() => stageClientModuleToggle(c, child.value)}
                                                         title={child.desc}
                                                         className={`flex items-center gap-1 px-2 py-1 rounded-full border text-xs transition-colors disabled:opacity-50 ${
@@ -1626,6 +1617,7 @@ export default function Settings() {
                                                           {childActive && <Check className="w-2.5 h-2.5 text-primary-foreground" />}
                                                         </span>
                                                         {child.label}
+                                                        {childLocked && <Lock className="w-2.5 h-2.5" />}
                                                       </button>
                                                     );
                                                   })}
@@ -2905,18 +2897,22 @@ export default function Settings() {
                 <div className="space-y-1">
                   <Label>{t('settings.businessTypeLabel', { defaultValue: 'Business Type' })}</Label>
                   <select
-                    className="w-full border rounded-md px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-ring mt-1"
+                    className="w-full border rounded-md px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-ring mt-1 disabled:opacity-60"
                     value={BUSINESS_TYPES.some(b => b.value === editingCompany.business_type) ? editingCompany.business_type : (editingCompany.business_type ? 'OTHER' : '')}
+                    disabled={!isSuperAdmin}
                     onChange={e => setEditingCompany({ ...editingCompany, business_type: e.target.value })}
                   >
                     <option value="">{t('settings.selectBusinessType', { defaultValue: 'Select business type…' })}</option>
                     {BUSINESS_TYPES.map(bt => <option key={bt.value} value={bt.value}>{businessTypeLabel(bt.value)}</option>)}
                   </select>
-                  {editingCompany.business_type === 'OTHER' && (
+                  {!isSuperAdmin && (
+                    <p className="text-[11px] text-muted-foreground">{t('settings.businessTypeLocked', { defaultValue: 'The business type decides your product and plan — ask GeoInfosys to change it.' })}</p>
+                  )}
+                  {isSuperAdmin && editingCompany.business_type === 'OTHER' && (
                     <Input className="mt-2" placeholder={t('settings.describeBusinessPlaceholder', { defaultValue: 'Describe your business (e.g. Tailoring Shop, Laundry)' })} autoFocus
                       value='' onChange={e => setEditingCompany({ ...editingCompany, business_type: e.target.value })} />
                   )}
-                  {editingCompany.business_type && !BUSINESS_TYPES.some(b => b.value === editingCompany.business_type) && editingCompany.business_type !== 'OTHER' && (
+                  {isSuperAdmin && editingCompany.business_type && !BUSINESS_TYPES.some(b => b.value === editingCompany.business_type) && editingCompany.business_type !== 'OTHER' && (
                     <Input className="mt-2" placeholder={t('settings.describeBusinessShortPlaceholder', { defaultValue: 'Describe your business' })}
                       value={editingCompany.business_type} onChange={e => setEditingCompany({ ...editingCompany, business_type: e.target.value })} />
                   )}

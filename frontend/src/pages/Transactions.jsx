@@ -1,12 +1,18 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { useRequiredFields, RequiredNote } from '@/lib/useRequiredFields';
 import { api } from '@/api/adapter';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
-import { uploadApi } from '@/api';
+import { uploadApi, partyPaymentApi } from '@/api';
+import { useQueryClient } from '@tanstack/react-query';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
+import PartyPaymentFields from '../components/transactions/PartyPaymentFields';
+import { PARTY_METHOD, FROM_PARTY_METHOD } from '@/lib/partyPayment';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { adToBs } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
+import { fileUrl } from '@/lib/fileUrl';
 import PageHeader from '../components/shared/PageHeader';
 import DataTable from '../components/shared/DataTable';
 import { Button } from "@/components/ui/button";
@@ -20,7 +26,7 @@ import {
 import {
   Banknote, CreditCard, QrCode, FileCheck, Plus, X, Building2,
   Eye, EyeOff, ExternalLink, FileText, User, Calendar, Hash,
-  Landmark, Globe, Lock, ArrowLeftRight, Receipt,
+  Landmark, Globe, Lock, ArrowLeftRight, Receipt, Trash2, Paperclip, ChevronDown, ChevronUp,
 } from 'lucide-react';
 import { useRole } from "@/lib/useRole";
 import { motion } from 'framer-motion';
@@ -29,21 +35,28 @@ import EmptyState from '../components/EmptyState';
 import FloatingBankBrowser from '../components/FloatingBankBrowser';
 import { BankAccountSelect } from '../components/shared/BankAccountSelect';
 
-// Transactions = money with no bill (so no VAT / TDS). Buying and selling go
-// through Purchase / Sales, which handle VAT, TDS and stock.
-//   expense     rent, electricity, tea, repairs…   DR expense account / CR Cash|Bank (or Payable if later)
-//   income      interest, commission…              DR Cash|Bank (or Receivable) / CR income account
+// Transactions = money moving. Bills themselves (VAT, TDS, stock) are made in
+// Purchase / Sales; paying them is done here.
+//   purchase    pay a vendor (bills / opening balance)   DR Accounts Payable / CR Cash|Bank
+//   sales       receive from a client                    DR Cash|Bank / CR Accounts Receivable
+//   expense     rent, electricity, tea, repairs…         DR expense account / CR Cash|Bank (or Payable if later)
+// Under "More":
 //   investment  owner adds money                   DR Cash|Bank / CR Owner's Capital
 //   hand-outs   owner takes money                  DR Owner's Drawings / CR Cash|Bank
 //   transfer    cash <-> bank                      to bank: DR Bank / CR Cash; to cash: the reverse
+// "Other income" is no longer offered; old entries stay in the list.
 const KINDS = [
+  { v: 'purchase',   color: 'border-orange-400 text-orange-700',   active: 'bg-orange-50 border-orange-500' },
+  { v: 'sales',      color: 'border-green-400 text-green-700',     active: 'bg-green-50 border-green-500' },
   { v: 'expense',    color: 'border-red-400 text-red-700',         active: 'bg-red-50 border-red-500' },
-  { v: 'income',     color: 'border-green-400 text-green-700',     active: 'bg-green-50 border-green-500' },
+];
+const MORE_KINDS = [
   { v: 'investment', color: 'border-blue-400 text-blue-700',       active: 'bg-blue-50 border-blue-500' },
   { v: 'hand-outs',  color: 'border-amber-400 text-amber-700',     active: 'bg-amber-50 border-amber-500' },
   { v: 'transfer',   color: 'border-slate-400 text-slate-700',     active: 'bg-slate-100 border-slate-500' },
 ];
 const FLOW_KINDS = ['expense', 'income']; // the only kinds that can be "pay later"
+const PARTY_KINDS = ['purchase', 'sales']; // paid to a vendor / received from a client
 
 const PAY_METHODS = [
   { id: 'cash',   emoji: '💵' },
@@ -60,12 +73,16 @@ const fromApiEnum = (v) => (v || '').toLowerCase().replace(/_/g, '-');
 
 // A cheque isn't settled yet when recorded — default it to Pending so it
 // doesn't move Cash/Bank until marked done (the cheque clears).
+const nepalTodayAd = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+
 function defaultStatusForMethod(payMethod) {
   return payMethod === 'cheque' ? 'pending' : 'completed';
 }
 
 const EMPTY_TXN = () => ({
-  kind: 'expense', status: 'completed', amount: '', description: '',
+  kind: 'purchase',
+  party_id: '', attachments: [], // Purchase / Sales Account
+  status: 'completed', amount: '', description: '',
   account_name: '', // expense / income account (e.g. Shop Rent); blank = General Expenses / Other Income
   party_name: '', // paid to / received from — just a name
   transfer_to: 'bank', // transfer: where the money goes
@@ -101,6 +118,9 @@ export default function Transactions() {
   const [uploadingQr, setUploadingQr] = useState(false);
   const saveKey = useIdempotencyKey(); // one key per entry; reused if the save is retried
   const [form, setForm] = useState(EMPTY_TXN);
+  const [showMore, setShowMore] = useState(false);
+  const [removing, setRemoving] = useState(null); // a party payment row to delete
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (companyId) loadData();
@@ -108,10 +128,11 @@ export default function Transactions() {
 
   async function loadData() {
     setLoading(true);
-    const [rawTxns, banks, ledgerAccountsData] = await Promise.all([
+    const [rawTxns, banks, ledgerAccountsData, partyPayments] = await Promise.all([
       api.Transaction.filter({ company_id: companyId }, '-created_date', 100),
       api.BankAccount.filter({ company_id: companyId }),
       api.LedgerAccount.filter({ company_id: companyId }),
+      partyPaymentApi.list().then((r) => r.data).catch(() => []),
     ]);
     // Backend stores/returns type|category|status as uppercase enums — normalize to
     // the lowercase/hyphenated form the rest of this page's filtering/display expects.
@@ -121,14 +142,35 @@ export default function Transactions() {
       category: fromApiEnum(t.category),
       status: fromApiEnum(t.status),
     }));
-    setTransactions(txns);
+    // Payments to vendors / from clients made here, shown as rows of their own.
+    const payments = partyPayments.map((p) => ({
+      id: `pp-${p.groupId}`, partyPayment: p,
+      date_ad: String(p.dateAd).slice(0, 10), date_bs: p.dateBs,
+      type: FROM_PARTY_METHOD[p.paymentMethod] || 'cash',
+      category: p.kind === 'VENDOR' ? 'purchase' : 'sales',
+      description: p.parts.map((x) => x.number || t('partyPay.opening', { defaultValue: 'Opening balance' })).join(', ') + (p.notes ? ` — ${p.notes}` : ''),
+      party_name: p.partyName,
+      amount: p.amount,
+      status: p.voided ? 'cancelled' : (p.paymentMethod === 'CHEQUE' && p.cheque?.status !== 'CLEARED' ? 'pending' : 'completed'),
+      bank_account_id: p.bankAccount?.id,
+      cheque_date: null,
+    }));
+    setTransactions([...payments, ...txns].sort((a, b) => String(b.date_ad).localeCompare(String(a.date_ad))));
     setBankAccounts(banks);
     setLedgerAccounts(ledgerAccountsData);
     if (banks.length > 0 && !activeBankId) setActiveBankId(banks[0].id);
     setLoading(false);
   }
 
+  // Fields left empty turn red when Save is pressed (fresh each time a form opens).
+  const req = useRequiredFields();
+  const bankReq = useRequiredFields();
+  useEffect(() => { if (showNew) req.reset(); }, [showNew]);
+  useEffect(() => { if (showAddBank) bankReq.reset(); }, [showAddBank]);
+  const noAmount = !(Number(form.amount) > 0);
+
   async function createBankAccount() {
+    if (!bankReq.check({ bank: !bankForm.bank_name?.trim(), account: !bankForm.account_number?.trim() })) return;
     const acct = await api.BankAccount.create({ ...bankForm, company_id: companyId, is_active: true });
     setBankForm({
       bank_name: '', account_number: '', account_type: 'current',
@@ -167,10 +209,70 @@ export default function Transactions() {
   }
 
   function selectKind(kind) {
-    setForm(f => ({ ...f, kind, status: FLOW_KINDS.includes(kind) ? defaultStatusForMethod(payMethod) : 'completed', account_name: '' }));
+    setForm(f => ({
+      ...f, kind, status: FLOW_KINDS.includes(kind) ? defaultStatusForMethod(payMethod) : 'completed', account_name: '',
+      ...(kind !== f.kind ? { party_id: '' } : {}),
+    }));
+  }
+
+  // Purchase / Sales Account: one payment to a vendor / from a client.
+  async function createPartyPayment() {
+    if (!req.check({ amount: noAmount, party: !form.party_id })) return;
+    if (!PARTY_METHOD[payMethod]) {
+      toast.error(t('partyPay.pickMethod', { defaultValue: 'Choose how the money was paid.' }));
+      return;
+    }
+    if (payMethod === 'cheque' && !form.cheque_number.trim()) {
+      toast.error(t('transactions.chequeNumberRequired', { defaultValue: 'Write the cheque number.' }));
+      return;
+    }
+    // The server spreads it: opening balance first, then the oldest bills.
+    const notes = [form.description, form.cash_bank_note].map((x) => x.trim()).filter(Boolean).join(' — ');
+    try {
+      await partyPaymentApi.create({
+        kind: form.kind === 'purchase' ? 'VENDOR' : 'CLIENT',
+        partyId: form.party_id,
+        amount: Number(form.amount),
+        paymentMethod: PARTY_METHOD[payMethod],
+        dateAd: form.date_ad || nepalTodayAd(),
+        referenceNumber: payMethod === 'cheque' ? form.cheque_number.trim() : (form.reference_number.trim() || undefined),
+        ...(payMethod !== 'cash' && form.bank_account_id ? { bankAccountId: form.bank_account_id } : {}),
+        ...(payMethod === 'cheque' && form.cheque_date ? { chequeDate: form.cheque_date } : {}),
+        ...(notes ? { notes } : {}),
+        ...(form.attachments?.length ? { attachments: form.attachments.map((a) => a.url || a) } : {}),
+      }, { idempotencyKey: saveKey.key });
+    } catch (err) {
+      const m = err?.response?.data?.message;
+      toast.error(typeof m === 'string' ? m : t('transactions.saveFailed', { defaultValue: 'Could not save the transaction.' }));
+      return;
+    }
+    saveKey.renew();
+    toast.success(form.kind === 'purchase'
+      ? t('partyPay.savedPaid', { defaultValue: 'Payment recorded' })
+      : t('partyPay.savedReceived', { defaultValue: 'Receipt recorded' }));
+    ['party-outstanding', 'vendors', 'clients', 'purchases', 'sales', 'memos'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+    setForm(EMPTY_TXN());
+    setPayMethod('cash');
+    setShowNew(false);
+    loadData();
+  }
+
+  async function removePartyPayment(row) {
+    try {
+      await partyPaymentApi.remove(row.partyPayment.groupId);
+    } catch (err) {
+      const m = err?.response?.data?.message;
+      toast.error(typeof m === 'string' ? m : t('partyPay.deleteFailed', { defaultValue: 'Could not delete the payment.' }));
+      return;
+    }
+    setRemoving(null);
+    ['party-outstanding', 'vendors', 'clients', 'purchases', 'sales', 'memos'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+    loadData();
   }
 
   async function createTransaction() {
+    if (PARTY_KINDS.includes(form.kind)) return createPartyPayment();
+    if (!req.check({ amount: noAmount, description: !form.description?.trim() })) return;
     const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
     const bsDate = adToBs(new Date(entryDate));
     const amount = Number(form.amount || 0);
@@ -240,11 +342,18 @@ export default function Transactions() {
   // Updates local state immediately instead of calling loadData() (which flips the
   // page-wide `loading` flag and swaps the whole table out for a spinner mid-click —
   // that's what made the status dropdown feel like it needed two clicks to register).
-  async function updateTransactionStatus(id, newStatusLower) {
+  // Pay later, now paid: ask on which day the money moved (it is booked on that day).
+  const [payDialog, setPayDialog] = useState(null); // { txn, date }
+  async function updateTransactionStatus(id, newStatusLower, paidDate) {
+    const row = transactions.find(x => x.id === id);
+    if (!paidDate && row?.status === 'pending' && newStatusLower === 'completed') {
+      setPayDialog({ txn: row, date: nepalTodayAd() });
+      return;
+    }
     const previous = transactions;
     setTransactions(txns => txns.map(t => t.id === id ? { ...t, status: newStatusLower } : t));
     try {
-      await api.Transaction.update(id, { status: toApiEnum(newStatusLower) });
+      await api.Transaction.update(id, { status: toApiEnum(newStatusLower), ...(paidDate ? { paidDate } : {}) });
     } catch (err) {
       setTransactions(previous);
       toast.error(err?.response?.data?.message || t('transactions.failedToUpdateStatus', { defaultValue: 'Failed to update status.' }));
@@ -274,7 +383,7 @@ export default function Transactions() {
     const a = t.amount || 0;
     if (t.category === 'transfer') return t.type === 'cash' ? a : t.type === 'bank' ? -a : 0;
     if (t.type !== 'cash') return 0;
-    return ['income', 'investment'].includes(t.category) ? a : -a;
+    return ['income', 'investment', 'sales'].includes(t.category) ? a : -a;
   };
   const cashBalance = transactions.filter(t => t.status === 'completed').reduce((sum, t) => sum + cashDelta(t), 0);
   const bankTotal = bankAccounts.reduce((sum, b) => sum + (b.current_balance || 0), 0);
@@ -304,7 +413,11 @@ export default function Transactions() {
     investment: t('transactions.kindInvestment', { defaultValue: 'Owner adds money' }),
     'hand-outs': t('transactions.kindHandOuts', { defaultValue: 'Owner takes money' }),
     transfer: t('transactions.kindTransfer', { defaultValue: 'Cash ↔ Bank' }),
+    purchase: t('transactions.kindPurchase', { defaultValue: 'Purchase Account' }),
+    sales: t('transactions.kindSales', { defaultValue: 'Sales Account' }),
   };
+  // The chips in the form: the three main ones read as accounts.
+  const chipLabels = { ...categoryLabels, expense: t('transactions.kindExpenseAccount', { defaultValue: 'Expense Account' }) };
   const bankAccountTypeLabels = {
     current: t('transactions.bankTypeCurrent', { defaultValue: 'Current' }),
     savings: t('transactions.bankTypeSavings', { defaultValue: 'Savings' }),
@@ -332,7 +445,13 @@ export default function Transactions() {
     : payMethod === 'cash' ? t('transactions.acctCash', { defaultValue: 'Cash in Hand' }) : t('transactions.acctBank', { defaultValue: 'Bank Account' });
   const later = FLOW_KINDS.includes(form.kind) && form.status === 'pending';
   const acctName = form.account_name.trim();
+  const chequeAccount = form.kind === 'sales'
+    ? t('transactions.acctChequesInHand', { defaultValue: 'Cheques in Hand' })
+    : t('transactions.acctChequesIssued', { defaultValue: 'Cheques Issued (not cleared)' });
+  const partyMoney = payMethod === 'cheque' ? chequeAccount : payMethod === 'cash' ? t('transactions.acctCash', { defaultValue: 'Cash in Hand' }) : t('transactions.acctBank', { defaultValue: 'Bank Account' });
   const preview = {
+    purchase: [t('transactions.acctPayable', { defaultValue: 'Accounts Payable' }), partyMoney],
+    sales: [partyMoney, t('transactions.acctReceivable', { defaultValue: 'Accounts Receivable' })],
     expense: [acctName || t('transactions.acctGeneralExpenses', { defaultValue: 'General Expenses' }), later ? t('transactions.acctPayable', { defaultValue: 'Accounts Payable' }) : moneyAccount],
     income: [later ? t('transactions.acctReceivable', { defaultValue: 'Accounts Receivable' }) : moneyAccount, acctName || t('transactions.acctOtherIncome', { defaultValue: 'Other Income' })],
     investment: [moneyAccount, t('transactions.acctCapital', { defaultValue: "Owner's Capital" })],
@@ -362,16 +481,35 @@ export default function Transactions() {
     // outflow) — now split across two columns instead of a +/- prefix on one.
     // Money out (expense, drawings, old purchase-type entries) vs money in.
     { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => (
-      ['expense', 'hand-outs'].includes(row.category) || (row.category === 'transfer' && row.type === 'bank') ? (
+      ['expense', 'hand-outs', 'purchase'].includes(row.category) || (row.category === 'transfer' && row.type === 'bank') ? (
         <span className="font-semibold font-mono text-red-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
     { key: 'credit', label: t('transactions.colMoneyIn', { defaultValue: 'In' }), render: (row) => (
-      ['income', 'investment'].includes(row.category) || (row.category === 'transfer' && row.type === 'cash') ? (
+      ['income', 'investment', 'sales'].includes(row.category) || (row.category === 'transfer' && row.type === 'cash') ? (
         <span className="font-semibold font-mono text-green-600">NPR {(row.amount || 0).toLocaleString()}</span>
       ) : <span className="text-muted-foreground text-xs">—</span>
     )},
-    { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => (
+    { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => row.partyPayment ? (
+      // A vendor / client payment: its status follows its cheque (Cheques page).
+      <div className="flex items-center gap-1.5">
+        <Badge variant="outline" className={row.status === 'cancelled' ? 'text-red-600' : row.status === 'pending' ? 'text-amber-700' : 'text-green-700'}>
+          {row.status === 'cancelled'
+            ? t('partyPay.bounced', { defaultValue: 'Cheque bounced' })
+            : row.status === 'pending' ? t('partyPay.chequePending', { defaultValue: 'Cheque not cleared' }) : statusLabels.completed}
+        </Badge>
+        {row.partyPayment.attachments?.length > 0 && (
+          <a href={fileUrl(row.partyPayment.attachments[0])} target="_blank" rel="noopener noreferrer" title={t('partyPay.receipt', { defaultValue: 'Receipt' })} onClick={e => e.stopPropagation()}>
+            <Paperclip className="w-3.5 h-3.5 text-muted-foreground hover:text-primary" />
+          </a>
+        )}
+        {canDeleteFinancialRecords && !row.partyPayment.voided && (
+          <button type="button" aria-label={t('partyPay.delete', { defaultValue: 'Delete payment' })} onClick={e => { e.stopPropagation(); setRemoving(row); }}>
+            <Trash2 className="w-3.5 h-3.5 text-muted-foreground hover:text-destructive" />
+          </button>
+        )}
+      </div>
+    ) : (
       <select
         value={row.status}
         onClick={e => e.stopPropagation()}
@@ -548,9 +686,11 @@ export default function Transactions() {
                           className="pl-8 h-9 text-sm"
                           placeholder={t('transactions.bankNamePlaceholder', { defaultValue: 'e.g. Nepal Investment Bank' })}
                           value={bankForm.bank_name}
+                          aria-invalid={bankReq.invalid('bank', !bankForm.bank_name?.trim())}
                           onChange={e => setBankForm({ ...bankForm, bank_name: e.target.value })}
                         />
                       </div>
+                      <RequiredNote show={bankReq.invalid('bank', !bankForm.bank_name?.trim())} />
                     </div>
 
                     {/* Account Type chips */}
@@ -665,9 +805,11 @@ export default function Transactions() {
                           className="pl-8 h-9 text-sm"
                           placeholder={t('transactions.accountNumberPlaceholder', { defaultValue: 'Account number' })}
                           value={bankForm.account_number}
+                          aria-invalid={bankReq.invalid('account', !bankForm.account_number?.trim())}
                           onChange={e => setBankForm({ ...bankForm, account_number: e.target.value })}
                         />
                       </div>
+                      <RequiredNote show={bankReq.invalid('account', !bankForm.account_number?.trim())} />
                     </div>
 
                     {/* Portal URL */}
@@ -729,7 +871,7 @@ export default function Transactions() {
 
                 <DialogFooter className="mt-4">
                   <Button variant="outline" onClick={() => setShowAddBank(false)}>{t('transactions.cancel', { defaultValue: 'Cancel' })}</Button>
-                  <Button onClick={createBankAccount} disabled={!bankForm.bank_name || !bankForm.account_number}>{t('transactions.addAccount', { defaultValue: 'Add Account' })}</Button>
+                  <Button onClick={createBankAccount}>{t('transactions.addAccount', { defaultValue: 'Add Account' })}</Button>
                 </DialogFooter>
               </DialogContent>
             </Dialog>
@@ -786,33 +928,50 @@ export default function Transactions() {
                     inputMode="decimal"
                     className="rounded-l-none h-11 text-lg font-semibold flex-1"
                     value={form.amount}
+                    aria-invalid={req.invalid('amount', noAmount)}
                     onChange={e => setForm({ ...form, amount: e.target.value })}
                     placeholder="0.00"
                   />
                 </div>
+                <RequiredNote show={req.invalid('amount', noAmount)} />
               </div>
 
               {/* What is it? */}
               <div>
                 <Label className="text-xs font-medium">{t('transactions.whatIsIt', { defaultValue: 'What is it?' })}</Label>
                 <div className="flex flex-wrap gap-1.5 mt-1">
-                  {KINDS.map(c => (
+                  {[...KINDS, ...(showMore || MORE_KINDS.some(c => c.v === form.kind) ? MORE_KINDS : [])].map(c => (
                     <button
                       key={c.v}
                       type="button"
                       onClick={() => selectKind(c.v)}
                       className={`sel-chip text-xs px-3 py-1.5 rounded-md ${form.kind === c.v ? c.active + ' border-2' : c.color + ' border opacity-70'}`}
                     >
-                      {categoryLabels[c.v]}
+                      {chipLabels[c.v]}
                     </button>
                   ))}
+                  {!MORE_KINDS.some(c => c.v === form.kind) && (
+                    <button type="button" onClick={() => setShowMore(v => !v)} className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-0.5 px-1">
+                      {showMore ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      {showMore ? t('transactions.less', { defaultValue: 'Less' }) : t('transactions.more', { defaultValue: 'More' })}
+                    </button>
+                  )}
                 </div>
                 <p className="mt-1.5 rounded-md bg-blue-50 px-2 py-1 text-[11px] text-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
-                  {t('transactions.billHint', { defaultValue: 'Buying or selling goods, or a bill with VAT / TDS? Use Purchase or Sales — they handle tax and stock. This is for money with no bill.' })}
+                  {PARTY_KINDS.includes(form.kind)
+                    ? (form.kind === 'purchase'
+                      ? t('transactions.purchaseHint', { defaultValue: 'Money paid to a vendor for their bills or opening balance. The bill itself is made in Purchase.' })
+                      : t('transactions.salesHint', { defaultValue: 'Money received from a client for their bills or opening balance. The bill itself is made in Sales.' }))
+                    : t('transactions.billHint', { defaultValue: 'Buying or selling goods, or a bill with VAT / TDS? Use Purchase or Sales — they handle tax and stock. This is for money with no bill.' })}
                 </p>
               </div>
 
+              {PARTY_KINDS.includes(form.kind) && (
+                <PartyPaymentFields kind={form.kind} form={form} setForm={setForm} req={req} />
+              )}
+
               {/* Description */}
+              {!PARTY_KINDS.includes(form.kind) && (
               <div>
                 <Label className="text-xs font-medium">{t('transactions.descriptionRequired', { defaultValue: 'Description *' })}</Label>
                 <div className="relative mt-1">
@@ -821,10 +980,13 @@ export default function Transactions() {
                     className="pl-8 h-9 text-sm"
                     placeholder={t('transactions.descriptionPlaceholder', { defaultValue: 'What is this for?' })}
                     value={form.description}
+                    aria-invalid={req.invalid('description', !form.description?.trim())}
                     onChange={e => setForm({ ...form, description: e.target.value })}
                   />
                 </div>
+                <RequiredNote show={req.invalid('description', !form.description?.trim())} />
               </div>
+              )}
 
               {/* Expense / income account */}
               {FLOW_KINDS.includes(form.kind) && (
@@ -855,7 +1017,7 @@ export default function Transactions() {
               )}
 
               {/* Paid to / received from */}
-              {form.kind !== 'transfer' && (
+              {form.kind !== 'transfer' && !PARTY_KINDS.includes(form.kind) && (
                 <div>
                   <Label className="text-xs font-medium">
                     {['expense', 'hand-outs'].includes(form.kind)
@@ -1023,6 +1185,19 @@ export default function Transactions() {
                 </div>
               )}
 
+              {/* Receipt photos → Memo → Supporting Documents */}
+              {PARTY_KINDS.includes(form.kind) && (
+                <div className="pt-1">
+                  <Label className="text-xs font-medium">{t('partyPay.receipts', { defaultValue: 'Receipt images' })}</Label>
+                  <FileAttachmentZone
+                    files={form.attachments || []}
+                    onChange={(files) => setForm(f => ({ ...f, attachments: files }))}
+                    label={t('partyPay.receiptsHint', { defaultValue: 'Attach photos of the receipt — kept in Memo → Supporting Documents' })}
+                    className="mt-1"
+                  />
+                </div>
+              )}
+
               {/* cash: nothing extra */}
             </motion.div>
           </div>
@@ -1031,10 +1206,66 @@ export default function Transactions() {
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('transactions.cancel', { defaultValue: 'Cancel' })}</Button>
             <Button
               onClick={createTransaction}
-              disabled={!form.amount || !form.description}
             >
               {t('transactions.save', { defaultValue: 'Save' })}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!payDialog} onOpenChange={o => { if (!o) setPayDialog(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{payDialog?.txn?.category === 'income'
+              ? t('transactions.receivedOn', { defaultValue: 'When was it received?' })
+              : t('transactions.paidOn', { defaultValue: 'When was it paid?' })}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              {payDialog?.txn?.description || payDialog?.txn?.party_name} — NPR {Number(payDialog?.txn?.amount || 0).toLocaleString()}
+            </p>
+            <Input
+              type="date"
+              value={payDialog?.date || ''}
+              min={payDialog?.txn?.date_ad?.slice(0, 10)}
+              max={nepalTodayAd()}
+              onChange={e => setPayDialog(d => ({ ...d, date: e.target.value }))}
+            />
+            {payDialog?.date && <p className="text-xs text-muted-foreground">{adToBs(payDialog.date).formatted} BS</p>}
+            <p className="text-[11px] text-muted-foreground">
+              {payDialog?.txn?.category === 'income'
+                ? t('transactions.receivedOnHint', { defaultValue: 'The income stays on its own date; the money comes into Cash / Bank on this day.' })
+                : t('transactions.paidOnHint', { defaultValue: 'The expense stays on its own date; the money leaves Cash / Bank on this day.' })}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPayDialog(null)}>{t('transactions.cancel', { defaultValue: 'Cancel' })}</Button>
+            <Button
+              disabled={!payDialog?.date}
+              onClick={() => { const { txn, date } = payDialog; setPayDialog(null); updateTransactionStatus(txn.id, 'completed', date); }}
+            >
+              {payDialog?.txn?.category === 'income'
+                ? t('transactions.markReceived', { defaultValue: 'Mark received' })
+                : t('transactions.markPaid', { defaultValue: 'Mark paid' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!removing} onOpenChange={o => { if (!o) setRemoving(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t('partyPay.deleteTitle', { defaultValue: 'Delete this payment?' })}</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            {removing?.party_name} — NPR {Number(removing?.amount || 0).toLocaleString()} ({removing?.description})
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {t('partyPay.deleteHint', { defaultValue: 'The bills it paid are owed again, and its ledger entries, cheque and receipt are removed.' })}
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoving(null)}>{t('transactions.cancel', { defaultValue: 'Cancel' })}</Button>
+            <Button variant="destructive" onClick={() => removePartyPayment(removing)}>{t('partyPay.delete', { defaultValue: 'Delete payment' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

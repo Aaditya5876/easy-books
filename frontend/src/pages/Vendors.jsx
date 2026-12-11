@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useRequiredFields, RequiredNote } from '@/lib/useRequiredFields';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { api } from '@/api/adapter';
@@ -44,6 +45,10 @@ export default function Vendors() {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [editVendor, setEditVendor] = useState(null);
+  // An empty name turns red when Save is pressed (fresh each time a form opens).
+  const req = useRequiredFields();
+  const editOpen = !!editVendor;
+  useEffect(() => { if (showAdd || editOpen) req.reset(); }, [showAdd, editOpen]);
   const [importOpen, setImportOpen] = useState(false);
   const [statementFor, setStatementFor] = useState(null); // vendor whose statement is open
 
@@ -61,6 +66,7 @@ export default function Vendors() {
   // The opening balance (already owed to this vendor) is posted to the ledger
   // by the server: Cr Accounts Payable.
   async function addVendor() {
+    if (!req.check({ name: !form.name?.trim() })) return;
     try {
       await api.Vendor.create({
         ...form,
@@ -77,6 +83,7 @@ export default function Vendors() {
   }
 
   async function updateVendor() {
+    if (!req.check({ name: !editVendor?.name?.trim() })) return;
     try {
       const { balance: _balance, ...vendor } = editVendor;
       await api.Vendor.update(editVendor.id, {
@@ -176,8 +183,9 @@ export default function Vendors() {
                 <Label className="text-xs font-medium">{t('vendors.vendorNameRequired', { defaultValue: 'Vendor Name *' })}</Label>
                 <div className="relative">
                   <Building2 className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
-                  <Input className="pl-8 h-9 text-sm" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+                  <Input className="pl-8 h-9 text-sm" value={form.name} aria-invalid={req.invalid('name', !form.name?.trim())} onChange={e => setForm({ ...form, name: e.target.value })} />
                 </div>
+                <RequiredNote show={req.invalid('name', !form.name?.trim())} />
               </div>
 
               <div className="space-y-1">
@@ -270,7 +278,7 @@ export default function Vendors() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowAdd(false)}>{t('vendors.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={addVendor} disabled={!form.name}>{t('vendors.addVendor', { defaultValue: 'Add Vendor' })}</Button>
+            <Button onClick={addVendor}>{t('vendors.addVendor', { defaultValue: 'Add Vendor' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -302,8 +310,9 @@ export default function Vendors() {
                   <Label className="text-xs font-medium">{t('vendors.vendorNameRequired', { defaultValue: 'Vendor Name *' })}</Label>
                   <div className="relative">
                     <Building2 className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
-                    <Input className="pl-8 h-9 text-sm" value={editVendor.name} onChange={e => setEditVendor({ ...editVendor, name: e.target.value })} />
+                    <Input className="pl-8 h-9 text-sm" value={editVendor.name} aria-invalid={req.invalid('name', !editVendor.name?.trim())} onChange={e => setEditVendor({ ...editVendor, name: e.target.value })} />
                   </div>
+                  <RequiredNote show={req.invalid('name', !editVendor.name?.trim())} />
                 </div>
 
                 <div className="space-y-1">
@@ -397,7 +406,7 @@ export default function Vendors() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditVendor(null)}>{t('vendors.cancel', { defaultValue: 'Cancel' })}</Button>
-            {canEdit && <Button onClick={updateVendor} disabled={!editVendor?.name}>{t('vendors.saveChanges', { defaultValue: 'Save Changes' })}</Button>}
+            {canEdit && <Button onClick={updateVendor}>{t('vendors.saveChanges', { defaultValue: 'Save Changes' })}</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>

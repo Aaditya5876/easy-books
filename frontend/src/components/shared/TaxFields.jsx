@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { PAYMENT_METHODS, round2 } from '@/lib/bills';
 import { paymentMethodLabel } from './PayNowSection';
+import { BankAccountSelect, useBankAccounts } from './BankAccountSelect';
 
 const npr = (n) => `NPR ${round2(n).toLocaleString()}`;
 
@@ -74,7 +75,7 @@ export function TdsField({ kind, value, onChange, tds, total }) {
 
 // Import: customs duty and VAT paid at customs, from the customs declaration
 // (Pragyapan Patra). value: { enabled, duty, vat, declaration_number, method }.
-export const EMPTY_CUSTOMS = { enabled: false, duty: '', vat: '', declaration_number: '', method: 'BANK_TRANSFER' };
+export const EMPTY_CUSTOMS = { enabled: false, duty: '', vat: '', declaration_number: '', method: 'BANK_TRANSFER', bank_account_id: '' };
 
 export function customsError(value) {
   if (!value?.enabled) return null;
@@ -85,6 +86,17 @@ export function customsError(value) {
   return null;
 }
 
+// Inside the Import box the customs fields are always shown: empty = none paid yet.
+export function importCustomsError(value) {
+  if (!value || (num0(value.duty) === 0 && num0(value.vat) === 0)) return null;
+  return customsError({ ...value, enabled: true });
+}
+export function importCustomsPayload(value) {
+  if (!value || (num0(value.duty) === 0 && num0(value.vat) === 0)) return undefined;
+  return customsPayload({ ...value, enabled: true });
+}
+const num0 = (v) => (v === '' || v === undefined || v === null ? 0 : Number(v) || 0);
+
 export function customsPayload(value) {
   if (!value?.enabled || customsError(value)) return undefined;
   return {
@@ -92,20 +104,26 @@ export function customsPayload(value) {
     vat: round2(value.vat || 0),
     ...(value.declaration_number.trim() ? { declarationNumber: value.declaration_number.trim() } : {}),
     paymentMethod: value.method,
+    // The bank customs was paid from (its balance goes down, not a shared "Bank").
+    ...(value.method !== 'CASH' && value.bank_account_id ? { bankAccountId: value.bank_account_id } : {}),
   };
 }
 
-export function CustomsSection({ value, onChange }) {
+// embedded: inside the Import (CIF) box — no switch of its own, fields always shown.
+export function CustomsSection({ value, onChange, embedded = false }) {
   const { t } = useTranslation();
+  const banks = useBankAccounts();
   const set = (patch) => onChange({ ...value, ...patch });
-  const error = customsError(value);
+  const error = embedded ? importCustomsError(value) : customsError(value);
   return (
-    <div className="rounded-lg border p-2.5 space-y-2">
-      <div className="flex items-center gap-3">
-        <Switch checked={value.enabled} onCheckedChange={(enabled) => set({ enabled })} />
-        <Label className="text-sm">{t('bills.customsToggle', { defaultValue: 'Import — customs paid' })}</Label>
-      </div>
-      {value.enabled && (
+    <div className={embedded ? 'space-y-2' : 'rounded-lg border p-2.5 space-y-2'}>
+      {!embedded && (
+        <div className="flex items-center gap-3">
+          <Switch checked={value.enabled} onCheckedChange={(enabled) => set({ enabled })} />
+          <Label className="text-sm">{t('bills.customsToggle', { defaultValue: 'Import — customs paid' })}</Label>
+        </div>
+      )}
+      {(embedded || value.enabled) && (
         <>
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -129,6 +147,15 @@ export function CustomsSection({ value, onChange }) {
                 </SelectContent>
               </Select>
             </div>
+            {value.method !== 'CASH' && (
+              <BankAccountSelect
+                className="col-span-2"
+                banks={banks}
+                value={value.bank_account_id || ''}
+                onChange={(id) => onChange({ ...value, bank_account_id: id })}
+                label={t('banks.paidFrom', { defaultValue: 'Paid from' })}
+              />
+            )}
           </div>
           <p className="text-[11px] text-muted-foreground">
             {t('bills.customsHint', { defaultValue: 'Enter the amounts from your customs declaration. Duty is added to the cost of the goods; VAT paid at customs is claimable like purchase VAT. The supplier is still owed only the bill.' })}

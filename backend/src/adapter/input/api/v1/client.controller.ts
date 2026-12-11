@@ -24,8 +24,9 @@ export class ClientController {
   @Get(':id/statement')
   @ApiOperation({ summary: 'Client statement: opening balance, bills, payments and returns with a running balance' })
   @ApiQuery({ name: 'companyId', required: true })
-  statement(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.statement(id, companyId);
+  statement(@Param('id') id: string, @Query('companyId') companyId: string, @Query('dateFrom') dateFrom?: string, @Query('dateTo') dateTo?: string) {
+    // Optional period (e.g. a fiscal year): earlier lines become "Balance brought forward".
+    return this.service.statement(id, companyId, { dateFrom, dateTo });
   }
 
   @Get(':id')

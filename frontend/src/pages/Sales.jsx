@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
+import { salesApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { adToBs, getCurrentFiscalYear } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
@@ -11,13 +12,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
 } from "@/components/ui/dialog";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { Plus, Trash2, Receipt } from 'lucide-react';
+import { Plus, Trash2, Receipt, Printer } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import { SmartNumberInput } from "@/components/ui/smart-number-input";
@@ -28,13 +30,19 @@ import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { toast } from 'sonner';
 import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
 import { TdsField, EMPTY_TDS, tdsRateOf, tdsError } from '../components/shared/TaxFields';
+// CIF / import-export is hidden for now (to be released later) — restore the TradeSection import with the box below.
+// import TradeSection from '../components/shared/TradeFields';
+import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradePayload, tradeRate } from '../components/shared/TradeFields';
 import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
 import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
+import { printInvoice } from '@/lib/printQuotation';
+import { invoiceLabels } from '@/lib/printLabels';
 import { prefillParty } from '@/lib/tasks';
+import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -42,7 +50,10 @@ const EMPTY_FORM = {
   client_id: '', // saved client picked from the dropdown
   client_name: '', client_contact: '', client_address: '', client_pan: '',
   invoice_number: '', is_vat: false,
+  // Ticked: the invoice number is typed by hand (e.g. a printed bill book) instead of the next in the series.
+  manual_invoice: false, manual_invoice_number: '',
   tds: { ...EMPTY_TDS }, // TDS the customer keeps back when paying
+  trade: { ...EMPTY_TRADE }, // Export: currency, rate, declaration, costs we pay
   pay_now: { ...EMPTY_PAY_NOW }, // Udharo / Received in full / Part received
   date_ad: new Date().toISOString().split('T')[0],
   due_date: '',
@@ -128,6 +139,12 @@ export default function Sales() {
     setShowNew(true);
   }
 
+  // Fields left empty turn red when Save is pressed (fresh each time the form opens).
+  const req = useRequiredFields();
+  useEffect(() => { if (showNew) req.reset(); }, [showNew]);
+  const lines = missingLines(form.items, form.labor_items);
+  const noManualNumber = form.manual_invoice && !form.manual_invoice_number.trim();
+
   function selectClientFromDropdown(clientId) {
     const cl = clients.find(x => x.id === clientId);
     if (cl) {
@@ -196,15 +213,11 @@ export default function Sales() {
   }
 
   async function createOrder(shouldPrint = false) {
+    if (!req.check({ client: !form.client_name.trim(), date: !form.date_ad, items: lines.any, invoice: noManualNumber })) return;
     const entryDate = form.date_ad || new Date().toISOString().split('T')[0];
     const bsDate = adToBs(new Date(entryDate));
-    const totalLabor = form.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0);
-    const itemsSubtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0);
-    const subtotal = itemsSubtotal + totalLabor;
-    const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
-    const tdsRate = tdsRateOf(form.tds);
-    const netTotal = round2(subtotal + vatAmount - billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRate }));
-    if (tdsError(form.tds)) {
+    const tdsRate = exported ? 0 : tdsRateOf(form.tds);
+    if (tdsError(form.tds) || tradeError(form.trade)) {
       toast.error(t('bills.fixTax', { defaultValue: 'Check the TDS / customs details' }));
       return;
     }
@@ -213,6 +226,8 @@ export default function Sales() {
       return;
     }
 
+    // Opened on the click itself — a pop-up opened after the save could be blocked.
+    const printWin = shouldPrint ? window.open('', '_blank') : null;
     setSaving(true);
     // The invoice number is given by the server; print the one it saved.
     let savedSale = null;
@@ -241,10 +256,13 @@ export default function Sales() {
         items: form.items.map(i => ({ ...i, unit: i.unit || UNITS[0] })),
         work_description: form.labor_items.map(li => li.description).filter(Boolean).join('; '),
         labor_charges: totalLabor,
-        is_vat: form.is_vat,
+        // An export is zero-rated (no VAT).
+        is_vat: exported ? false : form.is_vat,
+        trade: tradePayload(form.trade, 'sales'),
         notes: form.notes,
         // Saved by the backend as a linked Sales Bill (Memo → Sales Bills).
         attachments: form.attachments,
+        ...(form.manual_invoice ? { manual_invoice_number: form.manual_invoice_number.trim() } : {}),
         subtotal,
         vat_amount: vatAmount,
         total_amount: subtotal + vatAmount,
@@ -252,6 +270,7 @@ export default function Sales() {
       saveKey.renew();
       toast.success(t('sales.saved', { defaultValue: 'Sale saved' }));
     } catch (err) {
+      printWin?.close();
       toast.error(apiErrorMessage(err, t('sales.saveFailed', { defaultValue: 'Could not save the sale' })));
       return;
     } finally {
@@ -269,55 +288,19 @@ export default function Sales() {
     setShowNew(false);
     loadData();
 
-    if (shouldPrint) {
-      const savedInvoiceNo = savedSale?.invoice_number || savedSale?.invoiceNumber || '';
-      const savedDueDate = form.pay_now.mode !== 'FULL' ? form.due_date : '';
-      const total = subtotal + vatAmount;
-      const win = window.open('', '_blank');
-      const printLabels = {
-        invoiceTitle: form.is_vat ? t('sales.printTaxInvoice', { defaultValue: 'TAX INVOICE' }) : t('sales.printInvoice', { defaultValue: 'INVOICE' }),
-        invoiceNo: t('sales.printInvoiceNo', { defaultValue: 'Invoice #:' }),
-        date: t('sales.printDate', { defaultValue: 'Date:' }),
-        due: t('sales.printDue', { defaultValue: 'Due:' }),
-        client: t('sales.printClient', { defaultValue: 'Client:' }),
-        panVat: t('sales.printPanVat', { defaultValue: 'PAN/VAT:' }),
-        work: t('sales.printWork', { defaultValue: 'Work:' }),
-        colNo: t('sales.printColNo', { defaultValue: '#' }),
-        colDescription: t('sales.printColDescription', { defaultValue: 'Description' }),
-        colQty: t('sales.printColQty', { defaultValue: 'Qty' }),
-        colUnitPrice: t('sales.printColUnitPrice', { defaultValue: 'Unit Price' }),
-        colTotal: t('sales.printColTotal', { defaultValue: 'Total' }),
-        labor: t('sales.printLabor', { defaultValue: 'Labor:' }),
-        vatLine: t('sales.printVatLine', { defaultValue: 'VAT (13%):' }),
-        total: t('sales.printTotal', { defaultValue: 'TOTAL:' }),
-        taxInvoiceFooter: t('sales.printTaxInvoiceFooter', { defaultValue: 'Tax Invoice' }),
-        notes: t('sales.printNotes', { defaultValue: 'Notes:' }),
-      };
-      win.document.write(`<html><head><title>Invoice ${savedInvoiceNo}</title><style>
-        body{font-family:sans-serif;padding:32px;color:#111}h1{font-size:22px;margin:0}
-        table{width:100%;border-collapse:collapse;margin-top:16px}
-        th,td{border:1px solid #ddd;padding:8px;text-align:left;font-size:13px}
-        th{background:#f5f5f5}.meta{font-size:13px;color:#555;margin-top:4px}
-        .header{display:flex;justify-content:space-between;margin-bottom:24px}
-      </style></head><body>
-      <div class='header'>
-        <div><h1>${printLabels.invoiceTitle}</h1><div class='meta'>${printLabels.invoiceNo} <b>${savedInvoiceNo}</b></div><div class='meta'>${printLabels.date} ${entryDate} | BS: ${bsDate.formatted}</div>${savedDueDate ? `<div class='meta'>${printLabels.due} ${savedDueDate}</div>` : ''}</div>
-        <div style='text-align:right'><div class='meta'>${printLabels.client} <b>${form.client_name}</b></div><div class='meta'>${form.client_contact || ''}</div><div class='meta'>${form.client_address || ''}</div>${form.client_pan ? `<div class='meta'>${printLabels.panVat} ${form.client_pan}</div>` : ''}</div>
-      </div>
-      ${form.labor_items.some(li => li.description) ? `<div class='meta' style='margin-bottom:12px'>${printLabels.work} ${form.labor_items.map(li => li.description).filter(Boolean).join('; ')}</div>` : ''}
-      <table><thead><tr><th>${printLabels.colNo}</th><th>${printLabels.colDescription}</th><th>${printLabels.colQty}</th><th>${printLabels.colUnitPrice}</th><th>${printLabels.colTotal}</th></tr></thead><tbody>
-        ${form.items.map((item, i) => `<tr><td>${i + 1}</td><td>${item.description || '-'}</td><td>${item.quantity}</td><td>NPR ${(item.unit_price || 0).toLocaleString()}</td><td>NPR ${(item.total || 0).toLocaleString()}</td></tr>`).join('')}
-      </tbody></table>
-      <div style='margin-top:16px;text-align:right'>
-        ${totalLabor > 0 ? `<div class='meta'>${printLabels.labor} NPR ${totalLabor.toLocaleString()}</div>` : ''}
-        ${form.is_vat ? `<div class='meta'>${printLabels.vatLine} NPR ${vatAmount.toLocaleString()}</div>` : ''}
-        <div style='font-weight:bold;font-size:15px;margin-top:8px'>${printLabels.total} NPR ${total.toLocaleString()}</div>
-        ${form.is_vat ? `<div class='meta'>${printLabels.taxInvoiceFooter}</div>` : ''}
-      </div>
-      ${form.notes ? `<div class='meta' style='margin-top:16px;padding-top:12px;border-top:1px solid #eee'>${printLabels.notes} ${form.notes}</div>` : ''}
-      </body></html>`);
-      win.document.close();
-      win.print();
+    // The customer's copy, from the saved bill, in the company's print design.
+    if (shouldPrint && savedSale?.id) printBill(savedSale.id, { win: printWin });
+  }
+
+  // Print / PDF a saved bill. A reprint (from the list) is marked COPY.
+  async function printBill(id, { copy = false, win } = {}) {
+    const w = win || window.open('', '_blank');
+    try {
+      const { data } = await salesApi.print(id);
+      printInvoice(data, invoiceLabels(t), { copy, win: w });
+    } catch (err) {
+      w?.close();
+      toast.error(apiErrorMessage(err, t('sales.printFailed', { defaultValue: 'Could not open the bill' })));
     }
   }
 
@@ -329,12 +312,17 @@ export default function Sales() {
     (!colFilters.status || billStatusLabel(t, o).toLowerCase().includes(colFilters.status.toLowerCase()))
   );
 
-  const totalLabor = form.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0);
-  const itemsSubtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0);
+  // Export priced in a foreign currency: item prices are in it, totals in NPR.
+  const exported = form.trade.enabled;
+  const foreign = isForeign(form.trade);
+  const totalLabor = foreign ? 0 : form.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0);
+  const foreignSubtotal = round2(form.items.reduce((sum, i) => sum + (i.total || 0), 0));
+  const itemsSubtotal = round2(nprLineTotals(form.items, form.trade).reduce((s, x) => s + x, 0));
   const subtotal = itemsSubtotal + totalLabor;
-  const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
-  // A customer who keeps back TDS pays the total less the TDS.
-  const tdsAmount = billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
+  const vatAmount = form.is_vat && !exported ? subtotal * 0.13 : 0;
+  // A customer who keeps back TDS pays the total less the TDS (none on an export).
+  const tdsAmount = exported ? 0 : billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
+  const exportCosts = chargesTotal(form.trade);
   const netTotal = round2(subtotal + vatAmount - tdsAmount);
   // The picked client's terms and credit limit against what they'd owe after this bill.
   const pickedClient = form.client_id ? clients.find(c => c.id === form.client_id) : null;
@@ -363,6 +351,12 @@ export default function Sales() {
     { key: 'status', label: t('sales.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('bills.statusFilterPlaceholder', { defaultValue: 'e.g. unpaid' }), render: (row) => <div><BillStatusBadge bill={row} /><BillDueDate bill={row} /></div> },
     { key: 'actions', label: '', render: (row) => (
       <div className="flex items-center justify-end gap-1">
+        <Button
+          size="icon" variant="ghost" className="h-7 w-7"
+          title={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
+          aria-label={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
+          onClick={(e) => { e.stopPropagation(); printBill(row.id, { copy: true }); }}
+        ><Printer className="w-3.5 h-3.5" /></Button>
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
           <Button size="sm" variant="outline" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setPaymentBillId(row.id); }}>
             {t('bills.receivePayment', { defaultValue: 'Receive Payment' })}
@@ -464,7 +458,8 @@ export default function Sales() {
                   />
                   <div>
                     <Label className="text-xs">{t('sales.clientNameRequired', { defaultValue: 'Client Name *' })}</Label>
-                    <Input value={form.client_name} onChange={e => setForm({ ...form, client_name: e.target.value })} placeholder={t('sales.clientNamePlaceholder', { defaultValue: 'Full name or business name' })} />
+                    <Input value={form.client_name} aria-invalid={req.invalid('client', !form.client_name.trim())} onChange={e => setForm({ ...form, client_name: e.target.value })} placeholder={t('sales.clientNamePlaceholder', { defaultValue: 'Full name or business name' })} />
+                    <RequiredNote show={req.invalid('client', !form.client_name.trim())} />
                   </div>
                   <div>
                     <Label className="text-xs">{t('sales.contact', { defaultValue: 'Contact' })} <span className="text-muted-foreground">({t('sales.optional', { defaultValue: 'optional' })})</span></Label>
@@ -487,14 +482,35 @@ export default function Sales() {
                 <div className="space-y-3">
                   <div>
                     <Label className="text-xs">{t('sales.invoiceDateRequired', { defaultValue: 'Invoice Date *' })}</Label>
-                    <Input type="date" value={form.date_ad} onChange={e => setForm({ ...form, date_ad: e.target.value })} />
+                    <Input type="date" value={form.date_ad} aria-invalid={req.invalid('date', !form.date_ad)} onChange={e => setForm({ ...form, date_ad: e.target.value })} />
+                    <RequiredNote show={req.invalid('date', !form.date_ad)} />
                   </div>
                   <div>
                     <Label className="text-xs">{t('sales.invoiceNumber', { defaultValue: 'Invoice Number' })}</Label>
-                    {/* Numbered by the server in order, per fiscal year — never typed. */}
-                    <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">{t('sales.invoiceNumberAuto', { defaultValue: 'Given automatically when saved' })}</p>
+                    {/* Numbered by the server in order, per fiscal year — unless typed by hand below. */}
+                    {form.manual_invoice ? (
+                      <>
+                        <Input
+                          value={form.manual_invoice_number}
+                          maxLength={40}
+                          aria-invalid={req.invalid('invoice', noManualNumber)}
+                          onChange={e => setForm({ ...form, manual_invoice_number: e.target.value })}
+                          placeholder={t('sales.manualInvoicePlaceholder', { defaultValue: 'e.g. 0457 from your bill book' })}
+                        />
+                        <RequiredNote show={req.invalid('invoice', noManualNumber)} />
+                      </>
+                    ) : (
+                      <p className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm text-muted-foreground">{t('sales.invoiceNumberAuto', { defaultValue: 'Given automatically when saved' })}</p>
+                    )}
+                    <label className="mt-1.5 flex items-center gap-2 text-xs cursor-pointer">
+                      <Checkbox
+                        checked={form.manual_invoice}
+                        onCheckedChange={v => setForm({ ...form, manual_invoice: !!v })}
+                      />
+                      {t('sales.manualInvoice', { defaultValue: 'Enter invoice number manually' })}
+                    </label>
                   </div>
-                  {/* Only when money is still owed (udharo / part received). */}
+                  {/* Only when money is still owed (receivable / part received). */}
                   {form.pay_now.mode !== 'FULL' && (
                     <div>
                       <Label className="text-xs">{t('sales.collectBy', { defaultValue: 'Collect by (due date)' })} <span className="text-muted-foreground">({t('sales.optional', { defaultValue: 'optional' })})</span></Label>
@@ -504,20 +520,32 @@ export default function Sales() {
                 </div>
               </div>
 
-              {/* VAT Toggle */}
-              <div className="flex items-center gap-3 p-3 bg-secondary rounded-lg">
-                <Switch
-                  checked={form.is_vat}
-                  onCheckedChange={async v => {
-                    const nextInvoice = await generateInvoiceNumber(orders, v);
-                    setForm({ ...form, is_vat: v, invoice_number: nextInvoice });
-                  }}
-                />
-                <Label>{t('sales.vatBillLabel', { defaultValue: 'VAT Bill (13%)' })}</Label>
-              </div>
+              {/* VAT Toggle — an export is zero-rated */}
+              {!exported && (
+                <div className="flex items-center gap-3 p-3 bg-secondary rounded-lg">
+                  <Switch
+                    checked={form.is_vat}
+                    onCheckedChange={async v => {
+                      const nextInvoice = await generateInvoiceNumber(orders, v);
+                      setForm({ ...form, is_vat: v, invoice_number: nextInvoice });
+                    }}
+                  />
+                  <Label>{t('sales.vatBillLabel', { defaultValue: 'VAT Bill (13%)' })}</Label>
+                </div>
+              )}
 
-              {/* TDS the customer keeps back (e.g. a company paying for a service) */}
-              <TdsField kind="sales" value={form.tds} onChange={tds => setForm(f => ({ ...f, tds }))} tds={tdsAmount} total={round2(subtotal + vatAmount)} />
+              {/* TDS the customer keeps back (e.g. a company paying for a service) — none on an export */}
+              {!exported && <TdsField kind="sales" value={form.tds} onChange={tds => setForm(f => ({ ...f, tds }))} tds={tdsAmount} total={round2(subtotal + vatAmount)} />}
+
+              {/* Export: hidden for now — to be released later. Uncomment (and the TradeSection
+                  import at the top) to bring it back; the server already supports it.
+              <TradeSection
+                kind="sales"
+                value={form.trade}
+                onChange={trade => setForm(f => ({ ...f, trade, ...(trade.enabled && !f.trade.enabled ? { is_vat: false, tds: { ...EMPTY_TDS } } : {}) }))}
+                lines={form.items}
+              />
+              */}
             </div>
 
             {/* RIGHT COLUMN — Items + Labour + Summary + Notes */}
@@ -549,19 +577,19 @@ export default function Sales() {
                       </div>
                       <div className="col-span-2">
                         {idx === 0 && <Label className="text-xs">{t('sales.description', { defaultValue: 'Description' })}</Label>}
-                        <Input value={item.description} onChange={e => updateItem(idx, 'description', e.target.value)} placeholder={t('sales.namePlaceholder', { defaultValue: 'Name' })} />
+                        <Input value={item.description} aria-invalid={req.invalid('items', lines.items[idx])} onChange={e => updateItem(idx, 'description', e.target.value)} placeholder={t('sales.namePlaceholder', { defaultValue: 'Name' })} />
                       </div>
                       <div className="col-span-1">
                         {idx === 0 && <Label className="text-xs">{t('sales.qty', { defaultValue: 'Qty' })}</Label>}
                         <SmartNumberInput value={item.quantity} onChange={e => updateItem(idx, 'quantity', parseInt(e.target.value) || 0)} />
                       </div>
                       <div className="col-span-2">
-                        {idx === 0 && <Label className="text-xs">{t('sales.unitPrice', { defaultValue: 'Unit Price' })}</Label>}
+                        {idx === 0 && <Label className="text-xs">{t('sales.unitPrice', { defaultValue: 'Unit Price' })}{foreign ? ` (${form.trade.currency})` : ''}</Label>}
                         <SmartNumberInput value={item.unit_price} onChange={e => updateItem(idx, 'unit_price', parseFloat(e.target.value) || 0)} />
                       </div>
                       <div className="col-span-2">
                         {idx === 0 && <Label className="text-xs">{t('sales.total', { defaultValue: 'Total' })}</Label>}
-                        <Input value={`NPR ${(item.total || 0).toLocaleString()}`} disabled className="font-mono" />
+                        <Input value={`${foreign ? form.trade.currency : 'NPR'} ${(item.total || 0).toLocaleString()}`} disabled className="font-mono" />
                       </div>
                       <div className="col-span-1 flex justify-end">
                         <Button size="icon" variant="ghost" onClick={() => removeItem(idx)} disabled={form.items.length <= 1}>
@@ -573,8 +601,8 @@ export default function Sales() {
                 </div>
               </div>
 
-              {/* Labour Charges */}
-              <div>
+              {/* Labour Charges (not on a foreign-currency export) */}
+              {!foreign && <div>
                 <div className="flex justify-between items-center mb-2">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t('sales.workLabourCharges', { defaultValue: 'Work / Labour Charges' })}</p>
                   <Button size="sm" variant="outline" onClick={addLaborItem}><Plus className="w-3 h-3 mr-1" />{t('sales.addRow', { defaultValue: 'Add Row' })}</Button>
@@ -584,7 +612,7 @@ export default function Sales() {
                     <div key={idx} className="grid grid-cols-12 gap-2 items-end p-3 bg-secondary/50 rounded-lg">
                       <div className="col-span-7">
                         {idx === 0 && <Label className="text-xs">{t('sales.workDescription', { defaultValue: 'Work Description' })}</Label>}
-                        <Input value={li.description} onChange={e => updateLaborItem(idx, 'description', e.target.value)} placeholder={t('sales.workDescriptionPlaceholder', { defaultValue: 'e.g. Installation, Repair...' })} />
+                        <Input value={li.description} aria-invalid={req.invalid('items', lines.labor[idx])} onChange={e => updateLaborItem(idx, 'description', e.target.value)} placeholder={t('sales.workDescriptionPlaceholder', { defaultValue: 'e.g. Installation, Repair...' })} />
                       </div>
                       <div className="col-span-3">
                         {idx === 0 && <Label className="text-xs">{t('sales.amountNpr', { defaultValue: 'Amount (NPR)' })}</Label>}
@@ -598,10 +626,16 @@ export default function Sales() {
                     </div>
                   ))}
                 </div>
-              </div>
+              </div>}
 
               {/* Summary */}
               <div className="bg-secondary rounded-lg p-4 space-y-2">
+                {foreign && (
+                  <div className="flex justify-between text-sm">
+                    <span>{t('trade.exportInvoice', { defaultValue: 'Invoice' })}</span>
+                    <span className="font-mono">{form.trade.currency} {foreignSubtotal.toLocaleString()} × {tradeRate(form.trade) || '?'}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm">
                   <span>{t('sales.itemsSubtotal', { defaultValue: 'Items Subtotal' })}</span>
                   <span className="font-mono">NPR {itemsSubtotal.toLocaleString()}</span>
@@ -633,6 +667,12 @@ export default function Sales() {
                       <span className="font-mono">NPR {netTotal.toLocaleString()}</span>
                     </div>
                   </>
+                )}
+                {exportCosts > 0 && (
+                  <div className="flex justify-between text-sm text-muted-foreground border-t pt-1.5">
+                    <span>{t('trade.paidToOthers', { defaultValue: 'Paid to others (separately)' })}</span>
+                    <span className="font-mono">NPR {exportCosts.toLocaleString()}</span>
+                  </div>
                 )}
               </div>
 
@@ -675,8 +715,8 @@ export default function Sales() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('sales.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={() => createOrder(false)} disabled={!form.client_name.trim() || saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds)} variant="secondary">{t('sales.saveSale', { defaultValue: 'Save Sale' })}</Button>
-            <Button onClick={() => createOrder(true)} disabled={!form.client_name.trim() || saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds)}>{t('sales.saveAndPrint', { defaultValue: 'Save & Print' })}</Button>
+            <Button onClick={() => createOrder(false)} disabled={saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds) || !!tradeError(form.trade)} variant="secondary">{t('sales.saveSale', { defaultValue: 'Save Sale' })}</Button>
+            <Button onClick={() => createOrder(true)} disabled={saving || !!validatePayNow(form.pay_now, netTotal) || !!tdsError(form.tds) || !!tradeError(form.trade)}>{t('sales.saveAndPrint', { defaultValue: 'Save & Print' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

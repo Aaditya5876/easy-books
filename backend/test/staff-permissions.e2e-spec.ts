@@ -18,6 +18,8 @@ describe('Staff permissions — leave privacy and the Sales/Counter tag', () => 
   let leaveTypeId: string;
   let otherEmployeeId: string;
   const today = nepalToday();
+  // Leave is for a working day: Saturday is the weekly holiday.
+  const workday = (() => { const d = new Date(`${today}T00:00:00Z`); if (d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
 
   beforeAll(async () => {
     ctx = await createTestApp();
@@ -38,7 +40,7 @@ describe('Staff permissions — leave privacy and the Sales/Counter tag', () => 
   describe('leave', () => {
     let otherRequestId: string;
     beforeAll(async () => {
-      const r = await admin.post('/api/v1/leave/requests', { employeeId: otherEmployeeId, leaveTypeId, startDate: today, endDate: today, reason: 'Hospital visit' });
+      const r = await admin.post('/api/v1/leave/requests', { employeeId: otherEmployeeId, leaveTypeId, startDate: workday, endDate: workday, reason: 'Hospital visit' });
       expect(r.status).toBe(201);
       otherRequestId = r.body.id;
     });
@@ -46,7 +48,7 @@ describe('Staff permissions — leave privacy and the Sales/Counter tag', () => 
     it("a plain STAFF login can't see, file or cancel other people's leave", async () => {
       expect((await staff.get('/api/v1/leave/requests')).status).toBe(403);
       expect((await staff.get(`/api/v1/leave/requests/${otherRequestId}`)).status).toBe(403);
-      expect((await staff.post('/api/v1/leave/requests', { employeeId: otherEmployeeId, leaveTypeId, startDate: today, endDate: today })).status).toBe(403);
+      expect((await staff.post('/api/v1/leave/requests', { employeeId: otherEmployeeId, leaveTypeId, startDate: workday, endDate: workday })).status).toBe(403);
       expect((await staff.patch(`/api/v1/leave/requests/${otherRequestId}/cancel`)).status).toBe(403);
       expect((await staff.get(`/api/v1/leave/balances/${otherEmployeeId}`)).status).toBe(403);
     });
@@ -56,7 +58,7 @@ describe('Staff permissions — leave privacy and the Sales/Counter tag', () => 
       const mine = await ctx.prisma.employee.findFirst({ where: { companyId, email: staffEmail } });
       expect(mine).not.toBeNull();
       expect((await staff.get(`/api/v1/leave/balances/${mine!.id}`)).status).toBe(200);
-      expect((await staff.post('/api/v1/leave/self/requests', { leaveTypeId, startDate: today, endDate: today, reason: 'Fever' })).status).toBe(201);
+      expect((await staff.post('/api/v1/leave/self/requests', { leaveTypeId, startDate: workday, endDate: workday, reason: 'Fever' })).status).toBe(201);
     });
 
     it('HR-tagged staff, accountants and admins manage everyone’s leave', async () => {

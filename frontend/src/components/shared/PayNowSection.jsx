@@ -35,7 +35,7 @@ export function payErrorText(t, code, { forDue = false } = {}) {
   return texts[code] || '';
 }
 
-// "Payment" block next to the bill Total: Udharo / Paid in full / Part paid.
+// "Payment" block next to the bill Total: Payable (Receivable on sales) / Paid in full / Part paid.
 // The bill's status is never picked here — it follows from what was paid.
 // kind: 'purchase' (we pay) | 'sales' (we receive).
 export default function PayNowSection({ kind, value, onChange, total }) {
@@ -48,7 +48,7 @@ export default function PayNowSection({ kind, value, onChange, total }) {
   const stillDue = Math.max(0, round2(total - paidNow));
 
   const modes = [
-    { key: 'CREDIT', label: t('bills.modeCredit', { defaultValue: 'Udharo' }), hint: isSale ? t('bills.modeCreditHintSale', { defaultValue: 'Collect later' }) : t('bills.modeCreditHint', { defaultValue: 'Pay later' }) },
+    { key: 'CREDIT', label: isSale ? t('bills.modeCreditSale', { defaultValue: 'Receivable' }) : t('bills.modeCreditPurchase', { defaultValue: 'Payable' }), hint: isSale ? t('bills.modeCreditHintSale', { defaultValue: 'Collect later' }) : t('bills.modeCreditHint', { defaultValue: 'Pay later' }) },
     { key: 'FULL', label: isSale ? t('bills.modeFullSale', { defaultValue: 'Received in full' }) : t('bills.modeFull', { defaultValue: 'Paid in full' }), hint: t('bills.modeFullHint', { defaultValue: 'Settled now' }) },
     { key: 'PARTIAL', label: isSale ? t('bills.modePartialSale', { defaultValue: 'Part received' }) : t('bills.modePartial', { defaultValue: 'Part paid' }), hint: t('bills.modePartialHint', { defaultValue: 'Rest later' }) },
   ];

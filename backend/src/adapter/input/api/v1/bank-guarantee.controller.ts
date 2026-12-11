@@ -9,7 +9,7 @@ import { RequiresModule } from '../../../../modules/decorators/requires-module.d
 @ApiTags('Bank Guarantees')
 @ApiBearerAuth()
 @Roles('ACCOUNTANT', 'ADMIN')
-@RequiresModule('FINANCE_TRANSACTIONS')
+@RequiresModule('FINANCE_ADVANCED') // Standard and up
 @Controller('api/v1/bank-guarantees')
 export class BankGuaranteeController {
   constructor(private readonly service: BankGuaranteeServiceImpl) {}

@@ -25,10 +25,10 @@ describe('quotation payload', () => {
     });
   });
 
-  it('on edit sends the job link (or null) and, once billed, only the editable bits', () => {
+  it('on edit sends the job link (or null) and, once billed, only the notes', () => {
     expect(toQuotationPayload({ ...form, task_id: '' }, { isEdit: true }).taskId).toBeNull();
     expect(toQuotationPayload({ ...form, task_id: 't1', remark: 'BILLED' }, { isEdit: true, converted: true }))
-      .toEqual({ remark: 'BILLED', description: 'Valid 30 days', validUntil: null, taskId: 't1' });
+      .toEqual({ description: 'Valid 30 days', taskId: 't1' });
   });
 
   it('an unknown remark falls back to Quoted', () => {

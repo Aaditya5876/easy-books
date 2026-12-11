@@ -12,7 +12,7 @@ import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import { LoginDTO, RegisterDTO } from '@easy-books/shared';
+import { effectiveModules, hasModule, LoginDTO, RegisterDTO } from '@easy-books/shared';
 import { IAuthService, AuthTokens } from '../../domain/services/auth.service';
 import { IUserRepository, USER_REPOSITORY } from '../../domain/repositories';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
@@ -180,9 +180,9 @@ export class AuthServiceImpl implements IAuthService {
     // public endpoint isn't behind ModuleAccessGuard, so check it here.
     const company = await this.prisma.company.findUnique({
       where: { id: userCompany.companyId },
-      select: { enabledModules: true },
+      select: { enabledModules: true, businessType: true, planTier: true },
     });
-    if (company && company.enabledModules.length > 0 && !company.enabledModules.includes('HRMS_ATTENDANCE')) {
+    if (company && !hasModule(effectiveModules(company), 'HRMS_ATTENDANCE')) {
       throw new ForbiddenException("Staff attendance isn't included in your organization's plan.");
     }
 
@@ -277,7 +277,8 @@ export class AuthServiceImpl implements IAuthService {
       staffTags: user.staffTags,
       mustChangePassword: user.mustChangePassword,
       defaultCompanyId: defaultUC?.company.id || null,
-      defaultCompany: defaultUC?.company || null,
+      // effectiveModules: the plan tier's features plus extras; null = no limit.
+      defaultCompany: defaultUC?.company ? { ...defaultUC.company, effectiveModules: effectiveModules(defaultUC.company) } : null,
     };
   }
 

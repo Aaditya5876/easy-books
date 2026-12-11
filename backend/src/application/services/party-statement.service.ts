@@ -2,6 +2,8 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { adToBs } from '@easy-books/shared';
 import { nepalToday } from '../../../core/utils/nepal-time';
+import { tdsForBillPayment } from '../../../core/utils/tax-input';
+import { netOfReturns } from '@easy-books/shared';
 
 type PartyKind = 'VENDOR' | 'CLIENT';
 // TDS = tax kept back from a payment (by us from a vendor, or by a customer
@@ -15,6 +17,10 @@ export interface PartyBalance {
   paid: number;
   returns: number; // debit notes (vendor) / credit notes (client)
   due: number; // we owe the vendor / the client owes us
+  // TDS still to keep back on unpaid bills (goes to IRD, not to the party) and
+  // the cash actually left to pay / receive: due − tdsLeft.
+  tdsLeft: number;
+  cashDue: number;
 }
 
 export interface StatementLine {
@@ -31,6 +37,12 @@ export interface StatementLine {
 const n = (v: unknown) => Number(v ?? 0);
 const round = (v: number) => Math.round(v * 100) / 100;
 const day = (d: Date) => d.toISOString().slice(0, 10);
+const validDay = (v?: string) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+export interface StatementPeriod { dateFrom?: string; dateTo?: string }
+
+type PartyRow = { partyId: string; type: LineType; date: Date; dateBs: string | null; createdAt: Date; reference: string | null; description: string; amount: number };
+const withParty = <T extends object>(partyId: string, rows: T[]) => rows.map((r) => ({ partyId, ...r }));
 
 // How much each vendor/client is owed or owes, and the running statement
 // behind it — read from the bills, payments and notes linked to that party:
@@ -42,118 +54,194 @@ export class PartyStatementService {
   constructor(private readonly prisma: PrismaService) {}
 
   async vendorBalances(companyId: string): Promise<Map<string, PartyBalance>> {
-    const [vendors, bills, notes] = await Promise.all([
+    const [vendors, bills, notes, openingPaid] = await Promise.all([
       this.prisma.vendor.findMany({ where: { companyId, deletedAt: null }, select: { id: true, openingBalance: true } }),
       this.prisma.purchaseOrder.groupBy({
         by: ['vendorId'], where: { companyId, deletedAt: null, vendorId: { not: null } },
         _sum: { totalAmount: true, paidAmount: true },
       }),
       this.prisma.debitNote.groupBy({ by: ['vendorId'], where: { companyId, vendorId: { not: null }, status: { notIn: ['CANCELLED', 'CLOSED'] } }, _sum: { amount: true } }),
+      this.prisma.payment.groupBy({ by: ['vendorId'], where: { companyId, vendorId: { not: null }, purchaseOrderId: null, voidedAt: null }, _sum: { amount: true } }),
     ]);
-    return this.toBalances(vendors, bills.map((b) => ({ id: b.vendorId, ...b._sum })), notes.map((x) => ({ id: x.vendorId, amount: x._sum.amount })));
+    const tds = await this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, vendorId: { not: null }, tdsRate: { gt: 0 }, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, select: { ...TDS_SELECT, vendorId: true } });
+    return this.toBalances(vendors, bills.map((b) => ({ id: b.vendorId, ...b._sum })), notes.map((x) => ({ id: x.vendorId, amount: x._sum.amount })), openingPaid.map((x) => ({ id: x.vendorId, amount: x._sum.amount })), tds.map((b) => ({ id: b.vendorId, tds: tdsLeftOn(b) })));
   }
 
   async clientBalances(companyId: string): Promise<Map<string, PartyBalance>> {
-    const [clients, bills, notes] = await Promise.all([
+    const [clients, bills, notes, openingPaid] = await Promise.all([
       this.prisma.client.findMany({ where: { companyId, deletedAt: null }, select: { id: true, openingBalance: true } }),
       this.prisma.salesOrder.groupBy({
         by: ['clientId'], where: { companyId, deletedAt: null, clientId: { not: null } },
         _sum: { totalAmount: true, paidAmount: true },
       }),
       this.prisma.creditNote.groupBy({ by: ['clientId'], where: { companyId, clientId: { not: null }, status: { notIn: ['CANCELLED', 'CLOSED'] } }, _sum: { amount: true } }),
+      this.prisma.payment.groupBy({ by: ['clientId'], where: { companyId, clientId: { not: null }, salesOrderId: null, voidedAt: null }, _sum: { amount: true } }),
     ]);
-    return this.toBalances(clients, bills.map((b) => ({ id: b.clientId, ...b._sum })), notes.map((x) => ({ id: x.clientId, amount: x._sum.amount })));
+    const tds = await this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, clientId: { not: null }, tdsRate: { gt: 0 }, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, select: { ...TDS_SELECT, clientId: true } });
+    return this.toBalances(clients, bills.map((b) => ({ id: b.clientId, ...b._sum })), notes.map((x) => ({ id: x.clientId, amount: x._sum.amount })), openingPaid.map((x) => ({ id: x.clientId, amount: x._sum.amount })), tds.map((b) => ({ id: b.clientId, tds: tdsLeftOn(b) })));
   }
 
-  async vendorStatement(companyId: string, vendorId: string) {
+  async vendorStatement(companyId: string, vendorId: string, period: StatementPeriod = {}) {
     const vendor = await this.prisma.vendor.findFirst({ where: { id: vendorId, companyId, deletedAt: null } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    return this.build('VENDOR', vendor, await this.vendorRows(companyId, vendorId), period);
+  }
+
+  // A vendor's statement lines (bills, payments, TDS, returns…) — one vendor,
+  // or every vendor at once (partyId says whose) for the ledger summary.
+  private async vendorRows(companyId: string, vendorId?: string): Promise<PartyRow[]> {
+    const who = vendorId ?? { not: null };
     const [bills, payments, notes] = await Promise.all([
       this.prisma.purchaseOrder.findMany({
-        where: { companyId, vendorId, deletedAt: null },
-        select: { orderNumber: true, dateAd: true, dateBs: true, totalAmount: true, createdAt: true, _count: { select: { items: true } } },
+        where: { companyId, vendorId: who, deletedAt: null },
+        select: { vendorId: true, orderNumber: true, dateAd: true, dateBs: true, totalAmount: true, createdAt: true, _count: { select: { items: true } } },
       }),
       this.prisma.payment.findMany({
-        where: { companyId, purchaseOrder: { vendorId, deletedAt: null } },
-        select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, voidedAt: true, cheque: { select: { status: true } }, purchaseOrder: { select: { orderNumber: true, tdsRate: true } } },
+        // Bill payments, and payments of the opening balance (no bill; the vendor is on the payment).
+        where: { companyId, OR: [{ purchaseOrder: { vendorId: who, deletedAt: null } }, { purchaseOrderId: null, vendorId: who }] },
+        select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, voidedAt: true, groupId: true, vendorId: true, cheque: { select: { status: true } }, purchaseOrder: { select: { vendorId: true, orderNumber: true, tdsRate: true } } },
       }),
       this.prisma.debitNote.findMany({
-        where: { companyId, vendorId, status: { notIn: ['CANCELLED', 'CLOSED'] } },
-        select: { debitNoteNumber: true, reason: true, amount: true, refundAmount: true, refundMethod: true, dateAd: true, dateBs: true, createdAt: true },
+        where: { companyId, vendorId: who, status: { notIn: ['CANCELLED', 'CLOSED'] } },
+        select: { vendorId: true, debitNoteNumber: true, reason: true, amount: true, refundAmount: true, refundMethod: true, dateAd: true, dateBs: true, createdAt: true },
       }),
     ]);
-    const rows = [
-      ...bills.map((b) => ({ type: 'BILL' as const, date: b.dateAd, dateBs: b.dateBs, createdAt: b.createdAt, reference: b.orderNumber, description: `Purchase bill (${b._count.items} items)`, amount: n(b.totalAmount) })),
-      ...payments.flatMap((p) => [
-        { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `Payment made — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) },
+    return [
+      ...bills.map((b) => ({ partyId: b.vendorId!, type: 'BILL' as const, date: b.dateAd, dateBs: b.dateBs, createdAt: b.createdAt, reference: b.orderNumber, description: `Purchase bill (${b._count.items} items)`, amount: n(b.totalAmount) })),
+      ...payments.flatMap((p) => withParty((p.purchaseOrder?.vendorId ?? p.vendorId)!, [
+        { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `Payment made — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}${p.purchaseOrder ? '' : ' — opening balance'}`, amount: n(p.amount) },
         ...(n(p.tdsAmount) > 0 ? [{ type: 'TDS' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.purchaseOrder?.orderNumber ?? null, description: `TDS kept back (${n(p.purchaseOrder?.tdsRate)}%) — owed to IRD`, amount: n(p.tdsAmount) }] : []),
         ...voidRow(p, p.purchaseOrder?.orderNumber ?? null),
-      ]),
-      ...notes.flatMap((x) => [
+      ])),
+      ...notes.flatMap((x) => withParty(x.vendorId!, [
         { type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.debitNoteNumber, description: `Debit note — ${x.reason}`, amount: n(x.amount) },
         // Money the vendor gave back: we are owed less, so the balance goes back up.
         ...(n(x.refundAmount) > 0 ? [{ type: 'REFUND' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.debitNoteNumber, description: `Refund received — ${methodLabel(x.refundMethod ?? '')}`, amount: n(x.refundAmount) }] : []),
-      ]),
+      ])),
     ];
-    return this.build('VENDOR', vendor, rows);
   }
 
-  async clientStatement(companyId: string, clientId: string) {
+  async clientStatement(companyId: string, clientId: string, period: StatementPeriod = {}) {
     const client = await this.prisma.client.findFirst({ where: { id: clientId, companyId, deletedAt: null } });
     if (!client) throw new NotFoundException('Client not found');
+    return this.build('CLIENT', client, await this.clientRows(companyId, clientId), period);
+  }
+
+  private async clientRows(companyId: string, clientId?: string): Promise<PartyRow[]> {
+    const who = clientId ?? { not: null };
     const [bills, payments, notes] = await Promise.all([
       this.prisma.salesOrder.findMany({
-        where: { companyId, clientId, deletedAt: null },
-        select: { invoiceNumber: true, dateAd: true, dateBs: true, totalAmount: true, createdAt: true, _count: { select: { items: true } } },
+        where: { companyId, clientId: who, deletedAt: null },
+        select: { clientId: true, invoiceNumber: true, dateAd: true, dateBs: true, totalAmount: true, createdAt: true, _count: { select: { items: true } } },
       }),
       this.prisma.payment.findMany({
-        where: { companyId, salesOrder: { clientId, deletedAt: null } },
-        select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, voidedAt: true, cheque: { select: { status: true } }, salesOrder: { select: { invoiceNumber: true, tdsRate: true } } },
+        where: { companyId, OR: [{ salesOrder: { clientId: who, deletedAt: null } }, { salesOrderId: null, clientId: who }] },
+        select: { amount: true, tdsAmount: true, paymentMethod: true, referenceNumber: true, dateAd: true, dateBs: true, createdAt: true, voidedAt: true, groupId: true, clientId: true, cheque: { select: { status: true } }, salesOrder: { select: { clientId: true, invoiceNumber: true, tdsRate: true } } },
       }),
       this.prisma.creditNote.findMany({
-        where: { companyId, clientId, status: { notIn: ['CANCELLED', 'CLOSED'] } },
-        select: { creditNoteNumber: true, reason: true, amount: true, refundAmount: true, refundMethod: true, dateAd: true, dateBs: true, createdAt: true },
+        where: { companyId, clientId: who, status: { notIn: ['CANCELLED', 'CLOSED'] } },
+        select: { clientId: true, creditNoteNumber: true, reason: true, amount: true, refundAmount: true, refundMethod: true, dateAd: true, dateBs: true, createdAt: true },
       }),
     ]);
-    const rows = [
-      ...bills.map((b) => ({ type: 'BILL' as const, date: b.dateAd, dateBs: b.dateBs, createdAt: b.createdAt, reference: b.invoiceNumber, description: `Sales bill (${b._count.items} items)`, amount: n(b.totalAmount) })),
-      ...payments.flatMap((p) => [
-        { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `Payment received — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`, amount: n(p.amount) },
+    return [
+      ...bills.map((b) => ({ partyId: b.clientId!, type: 'BILL' as const, date: b.dateAd, dateBs: b.dateBs, createdAt: b.createdAt, reference: b.invoiceNumber, description: `Sales bill (${b._count.items} items)`, amount: n(b.totalAmount) })),
+      ...payments.flatMap((p) => withParty((p.salesOrder?.clientId ?? p.clientId)!, [
+        { type: 'PAYMENT' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `Payment received — ${methodLabel(p.paymentMethod)}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}${p.salesOrder ? '' : ' — opening balance'}`, amount: n(p.amount) },
         ...(n(p.tdsAmount) > 0 ? [{ type: 'TDS' as const, date: p.dateAd, dateBs: p.dateBs, createdAt: p.createdAt, reference: p.salesOrder?.invoiceNumber ?? null, description: `TDS kept back by the customer (${n(p.salesOrder?.tdsRate)}%)`, amount: n(p.tdsAmount) }] : []),
         ...voidRow(p, p.salesOrder?.invoiceNumber ?? null),
-      ]),
-      ...notes.flatMap((x) => [
+      ])),
+      ...notes.flatMap((x) => withParty(x.clientId!, [
         { type: 'RETURN' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.creditNoteNumber, description: `Credit note — ${x.reason}`, amount: n(x.amount) },
         // Money given back to the customer: the balance goes back up.
         ...(n(x.refundAmount) > 0 ? [{ type: 'REFUND' as const, date: x.dateAd, dateBs: x.dateBs, createdAt: x.createdAt, reference: x.creditNoteNumber, description: `Refund paid — ${methodLabel(x.refundMethod ?? '')}`, amount: n(x.refundAmount) }] : []),
-      ]),
+      ])),
     ];
-    return this.build('CLIENT', client, rows);
+  }
+
+  // The Ledger Summary for a period: one row per vendor / client —
+  //   opening  = what was owed on the first day (its opening balance + all before)
+  //   billed   = sales / purchase bills in the period
+  //   settled  = received / paid in the period (money, TDS kept back, returns;
+  //              less refunds and bounced cheques, which put the debt back)
+  //   closing  = opening + billed − settled (= the statement's closing balance)
+  // Parties with nothing to show are left out.
+  async ledgerSummary(companyId: string, period: StatementPeriod = {}) {
+    const from = validDay(period.dateFrom);
+    const to = validDay(period.dateTo);
+    const [vendors, clients, vendorRows, clientRows] = await Promise.all([
+      this.prisma.vendor.findMany({ where: { companyId, deletedAt: null }, select: { id: true, name: true, openingBalance: true, createdAt: true } }),
+      this.prisma.client.findMany({ where: { companyId, deletedAt: null }, select: { id: true, name: true, openingBalance: true, createdAt: true } }),
+      this.vendorRows(companyId),
+      this.clientRows(companyId),
+    ]);
+    const summarise = (kind: PartyKind, parties: { id: string; name: string; openingBalance: unknown; createdAt: Date }[], rows: PartyRow[]) => {
+      const byParty = new Map<string, PartyRow[]>();
+      for (const r of rows) byParty.set(r.partyId, [...(byParty.get(r.partyId) ?? []), r]);
+      return parties.map((p) => {
+        let opening = day(p.createdAt) <= (to ?? '9999') ? n(p.openingBalance) : 0;
+        let billed = 0;
+        let settled = 0;
+        for (const r of byParty.get(p.id) ?? []) {
+          const d = day(r.date);
+          if (to && d > to) continue;
+          const up = r.type === 'BILL' || r.type === 'REFUND' || r.type === 'VOID';
+          if (from && d < from) opening += up ? r.amount : -r.amount;
+          else if (r.type === 'BILL') billed += r.amount;
+          else settled += up ? -r.amount : r.amount;
+        }
+        opening = round(opening);
+        billed = round(billed);
+        settled = round(settled);
+        return { id: p.id, kind, name: p.name, opening, billed, settled, closing: round(opening + billed - settled) };
+      }).filter((r) => r.opening || r.billed || r.settled);
+    };
+    const rows = [...summarise('CLIENT', clients, clientRows), ...summarise('VENDOR', vendors, vendorRows)]
+      .sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
+    const total = (kind: PartyKind, key: 'opening' | 'billed' | 'settled' | 'closing') => round(rows.filter((r) => r.kind === kind).reduce((s, r) => s + r[key], 0));
+    return {
+      period: { dateFrom: from, dateTo: to },
+      rows,
+      totals: {
+        clients: { opening: total('CLIENT', 'opening'), sales: total('CLIENT', 'billed'), received: total('CLIENT', 'settled'), receivable: total('CLIENT', 'closing') },
+        vendors: { opening: total('VENDOR', 'opening'), purchases: total('VENDOR', 'billed'), paid: total('VENDOR', 'settled'), payable: total('VENDOR', 'closing') },
+      },
+    };
   }
 
   private toBalances(
     parties: { id: string; openingBalance: unknown }[],
     bills: { id: string | null; totalAmount: unknown; paidAmount: unknown }[],
     notes: { id: string | null; amount: unknown }[],
+    openingPaid: { id: string | null; amount: unknown }[] = [],
+    tdsLeft: { id: string | null; tds: number }[] = [],
   ) {
+    const tdsBy = new Map<string | null, number>();
+    for (const x of tdsLeft) tdsBy.set(x.id, (tdsBy.get(x.id) ?? 0) + x.tds);
     const billBy = new Map(bills.map((b) => [b.id, b]));
     const noteBy = new Map(notes.map((x) => [x.id, n(x.amount)]));
+    // Paid towards the opening balance (Transactions), not against any bill.
+    const openingPaidBy = new Map(openingPaid.map((x) => [x.id, n(x.amount)]));
     return new Map(parties.map((p) => {
       const openingBalance = round(n(p.openingBalance));
       const billed = round(n(billBy.get(p.id)?.totalAmount));
-      const paid = round(n(billBy.get(p.id)?.paidAmount));
+      const paid = round(n(billBy.get(p.id)?.paidAmount) + (openingPaidBy.get(p.id) ?? 0));
       const returns = round(noteBy.get(p.id) ?? 0);
-      return [p.id, { openingBalance, billed, paid, returns, due: round(openingBalance + billed - paid - returns) }];
+      const due = round(openingBalance + billed - paid - returns);
+      const tdsLeft = round(tdsBy.get(p.id) ?? 0);
+      return [p.id, { openingBalance, billed, paid, returns, due, tdsLeft, cashDue: round(due - tdsLeft) }];
     }));
   }
 
   // Vendor statement: what we owe goes on the Credit side; client statement:
   // what they owe goes on the Debit side — the same sides the ledger uses for
   // Accounts Payable / Receivable. The opening balance is always the first line.
+  // For a period (e.g. one fiscal year): everything before it is one "Balance
+  // brought forward" line, and anything after it is left out.
   private build(
     kind: PartyKind,
     party: { id: string; name: string; openingBalance: unknown; createdAt: Date },
     rows: { type: LineType; date: Date; dateBs: string | null; createdAt: Date; reference: string | null; description: string; amount: number }[],
+    period: StatementPeriod = {},
   ) {
     const increasesBalance = (type: LineType) => type === 'OPENING' || type === 'BILL' || type === 'REFUND' || type === 'VOID';
     const owedSide: 'debit' | 'credit' = kind === 'VENDOR' ? 'credit' : 'debit';
@@ -161,18 +249,32 @@ export class PartyStatementService {
 
     const opening = round(n(party.openingBalance));
     const sorted = [...rows].sort((a, b) => day(a.date).localeCompare(day(b.date)) || a.createdAt.getTime() - b.createdAt.getTime());
-    const all = [
+    const every = [
       ...(opening > 0 ? [{ type: 'OPENING' as const, date: party.createdAt, dateBs: adToBs(party.createdAt), createdAt: party.createdAt, reference: null, description: 'Opening balance', amount: opening }] : []),
       ...sorted,
+    ];
+    const from = validDay(period.dateFrom);
+    const to = validDay(period.dateTo);
+    const before = from ? every.filter((r) => day(r.date) < from) : [];
+    const within = every.filter((r) => (!from || day(r.date) >= from) && (!to || day(r.date) <= to));
+    const broughtForward = round(before.reduce((sum, r) => sum + (increasesBalance(r.type) ? r.amount : -r.amount), 0));
+    const all = [
+      // Owed the other way (e.g. paid in advance) is shown as a negative balance.
+      ...(before.length && broughtForward !== 0 ? [{
+        type: 'OPENING' as const, date: new Date(`${from}T00:00:00Z`), dateBs: adToBs(new Date(`${from}T00:00:00Z`)), createdAt: new Date(0),
+        reference: null, description: 'Balance brought forward', amount: broughtForward,
+      }] : []),
+      ...within,
     ];
 
     let balance = 0;
     let totalDebit = 0;
     let totalCredit = 0;
     const lines: StatementLine[] = all.map((r) => {
-      const side = increasesBalance(r.type) ? owedSide : otherSide;
-      const debit = side === 'debit' ? round(r.amount) : 0;
-      const credit = side === 'credit' ? round(r.amount) : 0;
+      // A negative amount (only a brought-forward advance) goes on the other side.
+      const side = increasesBalance(r.type) === r.amount >= 0 ? owedSide : otherSide;
+      const debit = side === 'debit' ? round(Math.abs(r.amount)) : 0;
+      const credit = side === 'credit' ? round(Math.abs(r.amount)) : 0;
       balance = round(balance + (increasesBalance(r.type) ? r.amount : -r.amount));
       totalDebit += debit;
       totalCredit += credit;
@@ -181,6 +283,7 @@ export class PartyStatementService {
 
     return {
       party: { id: party.id, name: party.name, kind },
+      period: { dateFrom: from, dateTo: to },
       lines,
       totals: { debit: round(totalDebit), credit: round(totalCredit) },
       closingBalance: balance,
@@ -201,6 +304,14 @@ function voidRow(
     description: `Cheque${p.referenceNumber ? ` #${p.referenceNumber}` : ''} ${what} — payment undone`,
     amount: round(n(p.amount) + n(p.tdsAmount)),
   }];
+}
+
+const TDS_SELECT = { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true } as const;
+
+// TDS still to keep back on an unpaid bill: what is left of it minus the cash due.
+function tdsLeftOn(b: { totalAmount: unknown; vatAmount: unknown; tdsRate: unknown; paidAmount: unknown; tdsWithheld: unknown; returnedAmount: unknown; returnedVat: unknown }) {
+  const left = netOfReturns(b).totalAmount - n(b.paidAmount);
+  return Math.max(0, round(left - tdsForBillPayment(b, 0).netDue));
 }
 
 function methodLabel(method: string) {

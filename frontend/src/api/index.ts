@@ -36,6 +36,8 @@ export const inventoryApi = {
 
 // Sales
 export const salesApi = {
+  // A saved bill with the letterhead and print design (reprint / PDF).
+  print: (id: string) => apiClient.get(`/api/v1/sales/${id}/print`, { params: { companyId: companyId() } }),
   list: () => apiClient.get('/api/v1/sales', { params: { companyId: companyId() } }),
   // Dashboard reminder: overdue and due-this-week money clients still owe.
   toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),
@@ -46,6 +48,17 @@ export const salesApi = {
   // { amount, paymentMethod, dateAd, referenceNumber? } — pass { idempotencyKey } so a retry never records it twice.
   recordPayment: (id: string, data: object, config?: object) =>
     apiClient.post(`/api/v1/sales/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
+};
+
+// Transactions → Purchase Account / Sales Account: pay a vendor / receive from
+// a client, spread over the opening balance and bills (oldest first, or the
+// ones given in allocations: [{ billId | 'OPENING', amount }]).
+export const partyPaymentApi = {
+  list: () => apiClient.get('/api/v1/party-payments', { params: { companyId: companyId() } }),
+  // kind: 'VENDOR' | 'CLIENT'
+  outstanding: (kind: string, partyId: string) => apiClient.get('/api/v1/party-payments/outstanding', { params: { companyId: companyId(), kind, partyId } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/party-payments', data, { ...config, params: { companyId: companyId() } }),
+  remove: (groupId: string) => apiClient.delete(`/api/v1/party-payments/${groupId}`, { params: { companyId: companyId() } }),
 };
 
 // Purchases
@@ -83,7 +96,8 @@ export const clientApi = {
   update: (id: string, data: object) => apiClient.put(`/api/v1/clients/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/clients/${id}`, { params: { companyId: companyId() } }),
   // Opening balance, bills, payments and returns with a running balance.
-  statement: (id: string) => apiClient.get(`/api/v1/clients/${id}/statement`, { params: { companyId: companyId() } }),
+  // period: { dateFrom, dateTo } (AD 'YYYY-MM-DD'); earlier lines come back as "Balance brought forward".
+  statement: (id: string, period: { dateFrom?: string; dateTo?: string } = {}) => apiClient.get(`/api/v1/clients/${id}/statement`, { params: { companyId: companyId(), ...period } }),
 };
 
 // Vendors
@@ -94,7 +108,7 @@ export const vendorApi = {
   update: (id: string, data: object) => apiClient.put(`/api/v1/vendors/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/vendors/${id}`, { params: { companyId: companyId() } }),
   // Opening balance, bills, payments and returns with a running balance.
-  statement: (id: string) => apiClient.get(`/api/v1/vendors/${id}/statement`, { params: { companyId: companyId() } }),
+  statement: (id: string, period: { dateFrom?: string; dateTo?: string } = {}) => apiClient.get(`/api/v1/vendors/${id}/statement`, { params: { companyId: companyId(), ...period } }),
 };
 
 // Employees
@@ -126,8 +140,15 @@ export const leaveApi = {
   // Self-service — open to every role.
   selfContext: () => apiClient.get('/api/v1/leave/self/context', { params: { companyId: companyId() } }),
   selfRequests: () => apiClient.get('/api/v1/leave/self/requests', { params: { companyId: companyId() } }),
-  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string }) =>
+  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean }) =>
     apiClient.post('/api/v1/leave/self/requests', data, { params: { companyId: companyId() } }),
+  // Working days, paid and unpaid days of a leave before asking for it.
+  previewSelf: (data: { leaveTypeId: string; startDate: string; endDate: string; halfDay?: boolean }) =>
+    apiClient.post('/api/v1/leave/self/preview', data, { params: { companyId: companyId() } }),
+  // Holidays — everyone reads; ADMIN / ACCOUNTANT / HR staff manage.
+  listHolidays: (year?: string) => apiClient.get('/api/v1/leave/holidays', { params: { companyId: companyId(), year } }),
+  createHoliday: (data: { date: string; name: string }) => apiClient.post('/api/v1/leave/holidays', data, { params: { companyId: companyId() } }),
+  removeHoliday: (id: string) => apiClient.delete(`/api/v1/leave/holidays/${id}`, { params: { companyId: companyId() } }),
   cancelSelf: (id: string) => apiClient.patch(`/api/v1/leave/self/requests/${id}/cancel`, {}, { params: { companyId: companyId() } }),
   // Leave types — ADMIN manages, everyone can list (needed to populate the apply form).
   listTypes: () => apiClient.get('/api/v1/leave/types', { params: { companyId: companyId() } }),
@@ -219,6 +240,8 @@ export const quotationApi = {
   remove: (id: string) => apiClient.delete(`/api/v1/quotations/${id}`, { params: { companyId: companyId() } }),
   // body: { dueDate?, tdsRate?, acceptExpired? } — see the backend convertToSalesOrder.
   convert: (id: string, body: object = {}) => apiClient.post(`/api/v1/quotations/${id}/convert`, body, { params: { companyId: companyId() } }),
+  // The quotation with the company letterhead, for print / PDF / WhatsApp.
+  print: (id: string) => apiClient.get(`/api/v1/quotations/${id}/print`, { params: { companyId: companyId() } }),
 };
 
 // Memos
@@ -765,6 +788,11 @@ export const reportsApi = {
   dayBook: (from: string, to: string) => apiClient.get('/api/v1/reports/day-book', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
   vatRegister: (from: string, to: string) => apiClient.get('/api/v1/reports/vat-register', { params: { companyId: companyId(), from, to } }),
   monthlyProfit: (from: string, to: string) => apiClient.get('/api/v1/reports/monthly-profit', { params: { companyId: companyId(), from, to } }),
+  analysis: (from: string, to: string) => apiClient.get('/api/v1/reports/analysis', { params: { companyId: companyId(), from, to } }),
+  // Each vendor / client for a period: opening, sales or purchases, received or paid, receivable or payable.
+  ledgerSummary: (from: string, to: string) => apiClient.get('/api/v1/reports/ledger-summary', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
+  // One ledger account's entries between two dates (AD 'YYYY-MM-DD').
+  accountStatement: (accountId: string, from?: string, to?: string) => apiClient.get('/api/v1/reports/party-statement', { params: { companyId: companyId(), accountId, dateFrom: from, dateTo: to } }),
 };
 
 export const fiscalYearApi = {

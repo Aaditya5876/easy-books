@@ -65,15 +65,18 @@ export class ReportsService {
     }));
   }
 
-  // One account's full running history — works for a system account (Cash in
-  // Hand, Purchase Expenses...) or a vendor/customer's own Purchase/Sales Account.
+  // One account's entries (all, or whole days from–to) — works for a system
+  // account (Cash in Hand, Rent...) or a party's own account. Like the P&L,
+  // memo lines and year-end closing entries are left out, so an expense
+  // account's entries for a year add up to its P&L figure.
   async getPartyStatement(companyId: string, accountId: string, dateFrom?: string, dateTo?: string) {
     if (!companyId) throw new BadRequestException('companyId is required');
     const account = await this.prisma.ledgerAccount.findFirst({ where: { id: accountId, companyId } });
     if (!account) throw new NotFoundException('Ledger account not found');
 
+    const valid = (d?: string) => (d && !Number.isNaN(Date.parse(d)) ? d : undefined);
     const entries = await this.prisma.ledgerEntry.findMany({
-      where: { companyId, accountId, ...dateRangeWhere(dateFrom, dateTo) },
+      where: { companyId, accountId, referenceType: { notIn: ['TRANSACTION_MEMO', ...CLOSING_TYPES] }, ...dayWindow(valid(dateFrom), valid(dateTo)) },
       orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
     });
 
@@ -336,7 +339,7 @@ export class ReportsService {
       select: { id: true },
     });
     const cashIds = [...new Set([...named.map((a) => a.id), ...banks.map((b) => b.ledgerAccountId!)])];
-    const empty = { from: dateFrom ?? null, to: dateTo ?? null, operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: 0, closingCash: 0, lines: { OPERATING: [], INVESTING: [], FINANCING: [] } };
+    const empty = { from: dateFrom ?? null, to: dateTo ?? null, operating: 0, investing: 0, financing: 0, netChange: 0, openingCash: 0, openingBalances: 0, closingCash: 0, lines: { OPERATING: [], INVESTING: [], FINANCING: [] } };
     if (!cashIds.length) return empty;
 
     const cashAt = async (before?: string, upTo?: string) => {
@@ -382,8 +385,20 @@ export class ReportsService {
       ? (await this.prisma.payment.findMany({ where: { companyId, id: { in: paymentIds }, purchaseOrder: { isFixedAsset: true } }, select: { id: true } })).map((p) => p.id)
       : []);
     const lines = new Map<string, { activity: Activity; label: string; amount: number }>();
+    // Balances typed in when the books were started (a bank's opening balance,
+    // cash brought in against Opening Balance Equity) are not money that came
+    // in during the period: they are shown with the cash at the start.
+    let openingBalances = 0;
+    const onlyOpeningEquity = (key: string) => {
+      const others = (legsBy.get(key) ?? []).filter((l) => Math.abs(Number(l.debit) - Number(l.credit)) > 0.005);
+      return others.length > 0 && others.every((l) => l.account.accountName === 'Opening Balance Equity');
+    };
     for (const [key, v] of vouchers) {
       if (Math.abs(v.movement) < 0.005) continue; // e.g. cash deposited in the bank
+      if (v.referenceType === 'BANK_OPENING' || onlyOpeningEquity(key)) {
+        openingBalances += v.movement;
+        continue;
+      }
       if (isPayment(v.referenceType) && assetPayments.has(v.referenceId!)) {
         add(lines, 'INVESTING', cashLabel('Fixed Assets'), v.movement);
         continue;
@@ -408,7 +423,10 @@ export class ReportsService {
         continue;
       }
       for (const n of opposite) {
-        const activity = (n.account.cashFlowActivity as Activity | null) ?? (n.account.accountType === 'EQUITY' ? 'FINANCING' : 'OPERATING');
+        // A guarantee's margin is money parked with the bank, returned when the
+        // guarantee ends — investing, not day-to-day trading.
+        const activity = (n.account.cashFlowActivity as Activity | null)
+          ?? (n.account.accountName === 'BG Margin (held by bank)' ? 'INVESTING' : n.account.accountType === 'EQUITY' ? 'FINANCING' : 'OPERATING');
         add(lines, activity, cashLabel(n.account.accountName), v.movement * (Math.abs(n.amount) / totalWeight));
       }
     }
@@ -425,14 +443,15 @@ export class ReportsService {
       from: dateFrom ?? null, to: dateTo ?? null,
       operating, investing, financing,
       netChange: round2(operating + investing + financing),
-      openingCash, closingCash,
+      openingCash, openingBalances: round2(openingBalances), closingCash,
       lines: grouped,
     };
   }
 
   // VAT register for IRD (बिक्री / खरिद खाता): every sale and purchase bill in
   // the period with taxable amount and VAT, credit / debit notes as minus lines,
-  // and VAT to pay (sales VAT − purchase VAT − VAT paid at customs).
+  // and VAT to pay (sales VAT − purchase VAT − VAT paid at customs). Exports
+  // are zero-rated: their own column, with country and export declaration.
   async getVatRegister(companyId: string, from: string, to: string) {
     requireRange(from, to);
     const window = dayWindow(from, to);
@@ -445,7 +464,7 @@ export class ReportsService {
     ]);
     // The bills the returns were against (they may be outside the period).
     const [noteSales, notePurchases] = await Promise.all([
-      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: creditNotes.map((c) => c.salesOrderId).filter((x): x is string => !!x) } }, select: { id: true, clientName: true, clientPanVat: true, invoiceNumber: true } }),
+      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: creditNotes.map((c) => c.salesOrderId).filter((x): x is string => !!x) } }, select: { id: true, clientName: true, clientPanVat: true, invoiceNumber: true, isExport: true } }),
       this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: debitNotes.map((d) => d.purchaseOrderId).filter((x): x is string => !!x) } }, select: { id: true, vendorName: true, vendorPanVat: true, orderNumber: true } }),
     ]);
     const saleById = new Map(noteSales.map((x) => [x.id, x]));
@@ -453,13 +472,21 @@ export class ReportsService {
     const line = (date: Date, dateBs: string | null, number: string, party: string | null, pan: string | null, total: number, vat: number, extra: Record<string, unknown> = {}) => ({
       dateAd: date, dateBs: dateBs ?? adToBs(date), number, party: party ?? '', pan: pan ?? '',
       // A VAT bill's amount before VAT is taxable; a non-VAT bill is exempt (returns are minus).
-      total: round2(total), taxable: vat !== 0 ? round2(total - vat) : 0, exempt: vat !== 0 ? 0 : round2(total), vat: round2(vat), ...extra,
+      total: round2(total), taxable: vat !== 0 ? round2(total - vat) : 0, exempt: vat !== 0 ? 0 : round2(total), export: 0, vat: round2(vat), ...extra,
     });
+    // An export (or a return of one): zero-rated, not exempt.
+    const asExport = <T extends { exempt: number }>(row: T, extra: Record<string, unknown> = {}) => ({ ...row, exempt: 0, export: row.exempt, ...extra });
     const salesRows = [
-      ...sales.map((s) => line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount))),
+      ...sales.map((s) => {
+        const row = line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount));
+        return s.isExport
+          ? asExport(row, { exportCountry: s.exportCountry, exportDeclarationNumber: s.exportDeclarationNumber, exportDeclarationDate: s.exportDeclarationDate })
+          : row;
+      }),
       ...creditNotes.map((c) => {
         const bill = c.salesOrderId ? saleById.get(c.salesOrderId) : undefined; // a walk-in sale has no client record
-        return line(c.dateAd, c.dateBs, c.creditNoteNumber, c.client?.name ?? bill?.clientName ?? null, c.client?.panVat ?? bill?.clientPanVat ?? null, -Number(c.amount), -Number(c.vatAmount), { isReturn: true, against: bill?.invoiceNumber ?? null });
+        const row = line(c.dateAd, c.dateBs, c.creditNoteNumber, c.client?.name ?? bill?.clientName ?? null, c.client?.panVat ?? bill?.clientPanVat ?? null, -Number(c.amount), -Number(c.vatAmount), { isReturn: true, against: bill?.invoiceNumber ?? null });
+        return bill?.isExport ? asExport(row) : row;
       }),
     ].sort((a, b) => a.dateAd.getTime() - b.dateAd.getTime());
     const purchaseRows = [
@@ -470,7 +497,7 @@ export class ReportsService {
       }),
     ].sort((a, b) => a.dateAd.getTime() - b.dateAd.getTime());
     const sum = (rows: Record<string, unknown>[], k: string) => round2(rows.reduce((s, r) => s + Number(r[k] ?? 0), 0));
-    const salesTotals = { total: sum(salesRows, 'total'), taxable: sum(salesRows, 'taxable'), exempt: sum(salesRows, 'exempt'), vat: sum(salesRows, 'vat') };
+    const salesTotals = { total: sum(salesRows, 'total'), taxable: sum(salesRows, 'taxable'), exempt: sum(salesRows, 'exempt'), export: sum(salesRows, 'export'), vat: sum(salesRows, 'vat') };
     const purchaseTotals = { total: sum(purchaseRows, 'total'), taxable: sum(purchaseRows, 'taxable'), exempt: sum(purchaseRows, 'exempt'), vat: sum(purchaseRows, 'vat'), customsVat: sum(purchaseRows, 'customsVat') };
     return {
       from, to,

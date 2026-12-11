@@ -15,6 +15,7 @@ import BillStatusBadge from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
 import { cn } from '@/lib/utils';
+import { chargeLabel, termsLabel } from './TradeFields';
 
 const localToday = () => new Date().toLocaleDateString('en-CA');
 const asRow = (b) => ({
@@ -33,7 +34,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
   const api = isSale ? salesApi : purchaseApi;
   const saveKey = useIdempotencyKey();
   const [bill, setBill] = useState(null);
-  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '' });
+  const [form, setForm] = useState({ amount: '', method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', fx_amount: '', fx_rate: '' });
   const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -49,12 +50,26 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
     setBill(null);
     setTouched(false);
     load()
-      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '' }))
+      .then((b) => setForm({ amount: String(billDue(asRow(b)) || ''), method: 'CASH', date: localToday(), reference: '', bank_account_id: '', cheque_date: '', ...fxDefaults(b) }))
       .catch((err) => toast.error(apiErrorMessage(err, t('bills.loadFailed', { defaultValue: 'Could not load this bill' }))));
   }, [open, billId]);
 
   const due = bill ? billDue(asRow(bill)) : 0;
-  const error = validatePayment(form, due);
+  // A foreign bill at a floating rate is paid in its currency at the day's rate:
+  // it clears its share at the bill's rate; the rest is an exchange gain / loss.
+  const floating = isFloating(bill);
+  const billRate = Number(bill?.exchangeRate || 0);
+  const foreignDue = floating && billRate > 0 ? round2(due / billRate) : 0;
+  const fxAmount = Number(form.fx_amount) || 0;
+  const fxRate = Number(form.fx_rate) || 0;
+  const fxCash = round2(fxAmount * fxRate);
+  const fxClears = fxAmount >= foreignDue - 0.005 ? due : round2(fxAmount * billRate);
+  const fxDiff = round2(fxCash - fxClears);
+  const fxError = !floating ? null
+    : !(fxAmount > 0) ? 'fxAmount'
+    : fxAmount > foreignDue + 0.005 ? 'fxOver'
+    : !(fxRate > 0) ? 'fxRate' : null;
+  const error = fxError || validatePayment(floating ? { ...form, amount: String(fxClears) } : form, due);
   // TDS on this bill (kept back when paid, on the amount before VAT).
   const tdsRate = Number(bill?.tdsRate || 0);
   const tdsTotal = Number(bill?.tdsAmount || 0);
@@ -67,7 +82,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
     setSaving(true);
     try {
       await api.recordPayment(billId, {
-        amount: round2(form.amount),
+        ...(floating ? { foreignAmount: round2(fxAmount), exchangeRate: fxRate, amount: fxCash } : { amount: round2(form.amount) }),
         paymentMethod: form.method,
         dateAd: form.date,
         ...(form.reference.trim() ? { referenceNumber: form.reference.trim() } : {}),
@@ -78,7 +93,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
       toast.success(isSale ? t('bills.receivedToast', { defaultValue: 'Payment received' }) : t('bills.paidToast', { defaultValue: 'Payment recorded' }));
       const fresh = await load();
       setTouched(false);
-      setForm((f) => ({ ...f, amount: String(billDue(asRow(fresh)) || ''), reference: '' }));
+      setForm((f) => ({ ...f, amount: String(billDue(asRow(fresh)) || ''), reference: '', ...fxDefaults(fresh) }));
       onSaved?.();
     } catch (err) {
       toast.error(apiErrorMessage(err, t('bills.saveFailed', { defaultValue: 'Could not save the payment' })));
@@ -125,6 +140,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                   : t('bills.tdsPurchaseNote', { rate: tdsRate, tds: npr(tdsTotal), net: npr(Number(bill.totalAmount) - tdsTotal), defaultValue: 'TDS {{rate}}% ({{tds}}) is kept back from the vendor: pay them {{net}} and deposit the TDS with IRD by the 25th of next month.' })}
               </p>
             )}
+            <TradeInfo t={t} bill={bill} isSale={isSale} />
             <div className="flex justify-end"><BillStatusBadge bill={asRow(bill)} /></div>
 
             <div>
@@ -152,6 +168,12 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                       <span className={cn('font-mono text-right', p.voidedAt && 'line-through text-muted-foreground')}>
                         NPR {Number(p.amount).toLocaleString()}
                         {Number(p.tdsAmount) > 0 && <span className="block text-[11px] text-muted-foreground">+ {t('bills.tdsShort', { defaultValue: 'TDS' })} {Number(p.tdsAmount).toLocaleString()}</span>}
+                        {Number(p.foreignAmount) > 0 && (
+                          <span className="block text-[11px] text-muted-foreground">
+                            {bill.currency} {Number(p.foreignAmount).toLocaleString()} @ {Number(p.exchangeRate)}
+                            {Number(p.forexDiff) !== 0 && ` · ${fxDiffLabel(t, Number(p.forexDiff), isSale)} ${Math.abs(Number(p.forexDiff)).toLocaleString()}`}
+                          </span>
+                        )}
                       </span>
                     </div>
                   ))}
@@ -161,11 +183,46 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
 
             {due > 0 && canPay ? (
               <div className="rounded-lg border bg-secondary/40 p-3 space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <Label className="text-xs">{t('bills.amount', { defaultValue: 'Amount' })}</Label>
-                    <SmartNumberInput className="h-8 text-sm" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+                {floating && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <Label className="text-xs">{t('trade.payAmount', { currency: bill.currency, defaultValue: 'Amount ({{currency}})' })}</Label>
+                      <SmartNumberInput className="h-8 text-sm" value={form.fx_amount} onChange={(e) => setForm({ ...form, fx_amount: e.target.value })} />
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">{t('trade.foreignDue', { amount: `${bill.currency} ${foreignDue.toLocaleString()}`, defaultValue: 'Due: {{amount}}' })}</p>
+                    </div>
+                    <div>
+                      <Label className="text-xs">{t('trade.todayRate', { currency: bill.currency, defaultValue: "Today's rate (NPR for 1 {{currency}})" })}</Label>
+                      <SmartNumberInput className="h-8 text-sm" value={form.fx_rate} onChange={(e) => setForm({ ...form, fx_rate: e.target.value })} />
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">{t('trade.billRate', { rate: billRate, defaultValue: 'Bill rate: {{rate}}' })}</p>
+                    </div>
+                    {!fxError && (
+                      <p className="col-span-2 text-xs">
+                        {isSale
+                          ? t('trade.fxPreviewIn', { cash: npr(fxCash), clears: npr(fxClears), defaultValue: '{{cash}} comes in — clears {{clears}} of the bill.' })
+                          : t('trade.fxPreviewOut', { cash: npr(fxCash), clears: npr(fxClears), defaultValue: '{{cash}} goes out — clears {{clears}} of the bill.' })}
+                        {fxDiff !== 0 && (
+                          <span className={fxDiffIsLoss(fxDiff, isSale) ? 'text-red-600' : 'text-emerald-600'}> {fxDiffLabel(t, fxDiff, isSale)} {npr(Math.abs(fxDiff))}</span>
+                        )}
+                      </p>
+                    )}
+                    {touched && fxError && (
+                      <p className="col-span-2 text-xs text-destructive">
+                        {fxError === 'fxOver'
+                          ? t('trade.errFxOver', { amount: `${bill.currency} ${foreignDue.toLocaleString()}`, defaultValue: 'More than is due ({{amount}})' })
+                          : fxError === 'fxRate'
+                            ? t('trade.errFxRate', { defaultValue: "Enter today's exchange rate" })
+                            : t('trade.errFxAmount', { defaultValue: 'Enter the amount paid' })}
+                      </p>
+                    )}
                   </div>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  {!floating && (
+                    <div>
+                      <Label className="text-xs">{t('bills.amount', { defaultValue: 'Amount' })}</Label>
+                      <SmartNumberInput className="h-8 text-sm" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+                    </div>
+                  )}
                   <div>
                     <Label className="text-xs">{t('bills.date', { defaultValue: 'Date' })}</Label>
                     <Input type="date" className="h-8 text-sm" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
@@ -197,7 +254,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
                     {t('bills.tdsOnPayment', { tds: npr(preview.tds), settles: npr(preview.settles), defaultValue: 'TDS kept back on this payment: {{tds}} — clears {{settles}} of the bill.' })}
                   </p>
                 )}
-                {touched && error && <p className="text-xs text-destructive">{payErrorText(t, error, { forDue: true })}</p>}
+                {touched && error && !fxError && <p className="text-xs text-destructive">{payErrorText(t, error, { forDue: true })}</p>}
               </div>
             ) : due <= 0 ? (
               <p className="text-sm text-emerald-600 dark:text-emerald-400">{t('bills.fullyPaid', { defaultValue: 'This bill is fully paid.' })}</p>
@@ -215,5 +272,66 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// A foreign bill at a floating rate (paid in its currency at the day's rate).
+const isFloating = (b) => b?.rateType === 'FLOATING' && !!b?.currency && b.currency !== 'NPR';
+const fxDefaults = (b) => (isFloating(b) && Number(b.exchangeRate) > 0
+  ? { fx_amount: String(round2(billDue(asRow(b)) / Number(b.exchangeRate)) || ''), fx_rate: '' }
+  : { fx_amount: '', fx_rate: '' });
+// diff = cash moved − what it cleared: paying more is a loss, receiving more a gain.
+const fxDiffIsLoss = (diff, isSale) => (isSale ? diff < 0 : diff > 0);
+const fxDiffLabel = (t, diff, isSale) => (fxDiffIsLoss(diff, isSale)
+  ? t('trade.exchangeLoss', { defaultValue: 'Exchange loss' })
+  : t('trade.exchangeGain', { defaultValue: 'Exchange gain' }));
+
+// Import / export details of a bill: currency and rate, terms, costs paid to
+// others and (import) the landed cost of each item.
+function TradeInfo({ t, bill, isSale }) {
+  const trade = isSale ? bill.isExport : bill.isImport;
+  if (!trade) return null;
+  const foreign = bill.currency && bill.currency !== 'NPR';
+  const charges = bill.tradeCharges || [];
+  const landed = (bill.items || []).filter((i) => i.landedUnitCost != null);
+  return (
+    <div className="rounded-md border px-3 py-2 text-xs space-y-1">
+      <div className="font-semibold">
+        {isSale ? t('trade.exportBadge', { defaultValue: 'Export (zero-rated)' }) : t('trade.importBadge', { defaultValue: 'Import' })}
+        {bill.priceTerms ? ` · ${termsLabel(t, bill.priceTerms).split(' — ')[0]}` : ''}
+        {isSale && bill.exportCountry ? ` · ${bill.exportCountry}` : ''}
+      </div>
+      {foreign && (
+        <div className="text-muted-foreground">
+          {bill.currency} {Number(bill.foreignTotal).toLocaleString()} @ {Number(bill.exchangeRate)} ·{' '}
+          {bill.rateType === 'FLOATING' ? t('trade.rateFloating', { defaultValue: 'Floating (day of payment)' }) : t('trade.rateFixed', { defaultValue: 'Fixed (agreed)' })}
+        </div>
+      )}
+      {isSale && bill.exportDeclarationNumber && (
+        <div className="text-muted-foreground">{t('trade.exportDeclaration', { defaultValue: 'Export declaration (Pragyapan Patra) no.' })}: {bill.exportDeclarationNumber}</div>
+      )}
+      {Number(bill.customsDuty) + Number(bill.customsVat) > 0 && (
+        <div className="text-muted-foreground">
+          {t('bills.customsDuty', { defaultValue: 'Customs duty (NPR)' })}: {Number(bill.customsDuty).toLocaleString()} · {t('bills.customsVat', { defaultValue: 'VAT paid at customs (NPR)' })}: {Number(bill.customsVat).toLocaleString()}
+        </div>
+      )}
+      {charges.map((c) => (
+        <div key={c.id} className="flex justify-between text-muted-foreground">
+          <span>{chargeLabel(t, c.kind)}{c.label ? ` — ${c.label}` : ''}</span>
+          <span className="font-mono">NPR {Number(c.amount).toLocaleString()}</span>
+        </div>
+      ))}
+      {landed.length > 0 && (
+        <div className="border-t pt-1">
+          <div className="font-medium">{t('trade.landedPerUnit', { defaultValue: 'Landed cost per unit' })}</div>
+          {landed.map((i) => (
+            <div key={i.id} className="flex justify-between text-muted-foreground">
+              <span className="truncate">{i.description} × {Number(i.quantity)}</span>
+              <span className="font-mono">NPR {Number(i.landedUnitCost).toLocaleString()}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

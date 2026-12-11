@@ -1,3 +1,4 @@
+import { productLineFor, printDesignOf, PrintDesignSchema } from '@easy-books/shared';
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { MODULE_KEYS, ModuleKey } from '../../../core/modules/module-keys';
@@ -84,6 +85,7 @@ export class CompanyServiceImpl {
 
     // Plan fields are GeoInfosys-owned; a new company always starts on the free trial.
     const rest: any = Object.fromEntries(Object.entries(data ?? {}).filter(([k]) => !CompanyServiceImpl.PLAN_FIELDS.includes(k)));
+    assertCompanyDetails(rest);
     const company = await this.prisma.company.create({
       data: {
         ...rest,
@@ -125,6 +127,22 @@ export class CompanyServiceImpl {
     return { units: company.units, isDefault: false };
   }
 
+  // ── Print design (Templates page) ─────────────────────────────────────
+  async getPrintDesign(id: string, userId: string, role: string) {
+    await this.assertMembership(id, userId, role);
+    const company = await this.prisma.company.findUnique({ where: { id }, select: { printDesign: true } });
+    if (!company) throw new NotFoundException('Company not found');
+    return printDesignOf(company.printDesign);
+  }
+
+  async setPrintDesign(id: string, body: unknown, userId: string, role: string) {
+    await this.assertMembership(id, userId, role);
+    const parsed = PrintDesignSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    const company = await this.prisma.company.update({ where: { id }, data: { printDesign: parsed.data }, select: { printDesign: true } });
+    return printDesignOf(company.printDesign);
+  }
+
   // ── Custom item fields ──────────────────────────────────────────────────
   async getItemFields(id: string, userId: string, role: string) {
     await this.assertMembership(id, userId, role);
@@ -147,7 +165,9 @@ export class CompanyServiceImpl {
 
   private static readonly EDITABLE_FIELDS = [
     'name', 'abbreviation', 'address', 'phone', 'email', 'panVat', 'registrationNumber', 'logoUrl',
-    'currency', 'fiscalYearStart', 'businessType', 'defaultUnitType', 'isVatRegistered', 'vatSubmissionFreq',
+    // The fiscal year is Nepal's (Shrawan–Asar) everywhere, and the business
+    // type picks the product and its price list: neither is the admin's to edit.
+    'currency', 'defaultUnitType', 'isVatRegistered', 'vatSubmissionFreq',
     'autoFeeBilling', 'autoInvoiceRelease', 'autoPayroll', 'autoReconciliation', 'autoLibraryReminders', 'autoPaymentProofReminders',
   ];
 
@@ -159,9 +179,17 @@ export class CompanyServiceImpl {
     // (enabledModules), suspension/subscription fields and document sequences
     // are GeoInfosys- or system-owned and set elsewhere; anything else the
     // edit dialog sends (relations, counts, ids) is ignored.
-    const updateData = Object.fromEntries(
+    const updateData: Record<string, unknown> = Object.fromEntries(
       Object.entries(data ?? {}).filter(([k, v]) => CompanyServiceImpl.EDITABLE_FIELDS.includes(k) && v !== undefined),
     );
+    // GeoInfosys can move a client to another product (business type).
+    if (role === 'SUPER_ADMIN' && data?.businessType !== undefined) {
+      const type = String(data.businessType ?? '').trim();
+      if (!type) throw new BadRequestException('Business type is required');
+      updateData.businessType = type;
+      updateData.productLine = productLineFor(type);
+    }
+    assertCompanyDetails(updateData);
     return this.prisma.company.update({ where: { id }, data: updateData });
   }
 
@@ -430,4 +458,15 @@ export class CompanyServiceImpl {
     });
     return { subscriptionExpiresAt: extensionExpiresAt, subscriptionExtensionUsedAt: now };
   }
+}
+
+// PAN / VAT number: 9 digits (Nepal). Email: a real address. Blank = none.
+function assertCompanyDetails(data: Record<string, unknown>) {
+  for (const k of ['panVat', 'email', 'phone', 'name'] as const) {
+    if (typeof data[k] === 'string') data[k] = (data[k] as string).trim();
+  }
+  if (data.name !== undefined && !data.name) throw new BadRequestException('Company name is required');
+  if (data.panVat && !/^\d{9}$/.test(String(data.panVat))) throw new BadRequestException('PAN / VAT number must be 9 digits');
+  if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(data.email))) throw new BadRequestException('Enter a valid email address');
+  for (const k of ['panVat', 'email', 'phone'] as const) if (data[k] === '') data[k] = null;
 }

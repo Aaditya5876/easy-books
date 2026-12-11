@@ -232,6 +232,17 @@ export class UserServiceImpl {
       }
     }
 
+    // The company must keep an admin: the last one can't be demoted (they'd
+    // lock everyone out of users, settings and the audit log).
+    if (user.role === 'ADMIN' && newRole !== 'ADMIN') {
+      const otherAdmins = await this.prisma.userCompany.count({
+        where: { companyId, userId: { not: targetUserId }, user: { role: 'ADMIN', isActive: true } },
+      });
+      if (otherAdmins === 0) {
+        throw new BadRequestException(`${user.name || user.email} is the only admin of this company — make someone else admin first.`);
+      }
+    }
+
     const staffTags = resolveStaffTags(newRole, newStaffTags);
 
     const updated = await this.prisma.user.update({

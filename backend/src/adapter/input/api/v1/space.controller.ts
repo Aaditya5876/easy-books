@@ -5,6 +5,7 @@ import {
   StartSpaceSessionSchema, UpdateSpaceSchema,
 } from '@easy-books/shared';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
+import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 import { RequiresStaffTag } from '../../../../modules/decorators/requires-staff-tag.decorator';
 import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
 import { SpaceService } from '../../../../application/services/space.service';
@@ -14,6 +15,7 @@ import { SpaceService } from '../../../../application/services/space.service';
 @ApiTags('Spaces')
 @ApiBearerAuth()
 @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+@RequiresModule('WORKFLOW') // Standard and up
 @Controller('api/v1')
 export class SpaceController {
   constructor(private readonly service: SpaceService) {}

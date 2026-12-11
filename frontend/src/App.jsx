@@ -27,7 +27,6 @@ import Inventory from './pages/Inventory';
 import Purchase from './pages/Purchase';
 import Sales from './pages/Sales';
 import Memo from './pages/Memo';
-import Communication from './pages/Communication';
 import Templates from './pages/Templates';
 import Calculator from './pages/Calculator';
 import CalendarPage from './pages/CalendarPage';
@@ -177,11 +176,11 @@ const AuthenticatedApp = () => {
             <Route path="/my-attendance" element={<MyAttendance />} />
             <Route path="/my-leave" element={<MyLeave />} />
             <Route path="/ledger" element={<Ledger />} />
-            <Route path="/tds" element={<TdsReport />} />
+            <Route path="/tds" element={<Navigate to="/reports?tab=tds" replace />} />
             <Route path="/cheques" element={<Cheques />} />
             <Route path="/bank-guarantees" element={<BankGuarantees />} />
             <Route path="/fixed-assets" element={<FixedAssets />} />
-            <Route path="/financial-statements" element={<FinancialStatements />} />
+            <Route path="/financial-statements" element={<Navigate to="/reports?tab=statements" replace />} />
             <Route path="/transactions" element={<Transactions />} />
             <Route path="/vendors" element={<Vendors />} />
             <Route path="/clients" element={<Clients />} />
@@ -190,7 +189,6 @@ const AuthenticatedApp = () => {
             <Route path="/sales" element={<Sales />} />
             <Route path="/quotations" element={<Quotations />} />
             <Route path="/memo" element={<Memo />} />
-            <Route path="/communication" element={<Communication />} />
             <Route path="/templates" element={<Templates />} />
             <Route path="/calculator" element={<Calculator />} />
             <Route path="/calendar" element={<CalendarPage />} />

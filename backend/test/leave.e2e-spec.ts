@@ -61,15 +61,19 @@ describe('Leave', () => {
   describe('apply and approve', () => {
     let requestId: string;
 
-    it('rejects a request longer than the remaining balance', async () => {
-      expect((await apply('2026-11-02', '2026-11-13')).status).toBe(400);
+    it('a request longer than the remaining balance: the extra days are unpaid', async () => {
+      const long = await apply('2026-11-02', '2026-11-13'); // 11 working days (Sat 7th off), 4 in the balance
+      expect([long.status, Number(long.body.totalDays), Number(long.body.unpaidDays)]).toEqual([201, 11, 7]);
+      expect((await admin.patch(`/api/v1/leave/requests/${long.body.id}/reject`)).status).toBe(200);
     });
 
     it('counts pending requests against the balance', async () => {
       const first = await apply('2026-11-02', '2026-11-04'); // 3 days, pending
       expect(first.status).toBe(201);
       requestId = first.body.id;
-      expect((await apply('2026-11-09', '2026-11-10')).status).toBe(400); // 3 pending + 2 > 4
+      const second = await apply('2026-11-09', '2026-11-10'); // 3 pending + 2 > 4 → 1 paid, 1 unpaid
+      expect([second.status, Number(second.body.unpaidDays)]).toEqual([201, 1]);
+      expect((await admin.patch(`/api/v1/leave/requests/${second.body.id}/reject`)).status).toBe(200);
     });
 
     it('teacher cannot approve; approval deducts the balance', async () => {

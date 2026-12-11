@@ -34,7 +34,10 @@ export const CreateTransactionSchema = z.object({
 
 // Without defaults: editing a pending cheque's note used to mark it COMPLETED
 // and post real money to the ledger.
-export const UpdateTransactionSchema = z.object(withoutDefaults(CreateTransactionSchema.shape)).omit({ companyId: true }).partial();
+export const UpdateTransactionSchema = z.object(withoutDefaults(CreateTransactionSchema.shape)).omit({ companyId: true }).partial().extend({
+  // Pay later, now paid: the day the money actually moved (today when not given).
+  paidDate: z.string().optional(),
+});
 
 export type CreateTransactionDTO = z.infer<typeof CreateTransactionSchema>;
 export type UpdateTransactionDTO = z.infer<typeof UpdateTransactionSchema>;

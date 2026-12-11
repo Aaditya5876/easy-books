@@ -87,7 +87,7 @@ export class LedgerDetailService {
       }),
       this.prisma.vendor.findMany({ where: { companyId, id: { in: ids('OPENING_BALANCE') } }, select: { id: true, name: true } }),
       this.prisma.client.findMany({ where: { companyId, id: { in: ids('OPENING_BALANCE') } }, select: { id: true, name: true } }),
-      this.prisma.transaction.findMany({ where: { companyId, id: { in: [...ids('TRANSACTION'), ...ids('TRANSACTION_PENDING'), ...ids('TRANSACTION_MEMO')] } }, select: { id: true, partyName: true, reference: true } }),
+      this.prisma.transaction.findMany({ where: { companyId, id: { in: [...ids('TRANSACTION'), ...ids('TRANSACTION_PENDING'), ...ids('TRANSACTION_PAYMENT'), ...ids('TRANSACTION_MEMO')] } }, select: { id: true, partyName: true, reference: true } }),
       this.prisma.creditNote.findMany({ where: { companyId, id: { in: ids('CREDIT_NOTE') } }, select: { id: true, creditNoteNumber: true, client: { select: { name: true } } } }),
       this.prisma.debitNote.findMany({ where: { companyId, id: { in: ids('DEBIT_NOTE') } }, select: { id: true, debitNoteNumber: true, vendor: { select: { name: true } } } }),
       this.prisma.payroll.findMany({ where: { companyId, id: { in: [...ids('PAYROLL'), ...ids('PAYROLL_ACCRUAL')] } }, select: { id: true, month: true, employee: { select: { name: true } } } }),
@@ -99,7 +99,7 @@ export class LedgerDetailService {
       for (const type of ['PAYMENT', 'PAYMENT_VOID']) put(type, p.id, p.purchaseOrder?.vendorName ?? p.salesOrder?.clientName ?? null, p.purchaseOrder?.orderNumber ?? p.salesOrder?.invoiceNumber ?? null);
     }
     for (const v of [...openingV, ...openingC]) put('OPENING_BALANCE', v.id, v.name, null);
-    for (const t of txns) for (const type of ['TRANSACTION', 'TRANSACTION_PENDING', 'TRANSACTION_MEMO']) put(type, t.id, t.partyName ?? null, t.reference ?? null);
+    for (const t of txns) for (const type of ['TRANSACTION', 'TRANSACTION_PENDING', 'TRANSACTION_PAYMENT', 'TRANSACTION_MEMO']) put(type, t.id, t.partyName ?? null, t.reference ?? null);
     for (const c of cns) put('CREDIT_NOTE', c.id, c.client?.name ?? null, c.creditNoteNumber);
     for (const d of dns) put('DEBIT_NOTE', d.id, d.vendor?.name ?? null, d.debitNoteNumber);
     for (const p of payrolls) for (const type of ['PAYROLL', 'PAYROLL_ACCRUAL']) put(type, p.id, p.employee.name, p.month);

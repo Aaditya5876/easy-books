@@ -38,9 +38,22 @@ export class LeaveController {
   createSelfRequest(
     @Request() req: any,
     @Query('companyId') companyId: string,
-    @Body() body: { leaveTypeId: string; startDate: string; endDate: string; reason?: string },
+    @Body() body: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean },
   ) {
     return this.service.createSelfRequest(companyId, req.user.email, body);
+  }
+
+  // "3 paid + 2 unpaid" before the request is sent.
+  @Post('self/preview')
+  @Roles('ADMIN', 'ACCOUNTANT', 'STAFF', 'TEACHER')
+  @ApiOperation({ summary: 'Working days, paid and unpaid days of a leave the current user is about to ask for' })
+  @ApiQuery({ name: 'companyId', required: true })
+  previewSelf(
+    @Request() req: any,
+    @Query('companyId') companyId: string,
+    @Body() body: { leaveTypeId: string; startDate: string; endDate: string; halfDay?: boolean },
+  ) {
+    return this.service.previewSelf(companyId, req.user.email, body);
   }
 
   @Patch('self/requests/:id/cancel')
@@ -49,6 +62,35 @@ export class LeaveController {
   @ApiQuery({ name: 'companyId', required: true })
   cancelSelfRequest(@Request() req: any, @Param('id') id: string, @Query('companyId') companyId: string) {
     return this.service.cancelSelfRequest(id, companyId, req.user.email);
+  }
+
+  // ─── Holidays (leave days and payroll skip them) ─────────────────────────────
+
+  @Get('holidays')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN', 'TEACHER')
+  @ApiOperation({ summary: "The company's holidays (optionally one AD year)" })
+  @ApiQuery({ name: 'companyId', required: true })
+  @ApiQuery({ name: 'year', required: false })
+  listHolidays(@Query('companyId') companyId: string, @Query('year') year?: string) {
+    return this.service.listHolidays(companyId, year);
+  }
+
+  @Post('holidays')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @RequiresStaffTag('HR')
+  @ApiOperation({ summary: 'Add a holiday' })
+  @ApiQuery({ name: 'companyId', required: true })
+  createHoliday(@Query('companyId') companyId: string, @Body() body: { date: string; name: string }) {
+    return this.service.createHoliday(companyId, body);
+  }
+
+  @Delete('holidays/:id')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @RequiresStaffTag('HR')
+  @ApiOperation({ summary: 'Remove a holiday' })
+  @ApiQuery({ name: 'companyId', required: true })
+  removeHoliday(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.removeHoliday(id, companyId);
   }
 
   // ─── Leave Types ─────────────────────────────────────────────────────────────
@@ -164,9 +206,21 @@ export class LeaveController {
   @ApiQuery({ name: 'companyId', required: true })
   createRequest(
     @Query('companyId') companyId: string,
-    @Body() body: { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string },
+    @Body() body: { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean },
   ) {
     return this.service.createRequest(companyId, body);
+  }
+
+  @Post('requests/preview')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @RequiresStaffTag('HR')
+  @ApiOperation({ summary: 'Working days, paid and unpaid days of a leave, before asking for it' })
+  @ApiQuery({ name: 'companyId', required: true })
+  preview(
+    @Query('companyId') companyId: string,
+    @Body() body: { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; halfDay?: boolean },
+  ) {
+    return this.service.preview(companyId, body);
   }
 
   @Patch('requests/:id/approve')

@@ -42,18 +42,21 @@ export function quotationTotal(form) {
   return Math.round((form.is_vat ? taxable * 1.13 : taxable) * 100) / 100;
 }
 
-// `converted`: the quotation is already billed — only notes, remark, validity
-// and the job link may change.
+// "Billed" is set by turning the quotation into a sale, never picked by hand.
+export function remarksFor(q) {
+  return q?.remark === 'BILLED' || q?.status === 'CONVERTED' ? QUOTATION_REMARKS : QUOTATION_REMARKS.filter((r) => r !== 'BILLED');
+}
+
+// `converted`: the quotation is already billed — only its notes (and the job
+// link) may change; everything else matches the bill.
 export function toQuotationPayload(form, { isEdit = false, converted = false } = {}) {
-  const base = {
-    remark: QUOTATION_REMARKS.includes(form.remark) ? form.remark : 'QUOTED',
+  const job = isEdit ? { taskId: form.task_id || null } : form.task_id ? { taskId: form.task_id } : {};
+  if (converted) return { description: text(form.notes), ...job };
+  return {
+    remark: QUOTATION_REMARKS.includes(form.remark) && form.remark !== 'BILLED' ? form.remark : 'QUOTED',
     description: text(form.notes),
     validUntil: day(form.valid_until),
-    ...(isEdit ? { taskId: form.task_id || null } : form.task_id ? { taskId: form.task_id } : {}),
-  };
-  if (converted) return base;
-  return {
-    ...base,
+    ...job,
     ...(form.client_id ? { clientId: form.client_id } : {}),
     clientName: text(form.client_name) || '',
     clientContact: text(form.client_contact),

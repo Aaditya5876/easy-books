@@ -178,6 +178,7 @@ function EmployeeFormBody({ data, onChange, errors = {}, designations = [], emai
             <Input
               className="pl-8 h-9 text-sm"
               value={data.name}
+              aria-invalid={!!errors.name || undefined}
               onChange={e => onChange('name', e.target.value)}
             />
           </div>
@@ -389,6 +390,7 @@ function EmployeeFormBody({ data, onChange, errors = {}, designations = [], emai
               step="0.5"
               className="h-9 text-sm"
               value={data.contracted_hours_per_day}
+              aria-invalid={!!errors.contracted_hours_per_day || undefined}
               onChange={e => onChange('contracted_hours_per_day', e.target.value)}
               placeholder={t('employees.contractedHoursPlaceholder', { defaultValue: 'e.g. 4' })}
             />

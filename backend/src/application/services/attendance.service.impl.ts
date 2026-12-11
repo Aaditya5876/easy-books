@@ -36,6 +36,7 @@ export class AttendanceServiceImpl {
     if (!employee) throw new NotFoundException('Employee not found');
     const date = new Date(dto.date);
     assertWorkingDay(employee, date);
+    await this.assertDayRules(dto.companyId, employee.id, date, (dto as { status?: string }).status);
     return this.prisma.attendance.upsert({
       where: { employeeId_date: { employeeId: dto.employeeId, date } },
       create: { ...dto, date } as any,
@@ -48,7 +49,25 @@ export class AttendanceServiceImpl {
     if (!existing) throw new NotFoundException('Attendance record not found');
     const date = (dto as { date?: string }).date ? new Date((dto as { date: string }).date) : existing.date;
     assertWorkingDay(existing.employee, date);
+    await this.assertDayRules(existing.companyId, existing.employeeId, date, (dto as { status?: string }).status ?? existing.status, existing.id);
     return this.prisma.attendance.update({ where: { id }, data: { ...dto, ...((dto as { date?: string }).date ? { date } : {}) } as any });
+  }
+
+  // Absent / half day can't be marked on a holiday (it would cut pay for a
+  // day off), and a day on approved leave changes only through the leave.
+  private async assertDayRules(companyId: string, employeeId: string, date: Date, status: string | undefined, selfId?: string) {
+    const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+    if (status === 'ABSENT' || status === 'HALF_DAY') {
+      const holiday = await this.prisma.holiday.findFirst({ where: { companyId, date: day } });
+      if (holiday) throw new BadRequestException(`${day.toISOString().slice(0, 10)} is a holiday (${holiday.name}) — no one is absent on a holiday.`);
+    }
+    const row = await this.prisma.attendance.findUnique({ where: { employeeId_date: { employeeId, date: day } } });
+    if (row && row.id !== selfId && row.status === 'LEAVE' && status !== 'LEAVE') {
+      throw new BadRequestException('This day is on approved leave — cancel the leave first to mark it differently.');
+    }
+    if (selfId && row?.id === selfId && row.status === 'LEAVE' && status !== 'LEAVE') {
+      throw new BadRequestException('This day is on approved leave — cancel the leave first to mark it differently.');
+    }
   }
 
   async remove(id: string, companyId: string) {

@@ -6,16 +6,20 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { workflowTypeLabel } from '@/lib/tasks';
+import { useModules } from '@/lib/useModules';
 
 // Workflow jobs, loaded once per page. Used to link a bill / purchase /
 // quotation made on its own page to a job, and to show "#12" in lists.
 export function useWorkflowTasks() {
   const [tasks, setTasks] = useState([]);
+  const { has } = useModules();
+  const workflowOn = has('WORKFLOW');
   useEffect(() => {
+    if (!workflowOn) return; // not in this plan: no jobs to link
     taskApi.list()
       .then((res) => setTasks(Array.isArray(res.data) ? res.data : []))
       .catch(() => setTasks([]));
-  }, []);
+  }, [workflowOn]);
   return tasks;
 }
 
@@ -45,6 +49,8 @@ export function TaskLinkSelect({ tasks, value, onChange }) {
 // bill (party, items, amount) in the same save. Never both.
 export function WorkflowJobPicker({ tasks, taskId, createJob, onTaskChange, onCreateJobChange, partyLabel, allowCreate = true }) {
   const { t } = useTranslation();
+  const { has } = useModules();
+  if (!has('WORKFLOW')) return null; // Workflow isn't in this plan
   return (
     <div className="space-y-2">
       {!createJob && <TaskLinkSelect tasks={tasks} value={taskId} onChange={onTaskChange} />}

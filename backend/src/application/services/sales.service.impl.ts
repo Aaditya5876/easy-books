@@ -1,3 +1,4 @@
+import { assertPlanModule } from '../../../core/utils/plan-access';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
@@ -6,7 +7,7 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
+import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
@@ -16,6 +17,7 @@ import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveClientTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 import { recordPaymentChequeTx } from '../../../core/utils/cheques';
+import { forexSettle, parseTrade, toNprItems } from '../../../core/utils/trade';
 
 interface OrderItem {
   inventoryItemId?: string;
@@ -49,6 +51,12 @@ interface CreateSalesOrderInput {
   tdsRate?: unknown;
   // When what is still owed is due.
   dueDate?: unknown;
+  // An invoice number typed by hand (e.g. a pre-printed bill book) instead of the next one in the series.
+  manualInvoiceNumber?: unknown;
+  // Export: { currency, exchangeRate, rateType, priceTerms, country,
+  // declarationNumber, declarationDate, charges: [...] } — see core/utils/trade.ts.
+  // Item prices are then in that currency; the sale is zero-rated.
+  trade?: unknown;
 }
 
 interface RecordPaymentInput extends Record<string, unknown> {
@@ -80,10 +88,27 @@ export class SalesServiceImpl {
   async findOne(id: string, companyId: string) {
     const order = await this.prisma.salesOrder.findFirst({
       where: { id, companyId },
-      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, client: true },
+      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, client: true, tradeCharges: { orderBy: { createdAt: 'asc' } } },
     });
     if (!order) throw new NotFoundException('Sales order not found');
     return order;
+  }
+
+  // A saved bill as the customer's copy: the bill, what is paid / returned,
+  // the company's letterhead and its print design (Templates page).
+  async printable(id: string, companyId: string) {
+    const order = await this.prisma.salesOrder.findFirst({
+      where: { id, companyId, deletedAt: null },
+      include: { items: { orderBy: { id: 'asc' } }, payments: { where: { voidedAt: null }, select: { amount: true } } },
+    });
+    if (!order) throw new NotFoundException('Sales order not found');
+    const company = await this.prisma.company.findUnique({
+      where: { id: order.companyId },
+      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true, isVatRegistered: true, printDesign: true },
+    });
+    const { printDesign, ...letterhead } = company ?? ({} as any);
+    const { payments, ...bill } = order;
+    return { ...bill, company: letterhead, design: printDesignOf(printDesign) };
   }
 
   // `inTx` runs inside the bill's own transaction, after the ledger posting —
@@ -94,9 +119,18 @@ export class SalesServiceImpl {
 
     if (!items || items.length === 0) throw new BadRequestException('Order must have at least one item');
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
+    if (dto.createJob || rest.taskId) await assertPlanModule(this.prisma, companyId, 'WORKFLOW', 'Workflow');
     const payNow = parsePayNow(dto.payment);
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
+    const trade = parseTrade(dto.trade, 'EXPORT');
+    const foreign = !!trade && trade.currency !== 'NPR';
+    if (trade) {
+      // Exports are zero-rated (no VAT); a foreign customer keeps back no Nepal TDS.
+      if (isVat) throw new BadRequestException('An export is zero-rated — switch VAT off for it');
+      if (tdsRate > 0) throw new BadRequestException('No TDS is kept back on an export');
+      if (foreign && laborCharges > 0) throw new BadRequestException('Add service charges of an export as invoice lines');
+    }
     // Received in full: nothing is owed, so there is no due date.
     const dueDate = payNow.type === 'FULL' ? null : parseDueDate(dto.dueDate, dateAd);
     await assertTaskLink(this.prisma, companyId, rest.taskId);
@@ -106,7 +140,10 @@ export class SalesServiceImpl {
     const attachmentUrls = billAttachmentUrls(companyId, dto.attachments);
 
     // ── Calculate totals ──────────────────────────────────────────────────────
-    const { computedItems, subtotal, discountTotal } = this.computeItems(items);
+    // Export priced in a foreign currency: lines converted to NPR at the bill's rate.
+    const local = this.computeItems(items);
+    const conv = foreign ? toNprItems(local.computedItems, trade!.exchangeRate) : null;
+    const { computedItems, subtotal, discountTotal } = conv ? { ...conv, computedItems: conv.items } : local;
     const vatAmount = isVat ? Number(((subtotal - discountTotal + laborCharges) * VAT_RATE).toFixed(2)) : 0;
     const totalAmount = Number((subtotal - discountTotal + laborCharges + vatAmount).toFixed(2));
     // A customer who keeps back TDS pays the total less the TDS.
@@ -115,8 +152,12 @@ export class SalesServiceImpl {
     const receivedNow = payNowAmount(payNow, netReceivable); // refuses receiving more than the customer owes
     const dateBs = adToBs(dateAd);
 
-    // ── Generate invoice number ────────────────────────────────────────────────
-    const invoiceNumber = await this.generateInvoiceNumber(companyId);
+    // ── Invoice number: typed by hand, or the next in the series ──────────────
+    const manual = parseManualInvoiceNumber(dto.manualInvoiceNumber);
+    if (manual && await this.prisma.salesOrder.findFirst({ where: { companyId, invoiceNumber: manual }, select: { id: true } })) {
+      throw new BadRequestException(`Invoice number ${manual} is already used`);
+    }
+    const invoiceNumber = manual ?? await this.generateInvoiceNumber(companyId);
 
     // ── Create order + items in one transaction ────────────────────────────────
     const moves: (StockMove | null)[] = [];
@@ -137,6 +178,11 @@ export class SalesServiceImpl {
         data: {
           companyId,
           invoiceNumber,
+          ...(trade ? {
+            isExport: true, currency: trade.currency, exchangeRate: trade.exchangeRate, rateType: trade.rateType,
+            priceTerms: trade.priceTerms, foreignTotal: conv ? conv.foreignTotal : null,
+            exportCountry: trade.country, exportDeclarationNumber: trade.declarationNumber, exportDeclarationDate: trade.declarationDate,
+          } : {}),
           dateAd,
           dateBs,
           isVat,
@@ -189,6 +235,14 @@ export class SalesServiceImpl {
         });
       }
 
+      // Export costs we paid to others (freight, insurance, fees…), each from cash or its bank.
+      for (const c of trade?.charges ?? []) {
+        const bankAccountId = c.paymentMethod === 'CASH' ? null : await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, c.bankAccountId, c.paymentMethod);
+        await tx.tradeCharge.create({
+          data: { companyId, salesOrderId: created.id, kind: c.kind, label: c.label, amount: c.amount, paymentMethod: c.paymentMethod, bankAccountId },
+        });
+      }
+
       // Ledger in the same transaction: a bill without its ledger entries (or
       // entries without a bill) can never be left behind.
       // DR Accounts Receivable / CR Sales, then (if received now) DR Cash|Bank / CR Accounts Receivable.
@@ -230,7 +284,7 @@ export class SalesServiceImpl {
     });
     if (!order) throw new NotFoundException('Sales order not found');
     // Early, friendly check; the authoritative one is inside the transaction.
-    tdsForBillPayment(order, payment.amount);
+    if (!payment.fx) tdsForBillPayment(order, payment.amount);
 
     return this.prisma.$transaction((tx) => this.applyPaymentTx(tx, dto.companyId, order.id, payment));
   }
@@ -239,15 +293,29 @@ export class SalesServiceImpl {
   // money, and the ledger gets DR Cash (or Bank) / CR Accounts Receivable.
   // `amount` is the cash received; TDS the customer keeps back is on top of it
   // (shared tdsForPayment) — DR TDS Receivable, tax already paid for us.
-  private async applyPaymentTx(tx: Prisma.TransactionClient, companyId: string, salesOrderId: string, payment: BillPayment) {
+  // Also used by Transactions (PartyPaymentService): one payment spread over
+  // several bills shares a groupId and a single cheque, made by the caller.
+  async applyPaymentTx(tx: Prisma.TransactionClient, companyId: string, salesOrderId: string, payment: BillPayment, opts: { groupId?: string; skipCheque?: boolean } = {}) {
     // Take the row lock first (held until this transaction ends), then work
     // out the TDS from what is really there — a racing payment waits.
     const bill = await tx.salesOrder.update({
       where: { id: salesOrderId },
       data: { updatedAt: new Date() },
-      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true, clientName: true, invoiceNumber: true },
+      select: {
+        totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true, clientName: true, invoiceNumber: true,
+        currency: true, exchangeRate: true, rateType: true,
+      },
     });
-    const { tds, settles } = tdsForBillPayment(bill, payment.amount);
+    // Floating rate: the foreign amount clears its share at the bill's rate; the
+    // money that came in (at today's rate) differs by the exchange gain / loss.
+    let fx: ReturnType<typeof forexSettle> | null = null;
+    if (payment.fx) {
+      if (bill.rateType !== 'FLOATING' || !bill.currency || bill.currency === 'NPR') {
+        throw new BadRequestException('This bill is not at a floating exchange rate — receive it in NPR');
+      }
+      fx = forexSettle(round2(netOfReturns(bill).totalAmount - Number(bill.paidAmount)), Number(bill.exchangeRate), payment.fx, bill.currency);
+    }
+    const { tds, settles } = tdsForBillPayment(bill, fx ? fx.settles : payment.amount);
     const paid = round2(Number(bill.paidAmount) + settles);
     await tx.salesOrder.update({
       where: { id: salesOrderId },
@@ -263,22 +331,24 @@ export class SalesServiceImpl {
       data: {
         companyId,
         salesOrderId,
-        amount: payment.amount,
+        amount: fx ? fx.settles : payment.amount,
         tdsAmount: tds,
+        ...(fx ? { foreignAmount: payment.fx!.foreignAmount, exchangeRate: payment.fx!.exchangeRate, forexDiff: fx.diff } : {}),
         paymentMethod: payment.paymentMethod,
         referenceNumber: payment.referenceNumber,
         bankAccountId,
         dateAd: payment.dateAd,
         dateBs: adToBs(payment.dateAd),
         notes: payment.notes,
+        groupId: opts.groupId,
       },
     });
 
     // Paid by cheque: tracked until it clears (Cheques page); a bounce undoes this payment.
-    if (payment.paymentMethod === 'CHEQUE') {
+    if (payment.paymentMethod === 'CHEQUE' && !opts.skipCheque) {
       await recordPaymentChequeTx(tx, companyId, {
         paymentId: p.id, received: true, chequeNumber: payment.referenceNumber!, partyName: bill.clientName,
-        amount: payment.amount, chequeDate: payment.chequeDate ?? payment.dateAd, issueDate: payment.dateAd, bankAccountId,
+        amount: fx ? fx.cash : payment.amount, chequeDate: payment.chequeDate ?? payment.dateAd, issueDate: payment.dateAd, bankAccountId,
         referenceType: 'SALES_ORDER', referenceId: salesOrderId, billNumber: bill.invoiceNumber,
       });
     }
@@ -358,15 +428,28 @@ export class SalesServiceImpl {
         }
       }
       await tx.salesOrder.update({ where: { id }, data: { deletedAt: new Date() } });
+      // A bill made from a quotation: the quotation is open again, to bill anew.
+      // (Older ones are found by the "Converted from Quotation #…" note.)
+      const fromQuote = order.notes?.match(/^Converted from Quotation #(.+)$/)?.[1];
+      await tx.quotation.updateMany({
+        where: { companyId, status: 'CONVERTED', OR: [{ salesOrderId: id }, ...(fromQuote ? [{ quotationNumber: fromQuote, salesOrderId: null }] : [])] },
+        data: { status: 'ACTIVE', remark: 'QUOTED', salesOrderId: null },
+      });
     });
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────────
 
   // INV/2083-84/0001 (JBL/2083-84/0001 with an abbreviation), restarting each fiscal year.
+  // The next number in the series — skipping any already typed by hand on an
+  // earlier bill, so the two never clash.
   private async generateInvoiceNumber(companyId: string): Promise<string> {
-    const n = await nextDocumentNumber(this.prisma, companyId, 'invoice');
-    return `${n.abbreviation ?? 'INV'}/${n.fy}/${n.seq}`;
+    for (let i = 0; i < 100; i++) {
+      const n = await nextDocumentNumber(this.prisma, companyId, 'invoice');
+      const number = `${n.abbreviation ?? 'INV'}/${n.fy}/${n.seq}`;
+      if (!(await this.prisma.salesOrder.findFirst({ where: { companyId, invoiceNumber: number }, select: { id: true } }))) return number;
+    }
+    throw new BadRequestException('Could not find a free invoice number — type one by hand');
   }
 
   private async validateStock(companyId: string, items: OrderItem[]) {
@@ -412,4 +495,16 @@ export class SalesServiceImpl {
 
     return { computedItems, subtotal: Number(subtotal.toFixed(2)), discountTotal: Number(discountTotal.toFixed(2)) };
   }
+}
+
+// A hand-typed invoice number: letters, digits and / - . # space; up to 40.
+// Blank = use the series.
+function parseManualInvoiceNumber(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string') throw new BadRequestException('Invoice number must be text');
+  const number = v.trim().replace(/\s+/g, ' ');
+  if (!number) return null;
+  if (number.length > 40) throw new BadRequestException('Invoice number can be at most 40 characters');
+  if (!/^[A-Za-z0-9/\-.# ]+$/.test(number)) throw new BadRequestException('Invoice number can have letters, numbers and / - . # only');
+  return number;
 }

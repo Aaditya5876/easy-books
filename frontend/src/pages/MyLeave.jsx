@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -14,7 +14,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Plus, CalendarDays, Check, X, Trash2, AlertTriangle } from 'lucide-react';
+import { Plus, CalendarDays, Check, X, Trash2, AlertTriangle, PartyPopper } from 'lucide-react';
+import { adToBs } from '@/lib/nepaliDate';
 
 const STATUS_COLORS = {
   PENDING: 'bg-amber-100 text-amber-700',
@@ -23,7 +24,16 @@ const STATUS_COLORS = {
   CANCELLED: 'bg-slate-100 text-slate-600',
 };
 
-const EMPTY_APPLY = { leaveTypeId: '', startDate: '', endDate: '', reason: '' };
+const EMPTY_APPLY = { leaveTypeId: '', startDate: '', endDate: '', reason: '', halfDay: false };
+const EMPTY_HOLIDAY = { date: '', name: '' };
+const nepalToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+
+// "3" / "½" / "2½" — leave can be in half days.
+function days(n) {
+  const v = Number(n || 0);
+  const whole = Math.floor(v);
+  return v - whole === 0.5 ? `${whole || ''}½` : String(v);
+}
 const EMPTY_TYPE = { name: '', daysPerYear: '', isPaid: true };
 
 function fmtDate(d) {
@@ -32,13 +42,56 @@ function fmtDate(d) {
 
 export default function MyLeave() {
   const { t } = useTranslation();
-  const { isAdmin, isAccountant } = useRole();
+  const { isAdmin, isAccountant, hasStaffTag } = useRole();
   const canApprove = isAdmin || isAccountant;
+  const canManageHolidays = canApprove || hasStaffTag('HR');
   const qc = useQueryClient();
   const [applyOpen, setApplyOpen] = useState(false);
   const [applyForm, setApplyForm] = useState(EMPTY_APPLY);
   const [typeDialogOpen, setTypeDialogOpen] = useState(false);
   const [typeForm, setTypeForm] = useState(EMPTY_TYPE);
+  const [holidayOpen, setHolidayOpen] = useState(false);
+  const [holidayForm, setHolidayForm] = useState(EMPTY_HOLIDAY);
+
+  // A half day is one day: the end follows the start.
+  useEffect(() => {
+    if (applyForm.halfDay && applyForm.startDate && applyForm.endDate !== applyForm.startDate) {
+      setApplyForm(f => ({ ...f, endDate: f.startDate }));
+    }
+  }, [applyForm.halfDay, applyForm.startDate, applyForm.endDate]);
+
+  // "4 working days: 3 paid, 1 unpaid" — worked out by the server, as it will save it.
+  const previewReady = applyOpen && applyForm.leaveTypeId && applyForm.startDate && applyForm.endDate;
+  const { data: preview, error: previewError } = useQuery({
+    queryKey: ['leave-preview', applyForm.leaveTypeId, applyForm.startDate, applyForm.endDate, applyForm.halfDay],
+    queryFn: () => leaveApi.previewSelf({
+      leaveTypeId: applyForm.leaveTypeId, startDate: applyForm.startDate, endDate: applyForm.endDate, halfDay: applyForm.halfDay,
+    }).then(r => r.data),
+    enabled: !!previewReady,
+    retry: false,
+  });
+
+  const { data: holidays = [] } = useQuery({
+    queryKey: ['leave-holidays'],
+    queryFn: () => leaveApi.listHolidays().then(r => r.data),
+  });
+  const upcomingHolidays = holidays.filter(h => String(h.date).slice(0, 10) >= nepalToday());
+
+  const addHoliday = useMutation({
+    mutationFn: () => leaveApi.createHoliday(holidayForm),
+    onSuccess: () => {
+      toast.success(t('myLeave.holidayAdded', { defaultValue: 'Holiday added' }));
+      setHolidayOpen(false);
+      setHolidayForm(EMPTY_HOLIDAY);
+      qc.invalidateQueries({ queryKey: ['leave-holidays'] });
+    },
+    onError: (err) => toast.error(err?.response?.data?.message || t('myLeave.holidayFailed', { defaultValue: 'Could not add the holiday' })),
+  });
+  const removeHoliday = useMutation({
+    mutationFn: (id) => leaveApi.removeHoliday(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['leave-holidays'] }),
+    onError: (err) => toast.error(err?.response?.data?.message || t('myLeave.holidayRemoveFailed', { defaultValue: 'Could not remove the holiday' })),
+  });
 
   const { data: context, isLoading: contextLoading } = useQuery({
     queryKey: ['leave-self-context'],
@@ -67,6 +120,7 @@ export default function MyLeave() {
       startDate: applyForm.startDate,
       endDate: applyForm.endDate,
       reason: applyForm.reason || undefined,
+      halfDay: applyForm.halfDay || undefined,
     }),
     onSuccess: () => {
       toast.success(t('myLeave.requestSubmitted', { defaultValue: 'Leave request submitted' }));
@@ -140,7 +194,22 @@ export default function MyLeave() {
     if (ok) removeType.mutate(type.id);
   }
 
-  const canCancel = (r) => r.status === 'PENDING' || r.status === 'APPROVED';
+  // Your own: a waiting request, or approved leave that hasn't started. After
+  // that, HR / an admin cancels it.
+  const canCancel = (r) => r.status === 'PENDING' || (r.status === 'APPROVED' && String(r.startDate).slice(0, 10) > nepalToday());
+  const daysCell = (r) => (
+    <>
+      {days(r.totalDays)}
+      {Number(r.unpaidDays) > 0 && (
+        <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+          {t('myLeave.unpaidCount', { defaultValue: '{{n}} unpaid', n: days(r.unpaidDays) })}
+        </span>
+      )}
+      {r.leaveType && !r.leaveType.isPaid && (
+        <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">{t('myLeave.unpaid', { defaultValue: 'Unpaid' })}</span>
+      )}
+    </>
+  );
 
   return (
     <div className="p-6 space-y-6">
@@ -205,8 +274,8 @@ export default function MyLeave() {
                 {myRequests.map(r => (
                   <tr key={r.id} className="hover:bg-muted/20">
                     <td className="px-5 py-3">{r.leaveType?.name}</td>
-                    <td className="px-5 py-3 text-muted-foreground">{fmtDate(r.startDate)} – {fmtDate(r.endDate)}</td>
-                    <td className="px-5 py-3 text-right tabular-nums">{Number(r.totalDays)}</td>
+                    <td className="px-5 py-3 text-muted-foreground">{fmtDate(r.startDate)}{r.halfDay ? ` (${t('myLeave.halfDay', { defaultValue: 'half day' })})` : ` – ${fmtDate(r.endDate)}`}</td>
+                    <td className="px-5 py-3 text-right tabular-nums whitespace-nowrap">{daysCell(r)}</td>
                     <td className="px-5 py-3">
                       <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[r.status] || ''}`}>{r.status}</span>
                     </td>
@@ -252,8 +321,8 @@ export default function MyLeave() {
                     <tr key={r.id} className="hover:bg-muted/20">
                       <td className="px-5 py-3 font-medium">{r.employee?.name}</td>
                       <td className="px-5 py-3">{r.leaveType?.name}</td>
-                      <td className="px-5 py-3 text-muted-foreground">{fmtDate(r.startDate)} – {fmtDate(r.endDate)}</td>
-                      <td className="px-5 py-3 text-right tabular-nums">{Number(r.totalDays)}</td>
+                      <td className="px-5 py-3 text-muted-foreground">{fmtDate(r.startDate)}{r.halfDay ? ` (${t('myLeave.halfDay', { defaultValue: 'half day' })})` : ` – ${fmtDate(r.endDate)}`}</td>
+                      <td className="px-5 py-3 text-right tabular-nums whitespace-nowrap">{daysCell(r)}</td>
                       <td className="px-5 py-3">
                         <div className="flex justify-end gap-1">
                           <Button size="sm" variant="outline" className="gap-1 text-emerald-700 hover:bg-emerald-50" onClick={() => approveMutation.mutate(r.id)}>
@@ -274,6 +343,44 @@ export default function MyLeave() {
       )}
 
       {canApprove && <LeaveBalancesPanel />}
+
+      {/* Holidays — leave days and payroll skip them */}
+      <div className="bg-white rounded-xl border border-border">
+        <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-semibold text-sm flex items-center gap-1.5"><PartyPopper className="w-4 h-4" />{t('myLeave.holidays', { defaultValue: 'Holidays' })}</h2>
+            <p className="text-xs text-muted-foreground mt-0.5">{t('myLeave.holidaysHint', { defaultValue: 'Saturdays and these days are not counted as leave days.' })}</p>
+          </div>
+          {canManageHolidays && (
+            <Button size="sm" variant="outline" className="gap-1.5 shrink-0" onClick={() => setHolidayOpen(true)}>
+              <Plus className="w-3.5 h-3.5" /> {t('myLeave.addHoliday', { defaultValue: 'Add Holiday' })}
+            </Button>
+          )}
+        </div>
+        {upcomingHolidays.length === 0 ? (
+          <div className="p-6 text-center text-muted-foreground text-sm">{t('myLeave.noHolidays', { defaultValue: 'No upcoming holidays added.' })}</div>
+        ) : (
+          <div className="divide-y divide-border">
+            {upcomingHolidays.map(h => (
+              <div key={h.id} className="px-5 py-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium truncate">{h.name}</p>
+                  <p className="text-xs text-muted-foreground">{fmtDate(h.date)} · {h.dateBs} BS</p>
+                </div>
+                {canManageHolidays && (
+                  <button
+                    onClick={() => removeHoliday.mutate(h.id)}
+                    aria-label={t('myLeave.removeHoliday', { defaultValue: 'Remove holiday' })}
+                    className="p-1.5 rounded hover:bg-red-50 text-muted-foreground hover:text-red-600 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Leave Types — ADMIN only */}
       {isAdmin && (
@@ -325,9 +432,31 @@ export default function MyLeave() {
               </div>
               <div className="space-y-1.5">
                 <Label>{t('myLeave.endDate', { defaultValue: 'End Date' })}</Label>
-                <Input type="date" value={applyForm.endDate} onChange={e => setApplyForm(f => ({ ...f, endDate: e.target.value }))} />
+                <Input type="date" value={applyForm.endDate} disabled={applyForm.halfDay} onChange={e => setApplyForm(f => ({ ...f, endDate: e.target.value }))} />
               </div>
             </div>
+            <div className="flex items-center gap-2">
+              <Checkbox id="halfDay" checked={applyForm.halfDay} onCheckedChange={v => setApplyForm(f => ({ ...f, halfDay: v === true, endDate: v === true ? f.startDate : f.endDate }))} />
+              <Label htmlFor="halfDay" className="cursor-pointer font-normal">{t('myLeave.halfDayLeave', { defaultValue: 'Half day (work the other half)' })}</Label>
+            </div>
+            {previewReady && (previewError ? (
+              <p className="rounded-md bg-red-50 px-2.5 py-2 text-xs text-red-700">{previewError?.response?.data?.message || t('myLeave.previewFailed', { defaultValue: 'These dates can\'t be used.' })}</p>
+            ) : preview ? (
+              <div className={`rounded-md px-2.5 py-2 text-xs ${preview.unpaidDays > 0 ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-900'}`}>
+                <p className="font-medium">
+                  {t('myLeave.previewDays', { defaultValue: '{{n}} working day(s) of leave', n: days(preview.totalDays) })}
+                  {' — '}
+                  {!preview.isPaidType
+                    ? t('myLeave.previewUnpaidType', { defaultValue: 'unpaid: deducted from salary' })
+                    : preview.unpaidDays > 0
+                      ? t('myLeave.previewSplit', { defaultValue: '{{paid}} paid, {{unpaid}} unpaid', paid: days(preview.paidDays), unpaid: days(preview.unpaidDays) })
+                      : t('myLeave.previewAllPaid', { defaultValue: 'all paid' })}
+                </p>
+                {preview.isPaidType && preview.unpaidDays > 0 && (
+                  <p className="mt-0.5">{t('myLeave.previewUnpaidHint', { defaultValue: 'Only {{available}} day(s) left in the balance (after requests still waiting). The rest is deducted from salary.', available: days(preview.available) })}</p>
+                )}
+              </div>
+            ) : null)}
             <div className="space-y-1.5">
               <Label>{t('myLeave.reason', { defaultValue: 'Reason' })} <span className="text-muted-foreground">{t('myLeave.optional', { defaultValue: '(optional)' })}</span></Label>
               <Textarea rows={3} value={applyForm.reason} onChange={e => setApplyForm(f => ({ ...f, reason: e.target.value }))} />
@@ -340,6 +469,30 @@ export default function MyLeave() {
               onClick={() => apply.mutate()}
             >
               {apply.isPending ? t('myLeave.submitting', { defaultValue: 'Submitting…' }) : t('myLeave.submitRequest', { defaultValue: 'Submit Request' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add holiday dialog */}
+      <Dialog open={holidayOpen} onOpenChange={setHolidayOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>{t('myLeave.addHoliday', { defaultValue: 'Add Holiday' })}</DialogTitle></DialogHeader>
+          <div className="space-y-3 pt-2">
+            <div className="space-y-1.5">
+              <Label>{t('myLeave.holidayDate', { defaultValue: 'Date' })}</Label>
+              <Input type="date" value={holidayForm.date} onChange={e => setHolidayForm(f => ({ ...f, date: e.target.value }))} />
+              {holidayForm.date && <p className="text-xs text-muted-foreground">{adToBs(holidayForm.date).formatted} BS</p>}
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('myLeave.holidayName', { defaultValue: 'Name' })}</Label>
+              <Input placeholder={t('myLeave.holidayNamePlaceholder', { defaultValue: 'e.g. Dashain (Fulpati)' })} value={holidayForm.name} onChange={e => setHolidayForm(f => ({ ...f, name: e.target.value }))} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setHolidayOpen(false)}>{t('myLeave.cancelAction', { defaultValue: 'Cancel' })}</Button>
+            <Button disabled={addHoliday.isPending || !holidayForm.date || !holidayForm.name.trim()} onClick={() => addHoliday.mutate()}>
+              {addHoliday.isPending ? t('myLeave.saving', { defaultValue: 'Saving…' }) : t('myLeave.save', { defaultValue: 'Save' })}
             </Button>
           </DialogFooter>
         </DialogContent>

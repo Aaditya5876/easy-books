@@ -2,6 +2,7 @@ import { Controller, Get, Post, Put, Delete, Patch, Body, Param, Query } from '@
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { QuotationServiceImpl } from '../../../../application/services/quotation.service.impl';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
+import { RequiresStaffTag } from '../../../../modules/decorators/requires-staff-tag.decorator';
 import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
 import { CreateQuotationSchema, UpdateQuotationSchema, CreateQuotationDTO, UpdateQuotationDTO } from '@easy-books/shared';
 
@@ -26,8 +27,18 @@ export class QuotationController {
     return this.service.findOne(id, companyId);
   }
 
+  // Printable copy: the quotation and the company's letterhead details.
+  @Get(':id/print')
+  @ApiOperation({ summary: 'A quotation with the company details, for print / PDF / share' })
+  @ApiQuery({ name: 'companyId', required: true })
+  printable(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.printable(id, companyId);
+  }
+
+  // Counter staff (SALES tag) quote too; turning a quote into a bill stays with accountants.
   @Post()
-  @Roles('ACCOUNTANT', 'ADMIN')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @RequiresStaffTag('SALES')
   @ApiOperation({ summary: 'Create a quotation' })
   create(@Body(new ZodValidationPipe(CreateQuotationSchema)) dto: CreateQuotationDTO) {
     return this.service.create(dto);
@@ -43,7 +54,8 @@ export class QuotationController {
   }
 
   @Put(':id')
-  @Roles('ACCOUNTANT', 'ADMIN')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @RequiresStaffTag('SALES')
   @ApiOperation({ summary: 'Update a quotation' })
   @ApiQuery({ name: 'companyId', required: true })
   update(

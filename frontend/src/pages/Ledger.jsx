@@ -22,17 +22,19 @@ import { useRole } from '@/lib/useRole';
 import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/components/ui/use-toast';
 import { ledgerTabFor } from '@/lib/ledgerTabs';
-import VoucherLedger from '../components/ledger/VoucherLedger';
+import PartyLedger from '../components/ledger/PartyLedger';
 
-// Bills & entries (default) or the account balances; remembered per browser.
+// Parties (default) or the chart of accounts; remembered per browser.
 const MODE_KEY = 'ledger.mode';
-const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'accounts' ? 'accounts' : 'bills'; } catch { return 'bills'; } };
+const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'accounts' ? 'accounts' : 'parties'; } catch { return 'parties'; } };
 const saveMode = (m) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode — fine */ } };
 
 export default function Ledger() {
   const { t } = useTranslation();
   const companyId = getActiveCompanyId();
-  const { isAdmin } = useRole();
+  // Hidden accounts are the company admin's alone (not GeoInfosys support).
+  const { isAdmin, role } = useRole();
+  const isCompanyAdmin = role === 'ADMIN';
   const { user } = useAuth();
   const isSchool = user?.defaultCompany?.businessType === 'SCHOOL';
   const { toast } = useToast();
@@ -45,7 +47,7 @@ export default function Ledger() {
   const [showNewAccount, setShowNewAccount] = useState(false);
   const [selectedAccount, setSelectedAccount] = useState(null); // single click — selection only
   const [showAccountDetail, setShowAccountDetail] = useState(null); // double click — opens detail
-  const [mode, setModeState] = useState(readMode); // 'bills' | 'accounts'
+  const [mode, setModeState] = useState(readMode); // 'parties' | 'accounts'
   const setMode = (m) => { setModeState(m); saveMode(m); };
   const [entriesVersion, setEntriesVersion] = useState(0); // bumps after a save so the open account reloads
   const [showNewEntry, setShowNewEntry] = useState(false);
@@ -93,7 +95,7 @@ export default function Ledger() {
   // A plain right-click only offers "Open Account".
   const lastSpaceRightClick = useRef(null); // { id, at }
   function handleRowContextMenu(row, e) {
-    if (isAdmin && keysHeld.current.has('Space')) {
+    if (isCompanyAdmin && keysHeld.current.has('Space')) {
       const prev = lastSpaceRightClick.current;
       const now = Date.now();
       if (prev && prev.id === row.id && now - prev.at < 800) {
@@ -344,7 +346,7 @@ export default function Ledger() {
 
   const modeSwitch = (
     <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={t('ledger.view', { defaultValue: 'View' })}>
-      {[['bills', t('ledger.modeBills', { defaultValue: 'Bills & entries' })], ['accounts', t('ledger.modeChartOfAccounts', { defaultValue: 'Chart of accounts' })]].map(([key, label]) => (
+      {[['parties', t('ledger.modeParties', { defaultValue: 'Parties' })], ['accounts', t('ledger.modeChartOfAccounts', { defaultValue: 'Chart of accounts' })]].map(([key, label]) => (
         <button
           key={key}
           type="button"
@@ -357,18 +359,18 @@ export default function Ledger() {
     </div>
   );
 
-  // Default view: the bills themselves (one row per bill), each opening to
-  // its Dr/Cr lines — see VoucherLedger.
-  if (mode === 'bills') {
+  // Default view: each vendor / client with what is owed; a name opens its
+  // statement — see PartyLedger.
+  if (mode === 'parties') {
     return (
       <div className="space-y-6 animate-fade-in">
         <PageHeader
           title={t('ledger.title', { defaultValue: 'Ledger' })}
-          subtitle={t('ledger.subtitleBills', { defaultValue: 'Every bill and its accounting entries — click a row to see its Dr/Cr lines' })}
+          subtitle={t('ledger.subtitleAccounts', { defaultValue: 'Purchase, sales and expense accounts — click a name to see its statement' })}
         >
           {modeSwitch}
         </PageHeader>
-        <VoucherLedger />
+        <PartyLedger />
       </div>
     );
   }
@@ -412,7 +414,7 @@ export default function Ledger() {
                 </Button>
               )}
             />
-          ) : searchIsEmpty && isAdmin ? (
+          ) : searchIsEmpty && isCompanyAdmin ? (
             <div className="bg-card rounded-xl border border-border p-10 text-center space-y-3">
               <EyeOff className="w-8 h-8 mx-auto text-muted-foreground" />
               <p className="text-sm font-medium">{t('ledger.noVisibleAccountsMatch', { defaultValue: `No visible accounts match "${search}"`, search })}</p>
@@ -633,7 +635,7 @@ export default function Ledger() {
           allAccounts={allAccounts}
           // Only a hidden account (opened via search + password) shows a button —
           // the "Unhide" one. Hiding is the Space + double right-click gesture.
-          onToggleHidden={isAdmin && (showAccountDetail.isHidden || showAccountDetail.is_hidden) ? () => {
+          onToggleHidden={isCompanyAdmin && (showAccountDetail.isHidden || showAccountDetail.is_hidden) ? () => {
             setPwDialog({ mode: 'hide', account: showAccountDetail });
             setPwInput('');
           } : undefined}

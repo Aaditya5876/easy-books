@@ -354,7 +354,7 @@ export const GUIDE_SECTIONS = [
         'Clients: your customers. "Owes us" shows what each still owes; "Statement" shows every bill and payment with a running balance.',
         'Quotations: price offers you can later turn into a sale. A quotation never touches the ledger — only the sale does.',
         'Sales: invoices with VAT and automatic numbering. Stock is reduced for you.',
-        'Under the Total choose Udharo, Received in full or Part received. The status (Unpaid / Partially paid / Paid) follows from what was received.',
+        'Under the Total choose Receivable, Received in full or Part received. The status (Unpaid / Partially paid / Paid) follows from what was received.',
         'When the client pays later, click "Receive Payment" on the sale. The ledger is updated for you.',
         'Customer returned goods or was overcharged? Click "Return" on the sale to make a credit note: what they owe and the VAT go down, and stock comes back. If they already paid, give the money back or keep it as credit.',
       ] },
@@ -368,8 +368,8 @@ export const GUIDE_SECTIONS = [
       { list: [
         'Vendors: your suppliers. "We owe" shows what you still owe each one; "Statement" shows every bill and payment with a running balance.',
         'Purchase: record bills from vendors. Stock goes up for you.',
-        'Under the Total choose Udharo, Paid in full or Part paid. The status (Unpaid / Partially paid / Paid) follows from what was paid.',
-        'When you pay the vendor later, click "Record Payment" on the purchase. The ledger is updated for you.',
+        'Under the Total choose Payable, Paid in full or Part paid. The status (Unpaid / Partially paid / Paid) follows from what was paid.',
+        'When you pay the vendor later, go to Transactions → New Transaction → Purchase Account, pick the vendor and enter the amount. It pays the opening balance first, then the oldest bills. The amount shown is the cash to pay — any TDS is kept back for IRD. Attach a photo of the receipt and it is kept in Memo → Supporting Documents. "Record Payment" on a single purchase still works too.',
         'Sending goods back to a vendor? Click "Return" on the purchase to make a debit note: what you owe and the VAT to claim go down, and the stock goes out.',
         'Inventory: products, prices and stock levels. You get an alert when stock runs low.',
       ] },
@@ -377,12 +377,11 @@ export const GUIDE_SECTIONS = [
   },
   {
     id: 'records', group: 'business', for: ['business'], icon: 'FileText',
-    title: 'Memo, communication, templates and workflow',
+    title: 'Memo, templates and workflow',
     summary: 'Paperwork and team tasks.',
     blocks: [
       { list: [
         'Memo: internal notes and filed documents.',
-        'Communication: track calls and follow-ups with clients and vendors.',
         'Templates: reusable document layouts.',
         'Workflow: a task board to move work from "to do" to "done".',
       ] },

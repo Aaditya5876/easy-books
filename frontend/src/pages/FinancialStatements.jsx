@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { apiErrorMessage, round2 } from '@/lib/bills';
 import { cn } from '@/lib/utils';
 import { getActiveCompanyId } from '@/lib/companyContext';
+import { useModules } from '@/lib/useModules';
 import {
   bsMonthName, capToToday, fiscalYearOfBs, fiscalYearOptions, fiscalYearPeriod, monthPeriod, monthsOfFiscalYear,
   previousFiscalYear, todayAd, todayBs,
@@ -27,6 +28,9 @@ const TABS = ['pl', 'bs', 'tb', 'cf', 'day', 'vat'];
 export default function FinancialStatements({ embedded = false }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState('pl');
+  // Cash flow is a Standard-plan report.
+  const { has } = useModules();
+  const tabs = TABS.filter((k) => k !== 'cf' || has('FINANCE_ADVANCED'));
   const [mode, setMode] = useState('fy'); // fy | month | custom
   const [fy, setFy] = useState(fiscalYearOfBs(todayBs()));
   const [month, setMonth] = useState(todayBs().slice(0, 7));
@@ -120,7 +124,7 @@ export default function FinancialStatements({ embedded = false }) {
       )}
 
       <div className="flex flex-wrap gap-1 rounded-lg bg-muted/40 p-1 w-fit">
-        {TABS.map((k) => (
+        {tabs.map((k) => (
           <button key={k} type="button" onClick={() => setTab(k)}
             className={cn('rounded-md px-3 py-1.5 text-xs font-medium', tab === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground')}>
             {tabTitle[k]}
@@ -333,6 +337,9 @@ function CashFlow({ t, d }) {
   return (
     <div>
       <ResultLine label={t('fs.openingCash', { defaultValue: 'Cash and bank at the start' })} value={d.openingCash} />
+      {Math.abs(d.openingBalances || 0) >= 0.005 && (
+        <ResultLine label={t('fs.openingBalances', { defaultValue: 'Opening balances entered (bank / cash you started with)' })} value={d.openingBalances} />
+      )}
       {['OPERATING', 'INVESTING', 'FINANCING'].map((k) => (
         <Section key={k} title={title[k]} rows={(d.lines[k] || []).map((l) => ({ name: l.label, amount: l.amount }))} total={total[k]} totalLabel={t('fs.net', { defaultValue: 'Net' })} />
       ))}
@@ -383,11 +390,13 @@ function VatRegister({ t, d }) {
       <th className="n py-1 text-right">{t('fs.taxable', { defaultValue: 'Taxable' })}</th>
       <th className="n py-1 text-right">{t('fs.vatAmt', { defaultValue: 'VAT' })}</th>
       {purchase && <th className="n py-1 text-right">{t('fs.customsVat', { defaultValue: 'Customs VAT' })}</th>}
+      {/* Exports: zero-rated, with country and export declaration */}
+      {!purchase && <th className="n py-1 text-right">{t('fs.exportAmt', { defaultValue: 'Export (0%)' })}</th>}
     </tr>
   );
   const body = (rows, totals, purchase) => (
     <tbody>
-      {rows.length === 0 && <tr><td colSpan={purchase ? 9 : 8} className="py-4 text-center text-muted-foreground">{t('fs.nothing', { defaultValue: 'Nothing in this period.' })}</td></tr>}
+      {rows.length === 0 && <tr><td colSpan={9} className="py-4 text-center text-muted-foreground">{t('fs.nothing', { defaultValue: 'Nothing in this period.' })}</td></tr>}
       {rows.map((r, i) => (
         <tr key={i} className={cn('border-b border-border/50', r.isReturn && 'text-red-700 dark:text-red-400')}>
           <td className="py-1 text-xs whitespace-nowrap">{r.dateBs}</td>
@@ -399,6 +408,14 @@ function VatRegister({ t, d }) {
           <td className="n py-1 text-right font-mono">{r.taxable ? neg(r.taxable) : ''}</td>
           <td className="n py-1 text-right font-mono">{r.vat ? neg(r.vat) : ''}</td>
           {purchase && <td className="n py-1 text-right font-mono">{r.customsVat ? neg(r.customsVat) : ''}</td>}
+          {!purchase && (
+            <td className="n py-1 text-right font-mono">
+              {r.export ? neg(r.export) : ''}
+              {r.export && (r.exportCountry || r.exportDeclarationNumber) ? (
+                <span className="block text-[10px] text-muted-foreground font-sans">{[r.exportCountry, r.exportDeclarationNumber].filter(Boolean).join(' · ')}</span>
+              ) : null}
+            </td>
+          )}
         </tr>
       ))}
       <tr className="total font-semibold">
@@ -408,6 +425,7 @@ function VatRegister({ t, d }) {
         <td className="n py-1.5 text-right font-mono">{neg(totals.taxable)}</td>
         <td className="n py-1.5 text-right font-mono">{neg(totals.vat)}</td>
         {purchase && <td className="n py-1.5 text-right font-mono">{neg(totals.customsVat)}</td>}
+        {!purchase && <td className="n py-1.5 text-right font-mono">{neg(totals.export ?? 0)}</td>}
       </tr>
     </tbody>
   );

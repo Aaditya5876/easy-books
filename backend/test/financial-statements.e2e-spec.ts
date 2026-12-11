@@ -77,8 +77,10 @@ describe('Financial statements', () => {
     expect(line('INVESTING', 'Fixed assets bought / sold')).toBe(-30000);
     expect(cf.investing).toBe(-30000);
     expect(line('FINANCING', 'Money put in by the owner')).toBe(50000);
-    expect(cf.financing).toBe(150000); // owner 50,000 + the bank's opening 1,00,000
-    expect([cf.openingCash, cf.netChange, cf.closingCash]).toEqual([0, 124040, 124040]);
+    expect(cf.financing).toBe(50000); // the owner's money; the bank's opening 1,00,000 is not a flow
+    expect(cf.lines.FINANCING.map((l: any) => l.label)).toEqual(['Money put in by the owner']);
+    // start 0 + balances entered 1,00,000 + change 24,040 = end 1,24,040
+    expect([cf.openingCash, cf.openingBalances, cf.netChange, cf.closingCash]).toEqual([0, 100000, 24040, 124040]);
   });
 
   it('VAT register: sales and purchase book with the return as a minus line, and VAT to pay', async () => {
@@ -87,7 +89,7 @@ describe('Financial statements', () => {
       ['Ram Kirana', '987654321', 20000, 2600],
       ['Ram Kirana', '987654321', -2000, -260],
     ]);
-    expect(vat.salesTotals).toEqual({ total: 20340, taxable: 18000, exempt: 0, vat: 2340 });
+    expect(vat.salesTotals).toEqual({ total: 20340, taxable: 18000, exempt: 0, export: 0, vat: 2340 });
     expect(vat.purchaseTotals).toMatchObject({ taxable: 10000, exempt: 30000, vat: 1300, customsVat: 0 });
     expect(vat.vatPayable).toBe(1040);
   });
