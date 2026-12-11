@@ -22,11 +22,11 @@ import { useRole } from '@/lib/useRole';
 import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/components/ui/use-toast';
 import { ledgerTabFor } from '@/lib/ledgerTabs';
-import VoucherLedger from '../components/ledger/VoucherLedger';
+import PartyLedger from '../components/ledger/PartyLedger';
 
-// Bills & entries (default) or the account balances; remembered per browser.
+// Parties (default) or the chart of accounts; remembered per browser.
 const MODE_KEY = 'ledger.mode';
-const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'accounts' ? 'accounts' : 'bills'; } catch { return 'bills'; } };
+const readMode = () => { try { return localStorage.getItem(MODE_KEY) === 'accounts' ? 'accounts' : 'parties'; } catch { return 'parties'; } };
 const saveMode = (m) => { try { localStorage.setItem(MODE_KEY, m); } catch { /* private mode — fine */ } };
 
 export default function Ledger() {
@@ -47,7 +47,7 @@ export default function Ledger() {
   const [showNewAccount, setShowNewAccount] = useState(false);
   const [selectedAccount, setSelectedAccount] = useState(null); // single click — selection only
   const [showAccountDetail, setShowAccountDetail] = useState(null); // double click — opens detail
-  const [mode, setModeState] = useState(readMode); // 'bills' | 'accounts'
+  const [mode, setModeState] = useState(readMode); // 'parties' | 'accounts'
   const setMode = (m) => { setModeState(m); saveMode(m); };
   const [entriesVersion, setEntriesVersion] = useState(0); // bumps after a save so the open account reloads
   const [showNewEntry, setShowNewEntry] = useState(false);
@@ -346,7 +346,7 @@ export default function Ledger() {
 
   const modeSwitch = (
     <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={t('ledger.view', { defaultValue: 'View' })}>
-      {[['bills', t('ledger.modeBills', { defaultValue: 'Bills & entries' })], ['accounts', t('ledger.modeChartOfAccounts', { defaultValue: 'Chart of accounts' })]].map(([key, label]) => (
+      {[['parties', t('ledger.modeParties', { defaultValue: 'Parties' })], ['accounts', t('ledger.modeChartOfAccounts', { defaultValue: 'Chart of accounts' })]].map(([key, label]) => (
         <button
           key={key}
           type="button"
@@ -359,18 +359,18 @@ export default function Ledger() {
     </div>
   );
 
-  // Default view: the bills themselves (one row per bill), each opening to
-  // its Dr/Cr lines — see VoucherLedger.
-  if (mode === 'bills') {
+  // Default view: each vendor / client with what is owed; a name opens its
+  // statement — see PartyLedger.
+  if (mode === 'parties') {
     return (
       <div className="space-y-6 animate-fade-in">
         <PageHeader
           title={t('ledger.title', { defaultValue: 'Ledger' })}
-          subtitle={t('ledger.subtitleBills', { defaultValue: 'Every bill and its accounting entries — click a row to see its Dr/Cr lines' })}
+          subtitle={t('ledger.subtitleAccounts', { defaultValue: 'Purchase, sales and expense accounts — click a name to see its statement' })}
         >
           {modeSwitch}
         </PageHeader>
-        <VoucherLedger />
+        <PartyLedger />
       </div>
     );
   }

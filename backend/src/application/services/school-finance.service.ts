@@ -931,8 +931,13 @@ export class SchoolFinanceService {
           : 'Bank Account';
     const desc = `Fee receipt ${payment.receiptNo} — ${studentName} (${payment.invoice.month})`;
 
+    // Paid into one of the school's banks / wallets: that account's own ledger,
+    // so each bank's balance matches its statement (and Cash Flow counts it).
+    const bankLedgerId = payment.method !== 'CASH' && payment.bankAccountId
+      ? await this.posting.ensureBankLedgerTx(tx, companyId, payment.bankAccountId)
+      : null;
     const [drAccount, receivable] = await Promise.all([
-      this.posting.getOrCreateSystemAccount(companyId, drAccountName, 'ASSET', tx),
+      bankLedgerId ? Promise.resolve({ id: bankLedgerId }) : this.posting.getOrCreateSystemAccount(companyId, drAccountName, 'ASSET', tx),
       this.posting.getOrCreateSystemAccount(companyId, 'Fee Receivable', 'ASSET', tx),
     ]);
 

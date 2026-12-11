@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PAYMENT_METHODS, apiErrorMessage, round2 } from '@/lib/bills';
 import { paymentMethodLabel } from '../components/shared/PayNowSection';
+import { BankAccountSelect, useBankAccounts } from '../components/shared/BankAccountSelect';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 
 const npr = (n) => `NPR ${round2(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -41,7 +42,7 @@ function downloadCsv(report) {
 // TDS & Tax: what was kept back in a Nepali month (for the e-TDS return, due
 // by the 25th of the next month), salary tax, TDS customers kept back from us,
 // and deposits made to IRD.
-export default function TdsReport() {
+export default function TdsReport({ embedded = false }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [month, setMonth] = useState(thisMonth());
@@ -54,12 +55,7 @@ export default function TdsReport() {
   const years = Array.from({ length: 4 }, (_, i) => String(Number(thisMonth().slice(0, 4)) - 2 + i));
   const missingPan = r ? [...r.withheld.filter((w) => !w.panVat).map((w) => w.partyName), ...r.salary.filter((s) => !s.pan).map((s) => s.name)] : [];
 
-  return (
-    <div className="space-y-5">
-      <PageHeader
-        title={t('tds.title', { defaultValue: 'TDS & Tax' })}
-        subtitle={t('tds.subtitle', { defaultValue: 'Tax kept back at source — for your monthly e-TDS return to IRD' })}
-      >
+  const controls = (
         <div className="flex items-center gap-2">
           <Select value={year} onValueChange={(y) => setMonth(`${y}-${mon}`)}>
             <SelectTrigger className="h-9 w-24 text-sm"><SelectValue /></SelectTrigger>
@@ -78,7 +74,23 @@ export default function TdsReport() {
             <Button variant="outline" size="sm" onClick={() => downloadCsv(r)}><Download className="w-4 h-4 mr-1.5" />{t('tds.csv', { defaultValue: 'CSV for e-TDS' })}</Button>
           )}
         </div>
-      </PageHeader>
+  );
+
+  return (
+    <div className="space-y-5">
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">{t('tds.subtitle', { defaultValue: 'Tax kept back at source — for your monthly e-TDS return to IRD' })}</p>
+          {controls}
+        </div>
+      ) : (
+        <PageHeader
+          title={t('tds.title', { defaultValue: 'TDS & Tax' })}
+          subtitle={t('tds.subtitle', { defaultValue: 'Tax kept back at source — for your monthly e-TDS return to IRD' })}
+        >
+          {controls}
+        </PageHeader>
+      )}
 
       {isLoading ? (
         <p className="py-10 text-center text-sm text-muted-foreground">{t('tds.loading', { defaultValue: 'Loading…' })}</p>
@@ -208,7 +220,8 @@ function Table({ head, rows, total }) {
 function DepositDialog({ kind, owed, onClose, onSaved }) {
   const { t } = useTranslation();
   const saveKey = useIdempotencyKey();
-  const [form, setForm] = useState({ amount: String(owed), method: 'BANK_TRANSFER', date: localToday(), reference: '' });
+  const [form, setForm] = useState({ amount: String(owed), method: 'BANK_TRANSFER', date: localToday(), reference: '', bank_account_id: '' });
+  const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const amount = Number(form.amount);
   const invalid = form.amount === '' || !Number.isFinite(amount) || amount <= 0 || amount > owed + 0.005 || !form.date;
@@ -219,6 +232,8 @@ function DepositDialog({ kind, owed, onClose, onSaved }) {
     try {
       await tdsApi.deposit({
         kind, amount: round2(amount), paymentMethod: form.method, dateAd: form.date,
+        // The bank it was paid from (its balance goes down, not a shared "Bank").
+        ...(form.method !== 'CASH' && form.bank_account_id ? { bankAccountId: form.bank_account_id } : {}),
         ...(form.reference.trim() ? { reference: form.reference.trim() } : {}),
       }, { idempotencyKey: saveKey.key });
       saveKey.renew();
@@ -256,6 +271,14 @@ function DepositDialog({ kind, owed, onClose, onSaved }) {
               <SelectContent>{PAYMENT_METHODS.map((m) => <SelectItem key={m} value={m}>{paymentMethodLabel(t, m)}</SelectItem>)}</SelectContent>
             </Select>
           </div>
+          {form.method !== 'CASH' && (
+            <BankAccountSelect
+              banks={banks}
+              value={form.bank_account_id}
+              onChange={(id) => setForm((f) => ({ ...f, bank_account_id: id }))}
+              label={t('banks.paidFrom', { defaultValue: 'Paid from' })}
+            />
+          )}
           <div className="space-y-1">
             <Label className="text-xs">{t('tds.reference', { defaultValue: 'Voucher / reference' })}</Label>
             <Input className="h-9 text-sm" value={form.reference} onChange={(e) => setForm({ ...form, reference: e.target.value })} />

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useRequiredFields, RequiredNote } from '@/lib/useRequiredFields';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { api } from '@/api/adapter';
@@ -46,6 +47,10 @@ export default function Clients() {
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [editClient, setEditClient] = useState(null);
+  // An empty name turns red when Save is pressed (fresh each time a form opens).
+  const req = useRequiredFields();
+  const editOpen = !!editClient;
+  useEffect(() => { if (showAdd || editOpen) req.reset(); }, [showAdd, editOpen]);
   const [statementFor, setStatementFor] = useState(null); // client whose statement is open
   const [importOpen, setImportOpen] = useState(false);
 
@@ -64,6 +69,7 @@ export default function Clients() {
   // The opening balance (already owed by this client) is posted to the ledger
   // by the server: Dr Accounts Receivable.
   async function addClient() {
+    if (!req.check({ name: !form.name?.trim() })) return;
     try {
       await api.Client.create({
         ...form,
@@ -81,6 +87,7 @@ export default function Clients() {
   }
 
   async function updateClient() {
+    if (!req.check({ name: !editClient?.name?.trim() })) return;
     try {
       const { balance: _balance, ...client } = editClient;
       await api.Client.update(editClient.id, {
@@ -215,8 +222,9 @@ export default function Clients() {
                 <Label className="text-xs font-medium">{t('clients.clientNameRequired', { defaultValue: 'Client Name *' })}</Label>
                 <div className="relative">
                   <Building2 className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
-                  <Input className="pl-8 h-9 text-sm" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+                  <Input className="pl-8 h-9 text-sm" value={form.name} aria-invalid={req.invalid('name', !form.name?.trim())} onChange={e => setForm({ ...form, name: e.target.value })} />
                 </div>
+                <RequiredNote show={req.invalid('name', !form.name?.trim())} />
               </div>
 
               <div className="space-y-1">
@@ -323,7 +331,7 @@ export default function Clients() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowAdd(false)}>{t('clients.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={addClient} disabled={!form.name}>{t('clients.addClient', { defaultValue: 'Add Client' })}</Button>
+            <Button onClick={addClient}>{t('clients.addClient', { defaultValue: 'Add Client' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -355,8 +363,9 @@ export default function Clients() {
                   <Label className="text-xs font-medium">{t('clients.clientNameRequired', { defaultValue: 'Client Name *' })}</Label>
                   <div className="relative">
                     <Building2 className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
-                    <Input className="pl-8 h-9 text-sm" value={editClient.name} onChange={e => setEditClient({ ...editClient, name: e.target.value })} />
+                    <Input className="pl-8 h-9 text-sm" value={editClient.name} aria-invalid={req.invalid('name', !editClient.name?.trim())} onChange={e => setEditClient({ ...editClient, name: e.target.value })} />
                   </div>
+                  <RequiredNote show={req.invalid('name', !editClient.name?.trim())} />
                 </div>
 
                 <div className="space-y-1">
@@ -464,7 +473,7 @@ export default function Clients() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditClient(null)}>{t('clients.cancel', { defaultValue: 'Cancel' })}</Button>
-            {canEdit && <Button onClick={updateClient} disabled={!editClient?.name}>{t('clients.saveChanges', { defaultValue: 'Save Changes' })}</Button>}
+            {canEdit && <Button onClick={updateClient}>{t('clients.saveChanges', { defaultValue: 'Save Changes' })}</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>

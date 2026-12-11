@@ -2,6 +2,7 @@ import { Controller, Get, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ReportsService } from '../../../../application/services/reports.service';
 import { BusinessAnalysisService } from '../../../../application/services/business-analysis.service';
+import { PartyStatementService } from '../../../../application/services/party-statement.service';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
 import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 
@@ -11,7 +12,20 @@ import { RequiresModule } from '../../../../modules/decorators/requires-module.d
 @RequiresModule('FINANCE_LEDGER')
 @Controller('api/v1/reports')
 export class ReportsController {
-  constructor(private readonly service: ReportsService, private readonly analysisService: BusinessAnalysisService) {}
+  constructor(
+    private readonly service: ReportsService,
+    private readonly analysisService: BusinessAnalysisService,
+    private readonly partyStatements: PartyStatementService,
+  ) {}
+
+  @Get('ledger-summary')
+  @ApiOperation({ summary: 'Each vendor / client for a period: opening, sales or purchases, received or paid, receivable or payable' })
+  @ApiQuery({ name: 'companyId', required: true })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  ledgerSummary(@Query('companyId') companyId: string, @Query('dateFrom') dateFrom?: string, @Query('dateTo') dateTo?: string) {
+    return this.partyStatements.ledgerSummary(companyId, { dateFrom, dateTo });
+  }
 
   @Get('analysis')
   @RequiresModule('FINANCE_ADVANCED') // Standard and up

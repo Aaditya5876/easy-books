@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, BookOpen, ArrowLeftRight, Users, UserCheck, Layers,
-  Package, ShoppingCart, Receipt, FileText, MessageSquare,
+  Package, ShoppingCart, Receipt, FileText,
   FileSpreadsheet, CalendarCheck, Banknote, FileCheck, ShieldCheck, Monitor,
   ChevronLeft, ChevronRight, ChevronDown, ClipboardList, BarChart2,
   Kanban, BedDouble, UserCircle, Settings, Shield,
@@ -26,8 +26,10 @@ const navSections = [
       { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
       { icon: Fingerprint, label: 'My Attendance', path: '/my-attendance', module: 'HRMS_ATTENDANCE' },
       { icon: CalendarDays, label: 'My Leave', path: '/my-leave', module: 'HRMS_LEAVE' },
-      // The charts read the books: Accountant / Admin only, like the server.
-      { icon: BarChart2, label: 'Reports', path: '/reports', minRole: 'accountant', module: 'FINANCE_ADVANCED' },
+      // The reports read the books: Accountant / Admin only, like the server.
+      // Financial Statements and TDS & Tax are tabs inside Reports (Analysis
+      // only on advanced-finance plans), so every plan with the books sees it.
+      { icon: BarChart2, label: 'Reports', path: '/reports', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: LifeBuoy, label: 'Help & Guide', path: '/help' },
     ]
   },
@@ -41,8 +43,6 @@ const navSections = [
     items: [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', module: 'FINANCE_TRANSACTIONS' },
-      { icon: FileSpreadsheet, label: 'Financial Statements', path: '/financial-statements', module: 'FINANCE_LEDGER' },
-      { icon: Percent, label: 'TDS & Tax', path: '/tds', module: 'FINANCE_LEDGER' },
       { icon: FileCheck, label: 'Cheques', path: '/cheques', module: 'FINANCE_TRANSACTIONS' },
       { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', module: 'FINANCE_ADVANCED' },
       { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', module: 'FINANCE_ADVANCED' },
@@ -77,7 +77,6 @@ const navSections = [
     activeClass: 'bg-violet-600 text-white shadow-sm shadow-violet-900/30',
     items: [
       { icon: FileText, label: 'Memo', path: '/memo', module: 'COMMUNICATION_MEMO' },
-      { icon: MessageSquare, label: 'Communication', path: '/communication', module: 'COMMUNICATION' },
       { icon: FileSpreadsheet, label: 'Templates', path: '/templates' },
     ]
   },

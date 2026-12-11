@@ -390,11 +390,13 @@ function VatRegister({ t, d }) {
       <th className="n py-1 text-right">{t('fs.taxable', { defaultValue: 'Taxable' })}</th>
       <th className="n py-1 text-right">{t('fs.vatAmt', { defaultValue: 'VAT' })}</th>
       {purchase && <th className="n py-1 text-right">{t('fs.customsVat', { defaultValue: 'Customs VAT' })}</th>}
+      {/* Exports: zero-rated, with country and export declaration */}
+      {!purchase && <th className="n py-1 text-right">{t('fs.exportAmt', { defaultValue: 'Export (0%)' })}</th>}
     </tr>
   );
   const body = (rows, totals, purchase) => (
     <tbody>
-      {rows.length === 0 && <tr><td colSpan={purchase ? 9 : 8} className="py-4 text-center text-muted-foreground">{t('fs.nothing', { defaultValue: 'Nothing in this period.' })}</td></tr>}
+      {rows.length === 0 && <tr><td colSpan={9} className="py-4 text-center text-muted-foreground">{t('fs.nothing', { defaultValue: 'Nothing in this period.' })}</td></tr>}
       {rows.map((r, i) => (
         <tr key={i} className={cn('border-b border-border/50', r.isReturn && 'text-red-700 dark:text-red-400')}>
           <td className="py-1 text-xs whitespace-nowrap">{r.dateBs}</td>
@@ -406,6 +408,14 @@ function VatRegister({ t, d }) {
           <td className="n py-1 text-right font-mono">{r.taxable ? neg(r.taxable) : ''}</td>
           <td className="n py-1 text-right font-mono">{r.vat ? neg(r.vat) : ''}</td>
           {purchase && <td className="n py-1 text-right font-mono">{r.customsVat ? neg(r.customsVat) : ''}</td>}
+          {!purchase && (
+            <td className="n py-1 text-right font-mono">
+              {r.export ? neg(r.export) : ''}
+              {r.export && (r.exportCountry || r.exportDeclarationNumber) ? (
+                <span className="block text-[10px] text-muted-foreground font-sans">{[r.exportCountry, r.exportDeclarationNumber].filter(Boolean).join(' · ')}</span>
+              ) : null}
+            </td>
+          )}
         </tr>
       ))}
       <tr className="total font-semibold">
@@ -415,6 +425,7 @@ function VatRegister({ t, d }) {
         <td className="n py-1.5 text-right font-mono">{neg(totals.taxable)}</td>
         <td className="n py-1.5 text-right font-mono">{neg(totals.vat)}</td>
         {purchase && <td className="n py-1.5 text-right font-mono">{neg(totals.customsVat)}</td>}
+        {!purchase && <td className="n py-1.5 text-right font-mono">{neg(totals.export ?? 0)}</td>}
       </tr>
     </tbody>
   );

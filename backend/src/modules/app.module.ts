@@ -31,6 +31,7 @@ import { AiModule } from './ai/ai.module';
 import { BulkImportModule } from './bulk-import/bulk-import.module';
 import { SalesModule } from './business/sales.module';
 import { PurchaseModule } from './business/purchase.module';
+import { PartyPaymentModule } from './business/party-payment.module';
 import { PaymentModule } from './business/payment.module';
 import { TdsModule } from './business/tds.module';
 import { CreditDebitNoteModule } from './business/credit-debit-note.module';
@@ -68,6 +69,7 @@ import { PrismaService } from '../../core/db/psql/prisma.client';
     InventoryModule,
     SalesModule,
     PurchaseModule,
+    PartyPaymentModule,
     PaymentModule,
     TdsModule,
     CreditDebitNoteModule,

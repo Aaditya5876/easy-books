@@ -17,6 +17,8 @@ export interface CustomsInput {
   vat: number;
   declarationNumber?: string;
   paymentMethod: BillPaymentMethod;
+  // Which company bank paid customs (not for cash); the only one when not given.
+  bankAccountId?: string;
 }
 
 // `customs` on an import purchase: duty and VAT paid at customs (from the
@@ -35,7 +37,8 @@ export function parseCustoms(raw: unknown): CustomsInput | null {
   const vat = money(c.vat, 'Customs VAT');
   if (duty === 0 && vat === 0) return null;
   const declarationNumber = typeof c.declarationNumber === 'string' && c.declarationNumber.trim() ? c.declarationNumber.trim() : undefined;
-  return { duty, vat, declarationNumber, paymentMethod: parseMethod(c.paymentMethod) };
+  const bankAccountId = typeof c.bankAccountId === 'string' && c.bankAccountId.trim() ? c.bankAccountId.trim() : undefined;
+  return { duty, vat, declarationNumber, paymentMethod: parseMethod(c.paymentMethod), bankAccountId };
 }
 
 // The TDS a payment of `cash` keeps back on a bill (shared rule), with the

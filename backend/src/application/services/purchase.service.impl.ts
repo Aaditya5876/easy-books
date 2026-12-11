@@ -17,6 +17,7 @@ import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 import { recordPaymentChequeTx } from '../../../core/utils/cheques';
+import { forexSettle, landedUnitCosts, parseTrade, toNprItems } from '../../../core/utils/trade';
 
 interface OrderItem {
   inventoryItemId?: string;
@@ -49,6 +50,10 @@ interface CreatePurchaseOrderInput {
   tdsRate?: unknown;
   // Import: { duty, vat, declarationNumber, paymentMethod } paid at customs.
   customs?: unknown;
+  // Import (CIF / landed cost): { currency, exchangeRate, rateType, priceTerms,
+  // charges: [{ kind, label, amount, paymentMethod, bankAccountId }] } — see core/utils/trade.ts.
+  // Item prices are then in that currency.
+  trade?: unknown;
   // When what is still owed is due; the vendor's own bill number; who ordered.
   dueDate?: unknown;
   vendorBillNumber?: unknown;
@@ -103,7 +108,7 @@ export class PurchaseServiceImpl {
   async findOne(id: string, companyId: string) {
     const order = await this.prisma.purchaseOrder.findFirst({
       where: { id, companyId },
-      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, vendor: true },
+      include: { items: true, payments: { include: { cheque: { select: { status: true } } } }, vendor: true, tradeCharges: { orderBy: { createdAt: 'asc' } } },
     });
     if (!order) throw new NotFoundException('Purchase order not found');
     return order;
@@ -121,6 +126,15 @@ export class PurchaseServiceImpl {
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
     const customs = parseCustoms(dto.customs);
+    const trade = parseTrade(dto.trade, 'IMPORT');
+    const foreign = !!trade && trade.currency !== 'NPR';
+    if (trade) {
+      if (isFixedAsset) throw new BadRequestException('Import details are not used on a fixed-asset bill');
+      // A foreign supplier charges no Nepal VAT (it is paid at customs) and no TDS is kept back on imported goods.
+      if (isVat) throw new BadRequestException('An import bill has no VAT from the supplier — enter the VAT paid at customs instead');
+      if (tdsRate > 0) throw new BadRequestException('No TDS is kept back on an import bill');
+      if (foreign && laborCharges > 0) throw new BadRequestException('Put extra costs of an import under the import costs (freight, fees…)');
+    }
     // Paid in full: nothing is owed, so there is no due date.
     const dueDate = payNow.type === 'FULL' ? null : parseDueDate(dto.dueDate, dateAd);
     const vendorBillNumber = parseVendorBillNumber(dto.vendorBillNumber);
@@ -128,7 +142,15 @@ export class PurchaseServiceImpl {
     await assertTaskLink(this.prisma, companyId, rest.taskId);
     const attachmentUrls = billAttachmentUrls(companyId, dto.attachments);
 
-    const { computedItems, subtotal, discountTotal } = this.computeItems(items);
+    // Import priced in a foreign currency: lines converted to NPR at the bill's rate.
+    const local = this.computeItems(items);
+    const conv = foreign ? toNprItems(local.computedItems, trade!.exchangeRate) : null;
+    const { subtotal, discountTotal } = conv ?? local;
+    // Landed cost: customs duty + freight, insurance, fees… shared over the lines by value.
+    const extra = trade ? round2((customs?.duty ?? 0) + trade.charges.reduce((s, c) => s + c.amount, 0)) : 0;
+    const nprItems: (ReturnType<PurchaseServiceImpl['computeItems']>['computedItems'][number] & { foreignUnitPrice?: number })[] = conv ? conv.items : local.computedItems;
+    const landed = trade ? landedUnitCosts(nprItems, extra) : [];
+    const computedItems = nprItems.map((i, n) => ({ ...i, ...(trade ? { landedUnitCost: landed[n] } : {}) }));
 
     // Item ids come straight from the request — confirm every referenced
     // inventory item actually belongs to this company before stock/price
@@ -160,10 +182,18 @@ export class PurchaseServiceImpl {
           })
         : rest.taskId;
 
+      // Customs paid from a bank: the bank it really left (not a generic "Bank").
+      const customsBankAccountId = customs && customs.paymentMethod !== 'CASH'
+        ? await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, customs.bankAccountId, customs.paymentMethod)
+        : null;
       const created = await tx.purchaseOrder.create({
         data: {
           companyId,
           orderNumber,
+          ...(trade ? {
+            isImport: true, currency: trade.currency, exchangeRate: trade.exchangeRate, rateType: trade.rateType,
+            priceTerms: trade.priceTerms, foreignTotal: conv ? conv.foreignTotal : null,
+          } : {}),
           dateAd,
           dateBs,
           isVat,
@@ -182,6 +212,7 @@ export class PurchaseServiceImpl {
           customsVat: customs?.vat ?? 0,
           customsDeclarationNumber: customs?.declarationNumber,
           customsPaymentMethod: customs?.paymentMethod,
+          customsBankAccountId,
           status: 'PENDING',
           taskId,
           vendorId: vendor.id,
@@ -197,12 +228,21 @@ export class PurchaseServiceImpl {
         include: { items: true },
       });
 
-      // Increase stock + update last purchase price (logged on the item).
+      // Import costs paid to others (freight, insurance, fees…), each from cash or its bank.
+      for (const c of trade?.charges ?? []) {
+        const bankAccountId = c.paymentMethod === 'CASH' ? null : await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, c.bankAccountId, c.paymentMethod);
+        await tx.tradeCharge.create({
+          data: { companyId, purchaseOrderId: created.id, kind: c.kind, label: c.label, amount: c.amount, paymentMethod: c.paymentMethod, bankAccountId },
+        });
+      }
+
+      // Increase stock + update last purchase price (logged on the item). An
+      // import's price is its landed cost (duty, freight… included).
       for (const item of computedItems) {
         if (item.inventoryItemId) {
           moves.push(await moveStockTx(tx, companyId, {
             itemId: item.inventoryItemId, change: item.quantity, label: item.description,
-            reason: `Purchase #${orderNumber} — ${vendor.name}`, date: dateAd, purchasePrice: item.unitPrice,
+            reason: `Purchase #${orderNumber} — ${vendor.name}`, date: dateAd, purchasePrice: item.landedUnitCost ?? item.unitPrice,
           }));
         }
       }
@@ -243,7 +283,7 @@ export class PurchaseServiceImpl {
     });
     if (!order) throw new NotFoundException('Purchase order not found');
     // Early, friendly check; the authoritative one is inside the transaction.
-    tdsForBillPayment(order, payment.amount);
+    if (!payment.fx) tdsForBillPayment(order, payment.amount);
 
     return this.prisma.$transaction((tx) => this.applyPaymentTx(tx, dto.companyId, order.id, payment));
   }
@@ -252,15 +292,23 @@ export class PurchaseServiceImpl {
   // kept back on top of it (shared tdsForPayment). Paid goes up by both, the
   // status follows, and the ledger gets DR Accounts Payable / CR Cash (or
   // Bank) / CR TDS Payable.
-  private async applyPaymentTx(tx: Prisma.TransactionClient, companyId: string, purchaseOrderId: string, payment: BillPayment) {
+  // Also used by Transactions (PartyPaymentService): one payment spread over
+  // several bills shares a groupId and a single cheque, made by the caller.
+  async applyPaymentTx(tx: Prisma.TransactionClient, companyId: string, purchaseOrderId: string, payment: BillPayment, opts: { groupId?: string; skipCheque?: boolean } = {}) {
     // Take the row lock first (held until this transaction ends), then work
     // out the TDS from what is really there — a racing payment waits.
     const bill = await tx.purchaseOrder.update({
       where: { id: purchaseOrderId },
       data: { updatedAt: new Date() },
-      select: { totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true, vendorName: true, orderNumber: true },
+      select: {
+        totalAmount: true, vatAmount: true, tdsRate: true, paidAmount: true, tdsWithheld: true, returnedAmount: true, returnedVat: true, vendorName: true, orderNumber: true,
+        currency: true, exchangeRate: true, rateType: true,
+      },
     });
-    const { tds, settles } = tdsForBillPayment(bill, payment.amount);
+    // Floating rate: the foreign amount clears its share at the bill's rate; the
+    // cash that went out (at today's rate) differs by the exchange gain / loss.
+    const fx = payment.fx ? this.floatingFx(bill, payment.fx) : null;
+    const { tds, settles } = tdsForBillPayment(bill, fx ? fx.settles : payment.amount);
     const paid = round2(Number(bill.paidAmount) + settles);
     await tx.purchaseOrder.update({
       where: { id: purchaseOrderId },
@@ -273,27 +321,39 @@ export class PurchaseServiceImpl {
       data: {
         companyId,
         purchaseOrderId,
-        amount: payment.amount,
+        amount: fx ? fx.settles : payment.amount,
         tdsAmount: tds,
+        ...(fx ? { foreignAmount: payment.fx!.foreignAmount, exchangeRate: payment.fx!.exchangeRate, forexDiff: fx.diff } : {}),
         paymentMethod: payment.paymentMethod,
         referenceNumber: payment.referenceNumber,
         bankAccountId,
         dateAd: payment.dateAd,
         dateBs: adToBs(payment.dateAd),
         notes: payment.notes,
+        groupId: opts.groupId,
       },
     });
 
     // Paid by cheque: tracked until it clears (Cheques page); a bounce undoes this payment.
-    if (payment.paymentMethod === 'CHEQUE') {
+    if (payment.paymentMethod === 'CHEQUE' && !opts.skipCheque) {
       await recordPaymentChequeTx(tx, companyId, {
         paymentId: p.id, received: false, chequeNumber: payment.referenceNumber!, partyName: bill.vendorName,
-        amount: payment.amount, chequeDate: payment.chequeDate ?? payment.dateAd, issueDate: payment.dateAd, bankAccountId,
+        amount: fx ? fx.cash : payment.amount, chequeDate: payment.chequeDate ?? payment.dateAd, issueDate: payment.dateAd, bankAccountId,
         referenceType: 'PURCHASE_ORDER', referenceId: purchaseOrderId, billNumber: bill.orderNumber,
       });
     }
     await this.ledgerPosting.postPaymentMade(companyId, p.id, tx);
     return p;
+  }
+
+  // Paying a foreign bill in its currency at today's rate: only for a FLOATING rate
+  // (a FIXED rate was agreed, so the bill is paid in NPR at that rate).
+  private floatingFx(bill: { currency: string | null; exchangeRate: unknown; rateType: string | null; paidAmount: unknown; totalAmount: unknown; vatAmount: unknown; returnedAmount: unknown; returnedVat: unknown }, fx: { foreignAmount: number; exchangeRate: number }) {
+    if (bill.rateType !== 'FLOATING' || !bill.currency || bill.currency === 'NPR') {
+      throw new BadRequestException('This bill is not at a floating exchange rate — pay it in NPR');
+    }
+    const due = round2(netOfReturns(bill).totalAmount - Number(bill.paidAmount));
+    return forexSettle(due, Number(bill.exchangeRate), fx, bill.currency);
   }
 
   async update(id: string, companyId: string, data: any) {

@@ -50,6 +50,17 @@ export const salesApi = {
     apiClient.post(`/api/v1/sales/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
 };
 
+// Transactions → Purchase Account / Sales Account: pay a vendor / receive from
+// a client, spread over the opening balance and bills (oldest first, or the
+// ones given in allocations: [{ billId | 'OPENING', amount }]).
+export const partyPaymentApi = {
+  list: () => apiClient.get('/api/v1/party-payments', { params: { companyId: companyId() } }),
+  // kind: 'VENDOR' | 'CLIENT'
+  outstanding: (kind: string, partyId: string) => apiClient.get('/api/v1/party-payments/outstanding', { params: { companyId: companyId(), kind, partyId } }),
+  create: (data: object, config?: object) => apiClient.post('/api/v1/party-payments', data, { ...config, params: { companyId: companyId() } }),
+  remove: (groupId: string) => apiClient.delete(`/api/v1/party-payments/${groupId}`, { params: { companyId: companyId() } }),
+};
+
 // Purchases
 export const purchaseApi = {
   list: () => apiClient.get('/api/v1/purchases', { params: { companyId: companyId() } }),
@@ -85,7 +96,8 @@ export const clientApi = {
   update: (id: string, data: object) => apiClient.put(`/api/v1/clients/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/clients/${id}`, { params: { companyId: companyId() } }),
   // Opening balance, bills, payments and returns with a running balance.
-  statement: (id: string) => apiClient.get(`/api/v1/clients/${id}/statement`, { params: { companyId: companyId() } }),
+  // period: { dateFrom, dateTo } (AD 'YYYY-MM-DD'); earlier lines come back as "Balance brought forward".
+  statement: (id: string, period: { dateFrom?: string; dateTo?: string } = {}) => apiClient.get(`/api/v1/clients/${id}/statement`, { params: { companyId: companyId(), ...period } }),
 };
 
 // Vendors
@@ -96,7 +108,7 @@ export const vendorApi = {
   update: (id: string, data: object) => apiClient.put(`/api/v1/vendors/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/vendors/${id}`, { params: { companyId: companyId() } }),
   // Opening balance, bills, payments and returns with a running balance.
-  statement: (id: string) => apiClient.get(`/api/v1/vendors/${id}/statement`, { params: { companyId: companyId() } }),
+  statement: (id: string, period: { dateFrom?: string; dateTo?: string } = {}) => apiClient.get(`/api/v1/vendors/${id}/statement`, { params: { companyId: companyId(), ...period } }),
 };
 
 // Employees
@@ -777,6 +789,10 @@ export const reportsApi = {
   vatRegister: (from: string, to: string) => apiClient.get('/api/v1/reports/vat-register', { params: { companyId: companyId(), from, to } }),
   monthlyProfit: (from: string, to: string) => apiClient.get('/api/v1/reports/monthly-profit', { params: { companyId: companyId(), from, to } }),
   analysis: (from: string, to: string) => apiClient.get('/api/v1/reports/analysis', { params: { companyId: companyId(), from, to } }),
+  // Each vendor / client for a period: opening, sales or purchases, received or paid, receivable or payable.
+  ledgerSummary: (from: string, to: string) => apiClient.get('/api/v1/reports/ledger-summary', { params: { companyId: companyId(), dateFrom: from, dateTo: to } }),
+  // One ledger account's entries between two dates (AD 'YYYY-MM-DD').
+  accountStatement: (accountId: string, from?: string, to?: string) => apiClient.get('/api/v1/reports/party-statement', { params: { companyId: companyId(), accountId, dateFrom: from, dateTo: to } }),
 };
 
 export const fiscalYearApi = {

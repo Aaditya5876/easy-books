@@ -89,7 +89,7 @@ describe('Financial statements', () => {
       ['Ram Kirana', '987654321', 20000, 2600],
       ['Ram Kirana', '987654321', -2000, -260],
     ]);
-    expect(vat.salesTotals).toEqual({ total: 20340, taxable: 18000, exempt: 0, vat: 2340 });
+    expect(vat.salesTotals).toEqual({ total: 20340, taxable: 18000, exempt: 0, export: 0, vat: 2340 });
     expect(vat.purchaseTotals).toMatchObject({ taxable: 10000, exempt: 30000, vat: 1300, customsVat: 0 });
     expect(vat.vatPayable).toBe(1040);
   });

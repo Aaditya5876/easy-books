@@ -14,6 +14,9 @@ export interface BillPayment {
   notes?: string;
   bankAccountId?: string; // which company bank / wallet (bank transfer, QR, cheque)
   chequeDate?: Date; // date written on a cheque (later than today = post-dated)
+  // A foreign bill at a FLOATING rate: how much of its currency was paid and
+  // that day's rate (amount is then worked out from them by the bill).
+  fx?: { foreignAmount: number; exchangeRate: number };
 }
 
 // What the bill form chose: udharo (nothing paid yet), paid in full, or part paid.
@@ -58,11 +61,21 @@ function moneyDetails(method: BillPaymentMethod, p: Record<string, unknown>) {
   };
 }
 
-// Body of POST /purchases/:id/payment and /sales/:id/payment.
+// Body of POST /purchases/:id/payment and /sales/:id/payment. A floating-rate
+// foreign bill is paid with foreignAmount + exchangeRate (amount = their product).
 export function parseBillPayment(dto: Record<string, unknown>): BillPayment {
   const paymentMethod = parseMethod(dto.paymentMethod);
+  const hasFx = dto.foreignAmount !== undefined && dto.foreignAmount !== null && dto.foreignAmount !== '';
+  let fx: BillPayment['fx'];
+  if (hasFx) {
+    const foreignAmount = parseAmount(dto.foreignAmount);
+    const rate = typeof dto.exchangeRate === 'number' ? dto.exchangeRate : typeof dto.exchangeRate === 'string' && dto.exchangeRate.trim() !== '' ? Number(dto.exchangeRate) : NaN;
+    if (!Number.isFinite(rate) || rate <= 0 || rate > 100_000) throw new BadRequestException("Enter the day's exchange rate");
+    fx = { foreignAmount, exchangeRate: Math.round(rate * 10_000) / 10_000 };
+  }
   return {
-    amount: parseAmount(dto.amount),
+    amount: fx ? round2(fx.foreignAmount * fx.exchangeRate) : parseAmount(dto.amount),
+    ...(fx ? { fx } : {}),
     paymentMethod,
     dateAd: parseDate(dto.dateAd),
     notes: optionalText(dto.notes),

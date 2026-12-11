@@ -31,6 +31,7 @@ import { useCompanyUnits, unitOptions } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import ConvertQuotationDialog from '../components/shared/ConvertQuotationDialog';
 import { prefillParty } from '@/lib/tasks';
+import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
 // (pending/sent/accepted…), which the API rejected.
@@ -291,9 +292,16 @@ export default function Quotations() {
     setEditQuotation({ ...editQuotation, labor_items: editQuotation.labor_items.filter((_, i) => i !== index) });
   }
 
+  // Fields left empty turn red when Save is pressed (fresh each time a form opens).
+  const req = useRequiredFields();
+  const editOpen = !!editQuotation;
+  useEffect(() => { if (showNew || editOpen) req.reset(); }, [showNew, editOpen]);
+  const missingIn = (q) => ({ client: !q.client_name?.trim(), date: !q.date_ad, items: missingLines(q.items, q.labor_items).any });
+
   // ── API actions ──────────────────────────────────────────────────────────────
   // Totals are recomputed by the server; the page only previews them.
   async function createQuotation() {
+    if (!req.check(missingIn(form))) return;
     try {
       await quotationApi.create({ companyId, ...toQuotationPayload(withUnits(form)) });
       setShowNew(false);
@@ -305,6 +313,7 @@ export default function Quotations() {
 
   async function updateQuotation() {
     if (!editQuotation) return;
+    if (!req.check(missingIn(editQuotation))) return;
     try {
       await quotationApi.update(editQuotation.id, toQuotationPayload(withUnits(editQuotation), { isEdit: true, converted: editQuotation.status === 'CONVERTED' }));
       setEditQuotation(null);
@@ -489,6 +498,9 @@ export default function Quotations() {
 
   // ── Reusable dialog body renderer ────────────────────────────────────────────
   function DialogBody({ data, setData, onClientSelect, items, onUpdateItem, onPickStock, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat }) {
+    const lines = missingLines(items, laborItems);
+    const noClient = req.invalid('client', !data.client_name?.trim());
+    const noDate = req.invalid('date', !data.date_ad);
     return (
       <div className="flex flex-1 min-h-0 gap-6 overflow-hidden">
 
@@ -515,7 +527,8 @@ export default function Quotations() {
               <TaskLinkSelect tasks={workflowTasks} value={data.task_id} onChange={v => setData(d => ({ ...d, task_id: v }))} />
               <div>
                 <Label className="text-xs">{t('quotations.clientNameRequired', { defaultValue: 'Client Name *' })}</Label>
-                <Input value={data.client_name} onChange={e => setData(d => ({ ...d, client_name: e.target.value }))} placeholder={t('quotations.clientNamePlaceholder', { defaultValue: 'Full name or business name' })} />
+                <Input value={data.client_name} aria-invalid={noClient} onChange={e => setData(d => ({ ...d, client_name: e.target.value }))} placeholder={t('quotations.clientNamePlaceholder', { defaultValue: 'Full name or business name' })} />
+                <RequiredNote show={noClient} />
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.contact', { defaultValue: 'Contact' })} <span className="text-muted-foreground">({t('quotations.optional', { defaultValue: 'optional' })})</span></Label>
@@ -538,7 +551,8 @@ export default function Quotations() {
             <div className="space-y-3">
               <div>
                 <Label className="text-xs">{t('quotations.dateRequired', { defaultValue: 'Date *' })}</Label>
-                <Input type="date" value={data.date_ad} onChange={e => setData(d => ({ ...d, date_ad: e.target.value }))} />
+                <Input type="date" value={data.date_ad} aria-invalid={noDate} onChange={e => setData(d => ({ ...d, date_ad: e.target.value }))} />
+                <RequiredNote show={noDate} />
               </div>
               <div>
                 <Label className="text-xs">{t('quotations.quotationNumber', { defaultValue: 'Quotation Number' })}</Label>
@@ -624,7 +638,7 @@ export default function Quotations() {
                   )}
                   <div className="flex-1 min-w-0">
                     {idx === 0 && <Label className="text-xs">{t('quotations.description', { defaultValue: 'Description' })}</Label>}
-                    <Input value={item.description} onChange={e => onUpdateItem(idx, 'description', e.target.value)} placeholder={t('quotations.itemDescriptionPlaceholder', { defaultValue: 'Item or service description' })} />
+                    <Input value={item.description} aria-invalid={req.invalid('items', lines.items[idx])} onChange={e => onUpdateItem(idx, 'description', e.target.value)} placeholder={t('quotations.itemDescriptionPlaceholder', { defaultValue: 'Item or service description' })} />
                   </div>
                   <div style={{ width: 64 }}>
                     {idx === 0 && <Label className="text-xs">{t('quotations.qty', { defaultValue: 'Qty' })}</Label>}
@@ -664,7 +678,7 @@ export default function Quotations() {
                 <div key={idx} className="grid grid-cols-12 gap-2 items-end p-3 bg-secondary/50 rounded-lg">
                   <div className="col-span-7">
                     {idx === 0 && <Label className="text-xs">{t('quotations.workDescription', { defaultValue: 'Work Description' })}</Label>}
-                    <Input value={li.description} onChange={e => onUpdateLabor(idx, 'description', e.target.value)} placeholder={t('quotations.workDescriptionPlaceholder', { defaultValue: 'e.g. Installation, Consulting...' })} />
+                    <Input value={li.description} aria-invalid={req.invalid('items', lines.labor[idx])} onChange={e => onUpdateLabor(idx, 'description', e.target.value)} placeholder={t('quotations.workDescriptionPlaceholder', { defaultValue: 'e.g. Installation, Consulting...' })} />
                   </div>
                   <div className="col-span-3">
                     {idx === 0 && <Label className="text-xs">{t('quotations.amountNpr', { defaultValue: 'Amount (NPR)' })}</Label>}
@@ -789,7 +803,7 @@ export default function Quotations() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowNew(false)}>{t('quotations.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={createQuotation} disabled={!form.client_name}>{t('quotations.saveQuotation', { defaultValue: 'Save Quotation' })}</Button>
+            <Button onClick={createQuotation}>{t('quotations.saveQuotation', { defaultValue: 'Save Quotation' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -826,7 +840,7 @@ export default function Quotations() {
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditQuotation(null)}>{t('quotations.cancel', { defaultValue: 'Cancel' })}</Button>
-            <Button onClick={updateQuotation} disabled={!editQuotation?.client_name}>{t('quotations.saveChanges', { defaultValue: 'Save Changes' })}</Button>
+            <Button onClick={updateQuotation}>{t('quotations.saveChanges', { defaultValue: 'Save Changes' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { adToBs, bsFiscalYearOfAd, bsToAd } from '@easy-books/shared';
+import { CHARGE_LABELS } from '../../../core/utils/trade';
 
 type Tx = Prisma.TransactionClient;
 
@@ -40,6 +41,11 @@ const SYSTEM_ACCOUNTS = {
   FIXED_ASSETS: 'Fixed Assets',
   // Goods already on the shelf when an item is added (qty × purchase price).
   OPENING_STOCK: 'Opening Stock',
+  // A foreign bill at a floating rate paid at a different rate than billed.
+  FOREX_GAIN: 'Foreign Exchange Gain',
+  FOREX_LOSS: 'Foreign Exchange Loss',
+  // Freight, insurance, fees… we pay on an export sale.
+  EXPORT_EXPENSES: 'Export Expenses',
 };
 
 // Ledger name of a company bank account: "Nabil Bank (0012345)".
@@ -142,6 +148,38 @@ export class LedgerPostingService {
           ]
         : []),
     ]);
+
+    // Export: freight, insurance, fees… we paid (DR Export Expenses / CR Cash|Bank).
+    await this.postTradeChargesTx(tx, companyId, {
+      date, salesOrderId, account: { account: SYSTEM_ACCOUNTS.EXPORT_EXPENSES, type: 'EXPENSE' },
+      description: `Export costs — Invoice #${order.invoiceNumber}`, of: `Invoice #${order.invoiceNumber}`,
+    });
+  }
+
+  // Costs of an import / export bill paid to others, each from cash or the
+  // bank it left: DR the given account / CR Cash|Bank. Same reference as the
+  // bill, so deleting the bill takes them back out with it.
+  private async postTradeChargesTx(
+    tx: Tx | undefined, companyId: string,
+    p: { date: Date; purchaseOrderId?: string; salesOrderId?: string; account: { account: string; type: string }; description: string; of: string },
+  ) {
+    const db = tx ?? this.prisma;
+    const charges = await db.tradeCharge.findMany({
+      where: { companyId, ...(p.purchaseOrderId ? { purchaseOrderId: p.purchaseOrderId } : { salesOrderId: p.salesOrderId }) },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!charges.length) return;
+    const lines: { account: string; type: string; accountId?: string; debit?: number; credit?: number; description?: string }[] = [];
+    for (const c of charges) {
+      const what = `${c.label || CHARGE_LABELS[c.kind] || c.kind} — ${p.of}`;
+      const paidFrom = c.paymentMethod === 'CASH' ? { account: SYSTEM_ACCOUNTS.CASH_IN_HAND, type: 'ASSET' } : await this.bankLineTx(tx, companyId, c.bankAccountId);
+      lines.push({ ...p.account, debit: Number(c.amount), description: what }, { ...paidFrom, credit: Number(c.amount), description: what });
+    }
+    await this.postLines(tx, companyId, {
+      date: p.date, description: p.description,
+      referenceType: p.purchaseOrderId ? 'PURCHASE_ORDER' : 'SALES_ORDER', referenceId: (p.purchaseOrderId ?? p.salesOrderId)!,
+      lines,
+    });
   }
 
   // ─── Purchase Order ──────────────────────────────────────────────────────────
@@ -247,15 +285,26 @@ export class LedgerPostingService {
     const customsVat = Number(order.customsVat);
     if (duty > 0 || customsVat > 0) {
       const ref = order.customsDeclarationNumber ? ` (${order.customsDeclarationNumber})` : '';
+      // Cash, or the bank it was paid from (older bills: the shared "Bank Account").
+      const paidFrom = order.customsPaymentMethod === 'CASH'
+        ? { account: SYSTEM_ACCOUNTS.CASH_IN_HAND, type: 'ASSET' }
+        : await this.bankLineTx(tx, companyId, order.customsBankAccountId);
       await this.postLines(tx, companyId, {
         date, description: `Customs on Purchase #${order.orderNumber}${ref}`, referenceType: 'PURCHASE_ORDER', referenceId: purchaseOrderId,
         lines: [
           { account: SYSTEM_ACCOUNTS.PURCHASE_EXPENSE, type: 'EXPENSE', debit: duty, description: `Customs duty — Purchase #${order.orderNumber}${ref}` },
           { account: SYSTEM_ACCOUNTS.VAT_RECEIVABLE, type: 'ASSET', debit: customsVat, description: `VAT paid at customs — Purchase #${order.orderNumber}${ref}` },
-          { account: order.customsPaymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', credit: duty + customsVat },
+          { ...paidFrom, credit: duty + customsVat },
         ],
       });
     }
+
+    // Import: freight, insurance, clearing / legal fees… are part of what the
+    // goods cost (DR Purchases), paid to others (CR Cash|Bank).
+    await this.postTradeChargesTx(tx, companyId, {
+      date, purchaseOrderId, account: { account: SYSTEM_ACCOUNTS.PURCHASE_EXPENSE, type: 'EXPENSE' },
+      description: `Import costs — Purchase #${order.orderNumber}`, of: `Purchase #${order.orderNumber}`,
+    });
   }
 
   // ─── Payment Received (Sales) ─────────────────────────────────────────────────
@@ -266,21 +315,30 @@ export class LedgerPostingService {
     const db = tx ?? this.prisma;
     const payment = await db.payment.findFirst({
       where: { id: paymentId, companyId },
-      include: { salesOrder: true },
+      include: { salesOrder: true, client: { select: { name: true } } },
     });
-    if (!payment || !payment.salesOrder) return;
+    if (!payment || (!payment.salesOrder && !payment.client)) return;
 
     // DR Cash/Bank (what came in) + DR TDS Receivable (what the customer kept
     // back for IRD) / CR Accounts Receivable (both: what this cleared).
+    // No bill = the client paying off their opening balance (never any TDS).
+    // A floating-rate foreign bill: the money that came in (amount + forexDiff)
+    // differs from what it cleared — more is an exchange gain, less a loss.
     const cash = Number(payment.amount);
     const tds = Number(payment.tdsAmount);
-    const invoice = payment.salesOrder.invoiceNumber;
+    const diff = Number(payment.forexDiff ?? 0);
+    const invoice = payment.salesOrder?.invoiceNumber;
+    const fxNote = `Exchange ${diff > 0 ? 'gain' : 'loss'} — Invoice #${invoice}${payment.exchangeRate ? ` (rate ${Number(payment.exchangeRate)})` : ''}`;
     await this.postLines(tx, companyId, {
-      date: new Date(payment.dateAd), description: `Payment received for Invoice #${invoice}`, referenceType: 'PAYMENT', referenceId: paymentId,
+      date: new Date(payment.dateAd),
+      description: payment.salesOrder ? `Payment received for Invoice #${invoice}` : `Payment received from ${payment.client!.name} — opening balance`,
+      referenceType: 'PAYMENT', referenceId: paymentId,
       lines: [
-        { ...(await this.moneyLineTx(tx, companyId, payment.paymentMethod, payment.bankAccountId, 'IN')), debit: cash },
+        { ...(await this.moneyLineTx(tx, companyId, payment.paymentMethod, payment.bankAccountId, 'IN')), debit: cash + diff },
         { account: SYSTEM_ACCOUNTS.TDS_RECEIVABLE, type: 'ASSET', debit: tds, description: `TDS kept back by customer — Invoice #${invoice}` },
+        { account: SYSTEM_ACCOUNTS.FOREX_LOSS, type: 'EXPENSE', debit: diff < 0 ? -diff : 0, description: fxNote },
         { account: SYSTEM_ACCOUNTS.ACCOUNTS_RECEIVABLE, type: 'ASSET', credit: cash + tds },
+        { account: SYSTEM_ACCOUNTS.FOREX_GAIN, type: 'INCOME', credit: diff > 0 ? diff : 0, description: fxNote },
       ],
     });
   }
@@ -293,29 +351,42 @@ export class LedgerPostingService {
     const db = tx ?? this.prisma;
     const payment = await db.payment.findFirst({
       where: { id: paymentId, companyId },
-      include: { purchaseOrder: true },
+      include: { purchaseOrder: true, vendor: { select: { name: true } } },
     });
-    if (!payment || !payment.purchaseOrder) return;
+    if (!payment || (!payment.purchaseOrder && !payment.vendor)) return;
 
     // DR Accounts Payable (what this cleared) / CR Cash/Bank (what went out)
     // + CR TDS Payable (what was kept back, owed to IRD).
+    // No bill = paying off the vendor's opening balance (never any TDS).
+    // A floating-rate foreign bill: the money that went out (amount + forexDiff)
+    // differs from what it cleared — more is an exchange loss, less a gain.
     const cash = Number(payment.amount);
     const tds = Number(payment.tdsAmount);
-    const po = payment.purchaseOrder.orderNumber;
+    const diff = Number(payment.forexDiff ?? 0);
+    const po = payment.purchaseOrder?.orderNumber;
+    const fxNote = `Exchange ${diff > 0 ? 'loss' : 'gain'} — PO #${po}${payment.exchangeRate ? ` (rate ${Number(payment.exchangeRate)})` : ''}`;
     await this.postLines(tx, companyId, {
-      date: new Date(payment.dateAd), description: `Payment to vendor for PO #${po}`, referenceType: 'PAYMENT', referenceId: paymentId,
+      date: new Date(payment.dateAd),
+      description: payment.purchaseOrder ? `Payment to vendor for PO #${po}` : `Payment to ${payment.vendor!.name} — opening balance`,
+      referenceType: 'PAYMENT', referenceId: paymentId,
       lines: [
         { account: SYSTEM_ACCOUNTS.ACCOUNTS_PAYABLE, type: 'LIABILITY', debit: cash + tds },
-        { ...(await this.moneyLineTx(tx, companyId, payment.paymentMethod, payment.bankAccountId, 'OUT')), credit: cash },
+        { account: SYSTEM_ACCOUNTS.FOREX_LOSS, type: 'EXPENSE', debit: diff > 0 ? diff : 0, description: fxNote },
+        { ...(await this.moneyLineTx(tx, companyId, payment.paymentMethod, payment.bankAccountId, 'OUT')), credit: cash + diff },
         { account: SYSTEM_ACCOUNTS.TDS_PAYABLE, type: 'LIABILITY', credit: tds, description: `TDS kept back — PO #${po}` },
+        { account: SYSTEM_ACCOUNTS.FOREX_GAIN, type: 'INCOME', credit: diff < 0 ? -diff : 0, description: fxNote },
       ],
     });
   }
 
   // Tax deposited with IRD: DR TDS Payable (or Tax Payable for salary tax) /
   // CR Cash or Bank.
-  async postTaxDepositTx(tx: Tx, companyId: string, deposit: { id: string; kind: string; amount: unknown; paymentMethod: string; dateAd: Date; reference: string | null }) {
+  async postTaxDepositTx(tx: Tx, companyId: string, deposit: { id: string; kind: string; amount: unknown; paymentMethod: string; dateAd: Date; reference: string | null; bankAccountId?: string | null }) {
     const amount = Number(deposit.amount);
+    // Cash, or the bank it was paid from (older deposits: the shared "Bank Account").
+    const paidFrom = deposit.paymentMethod === 'CASH'
+      ? { account: SYSTEM_ACCOUNTS.CASH_IN_HAND, type: 'ASSET' }
+      : await this.bankLineTx(tx, companyId, deposit.bankAccountId);
     const payable = deposit.kind === 'SALARY_TAX' ? SYSTEM_ACCOUNTS.TAX_PAYABLE : SYSTEM_ACCOUNTS.TDS_PAYABLE;
     const label = deposit.kind === 'SALARY_TAX' ? 'Salary tax deposited with IRD' : 'TDS deposited with IRD';
     await this.postLines(tx, companyId, {
@@ -323,7 +394,7 @@ export class LedgerPostingService {
       referenceType: 'TAX_DEPOSIT', referenceId: deposit.id,
       lines: [
         { account: payable, type: 'LIABILITY', debit: amount },
-        { account: deposit.paymentMethod === 'CASH' ? SYSTEM_ACCOUNTS.CASH_IN_HAND : SYSTEM_ACCOUNTS.BANK, type: 'ASSET', credit: amount },
+        { ...paidFrom, credit: amount },
       ],
     });
   }

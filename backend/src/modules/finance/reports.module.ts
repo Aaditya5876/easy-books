@@ -7,9 +7,10 @@ import { FiscalYearController } from '../../adapter/input/api/v1/fiscal-year.con
 import { FiscalYearService } from '../../application/services/fiscal-year.service';
 import { LedgerPostingService } from '../../application/services/ledger-posting.service';
 import { NotificationServiceImpl } from '../../application/services/notification.service.impl';
+import { PartyStatementService } from '../../application/services/party-statement.service';
 
 @Module({
   controllers: [ReportsController, FiscalYearController],
-  providers: [PrismaService, ReportsService, BusinessAnalysisService, FiscalYearService, LedgerPostingService, NotificationServiceImpl],
+  providers: [PrismaService, ReportsService, BusinessAnalysisService, FiscalYearService, LedgerPostingService, NotificationServiceImpl, PartyStatementService],
 })
 export class ReportsModule {}

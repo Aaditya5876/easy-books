@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -11,6 +11,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { apiErrorMessage } from '@/lib/bills';
+import { useModules } from '@/lib/useModules';
+import FinancialStatements from './FinancialStatements';
+import TdsReport from './TdsReport';
 import { cn } from '@/lib/utils';
 import {
   bsMonthName, capToToday, fiscalYearOfBs, fiscalYearOptions, fiscalYearPeriod, monthPeriod, monthsOfFiscalYear,
@@ -40,7 +43,48 @@ const short = (v) => {
 };
 const trim = (s, n = 16) => (s && s.length > n ? `${s.slice(0, n)}…` : s);
 
+// Reports: Analysis (charts — advanced finance plans), Financial Statements
+// and TDS & Tax as tabs; ?tab=statements|tds opens one directly.
 export default function Reports() {
+  const { t } = useTranslation();
+  const { has } = useModules();
+  const canAnalyse = has('FINANCE_ADVANCED');
+  const [params, setParams] = useSearchParams();
+  const tabs = [
+    ...(canAnalyse ? [['analysis', t('analysis.tabAnalysis', { defaultValue: 'Analysis' })]] : []),
+    ['statements', t('analysis.tabStatements', { defaultValue: 'Financial Statements' })],
+    ['tds', t('analysis.tabTds', { defaultValue: 'TDS & Tax' })],
+  ];
+  const tab = tabs.some(([k]) => k === params.get('tab')) ? params.get('tab') : tabs[0][0];
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      <PageHeader
+        title={t('analysis.reportsTitle', { defaultValue: 'Reports' })}
+        subtitle={t('analysis.subtitle', { defaultValue: 'How the business is doing, from your bills and books' })}
+      />
+      <div className="flex flex-wrap gap-1 rounded-lg border bg-muted/40 p-1 w-fit" role="tablist">
+        {tabs.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setParams({ tab: key }, { replace: true })}
+            className={cn('rounded-md px-4 py-1.5 text-sm font-medium transition-colors', tab === key ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'analysis' && <Analysis />}
+      {tab === 'statements' && <FinancialStatements embedded />}
+      {tab === 'tds' && <TdsReport embedded />}
+    </div>
+  );
+}
+
+function Analysis() {
   const { t } = useTranslation();
   const [mode, setMode] = useState('fy'); // fy | month | custom
   const [fy, setFy] = useState(fiscalYearOfBs(todayBs()));
@@ -75,16 +119,7 @@ export default function Reports() {
   }[key]);
 
   return (
-    <div className="space-y-8 animate-fade-in">
-      <PageHeader
-        title={t('analysis.title', { defaultValue: 'Reports & Analysis' })}
-        subtitle={(
-          <>
-            {t('analysis.subtitle', { defaultValue: 'How the business is doing, from your bills and books' })}{' · '}
-            <Link to="/financial-statements" className="underline">{t('analysis.fsLink', { defaultValue: 'Financial Statements' })}</Link>
-          </>
-        )}
-      />
+    <div className="space-y-8">
 
       <div className="flex flex-wrap items-end gap-3">
         <div>

@@ -356,6 +356,7 @@ model Company {
   salesOrders          SalesOrder[]
   purchaseOrders       PurchaseOrder[]
   payments             Payment[]
+  tradeCharges         TradeCharge[]
   creditNotes          CreditNote[]
   debitNotes           DebitNote[]
   clients              Client[]
@@ -990,6 +991,7 @@ model Client {
   salesOrders SalesOrder[]
   quotations  Quotation[]
   creditNotes CreditNote[]
+  payments    Payment[]
 
   @@map("clients")
 }
@@ -1024,57 +1026,73 @@ model Vendor {
   purchaseOrders PurchaseOrder[]
   inventoryItems InventoryItem[]
   debitNotes     DebitNote[]
+  payments       Payment[]
 
   @@map("vendors")
 }
 
 model SalesOrder {
-  id             String        @id @default(uuid())
-  companyId      String
-  company        Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  id                      String        @id @default(uuid())
+  companyId               String
+  company                 Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   // Workflow job this record was created for (or linked to).
-  taskId         String?
-  task           Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
-  clientId       String?
-  client         Client?       @relation(fields: [clientId], references: [id])
-  clientName     String
-  clientContact  String?
-  clientAddress  String?
-  clientPanVat   String?
-  dateAd         DateTime
-  dateBs         String?
-  invoiceNumber  String
-  laborCharges   Decimal       @default(0) @db.Decimal(12, 2)
-  discountTotal  Decimal       @default(0) @db.Decimal(12, 2)
-  isVat          Boolean       @default(false)
-  subtotal       Decimal       @db.Decimal(14, 2)
-  vatAmount      Decimal       @default(0) @db.Decimal(12, 2)
-  totalAmount    Decimal       @db.Decimal(14, 2)
-  paidAmount     Decimal       @default(0) @db.Decimal(14, 2)
+  taskId                  String?
+  task                    Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  clientId                String?
+  client                  Client?       @relation(fields: [clientId], references: [id])
+  clientName              String
+  clientContact           String?
+  clientAddress           String?
+  clientPanVat            String?
+  dateAd                  DateTime
+  dateBs                  String?
+  invoiceNumber           String
+  laborCharges            Decimal       @default(0) @db.Decimal(12, 2)
+  discountTotal           Decimal       @default(0) @db.Decimal(12, 2)
+  isVat                   Boolean       @default(false)
+  subtotal                Decimal       @db.Decimal(14, 2)
+  vatAmount               Decimal       @default(0) @db.Decimal(12, 2)
+  totalAmount             Decimal       @db.Decimal(14, 2)
+  paidAmount              Decimal       @default(0) @db.Decimal(14, 2)
   // TDS (tax deducted at source) on this bill, % of the amount before VAT.
   // Kept back when the customer pays (they withhold it): tdsAmount = the whole bill's TDS,
   // tdsWithheld = how much of it the payments so far have kept back.
   // paidAmount counts cash + TDS (what the payments cleared).
-  tdsRate        Decimal       @default(0) @db.Decimal(5, 2)
-  tdsAmount      Decimal       @default(0) @db.Decimal(12, 2)
-  tdsWithheld    Decimal       @default(0) @db.Decimal(12, 2)
+  tdsRate                 Decimal       @default(0) @db.Decimal(5, 2)
+  tdsAmount               Decimal       @default(0) @db.Decimal(12, 2)
+  tdsWithheld             Decimal       @default(0) @db.Decimal(12, 2)
   // Taken off the bill by credit / debit notes (incl. VAT) and the VAT part of it.
-  returnedAmount Decimal       @default(0) @db.Decimal(14, 2)
-  returnedVat    Decimal       @default(0) @db.Decimal(14, 2)
-  paymentMethod  PaymentMethod @default(CASH)
-  status         OrderStatus   @default(PENDING)
-  issuedBy       String? // userId
+  returnedAmount          Decimal       @default(0) @db.Decimal(14, 2)
+  returnedVat             Decimal       @default(0) @db.Decimal(14, 2)
+  paymentMethod           PaymentMethod @default(CASH)
+  status                  OrderStatus   @default(PENDING)
+  issuedBy                String? // userId
   // When the money still owed is due (udharo / part received); null when received in full.
-  dueDate        DateTime?
+  dueDate                 DateTime?
   // Last due-date reminder sent: DUE_SOON / OVERDUE (null = none yet; reset when the due date changes).
-  dueReminder    String?
-  notes          String?
-  deletedAt      DateTime?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  dueReminder             String?
+  notes                   String?
+  // Export: priced in a foreign currency (item prices are converted to NPR
+  // at exchangeRate; foreignTotal = the invoice in that currency). FIXED rate:
+  // the customer owes the NPR at this rate; FLOATING: each receipt is
+  // converted at that day's rate and the difference is a forex gain / loss.
+  // Zero-rated (no VAT); shown as an export in the VAT register.
+  isExport                Boolean       @default(false)
+  currency                String?
+  exchangeRate            Decimal?      @db.Decimal(14, 4)
+  rateType                String?
+  priceTerms              String?
+  foreignTotal            Decimal?      @db.Decimal(14, 2)
+  exportCountry           String?
+  exportDeclarationNumber String?
+  exportDeclarationDate   DateTime?
+  deletedAt               DateTime?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
 
   items        SalesOrderItem[]
   payments     Payment[]
+  tradeCharges TradeCharge[]
   spaceSession SpaceSession?
 
   @@unique([companyId, invoiceNumber])
@@ -1083,18 +1101,20 @@ model SalesOrder {
 }
 
 model SalesOrderItem {
-  id              String         @id @default(uuid())
-  salesOrderId    String
-  salesOrder      SalesOrder     @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
-  inventoryItemId String?
-  inventoryItem   InventoryItem? @relation(fields: [inventoryItemId], references: [id])
-  description     String
-  quantity        Decimal        @db.Decimal(12, 3)
-  unit            String?
-  unitPrice       Decimal        @db.Decimal(12, 2)
-  discountPercent Decimal        @default(0) @db.Decimal(5, 2)
-  discountAmount  Decimal        @default(0) @db.Decimal(12, 2)
-  lineTotal       Decimal        @db.Decimal(14, 2)
+  id               String         @id @default(uuid())
+  salesOrderId     String
+  salesOrder       SalesOrder     @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  inventoryItemId  String?
+  inventoryItem    InventoryItem? @relation(fields: [inventoryItemId], references: [id])
+  description      String
+  quantity         Decimal        @db.Decimal(12, 3)
+  unit             String?
+  unitPrice        Decimal        @db.Decimal(12, 2)
+  discountPercent  Decimal        @default(0) @db.Decimal(5, 2)
+  discountAmount   Decimal        @default(0) @db.Decimal(12, 2)
+  lineTotal        Decimal        @db.Decimal(14, 2)
+  // Export: the unit price in the invoice's currency (unitPrice is NPR).
+  foreignUnitPrice Decimal?       @db.Decimal(14, 4)
 
   @@map("sales_order_items")
 }
@@ -1141,6 +1161,20 @@ model PurchaseOrder {
   customsVat               Decimal       @default(0) @db.Decimal(12, 2)
   customsDeclarationNumber String?
   customsPaymentMethod     String?
+  // The bank the customs payment came from (not for cash).
+  customsBankAccountId     String?
+  // Import (CIF / landed cost): priced in a foreign currency (item prices
+  // converted to NPR at exchangeRate; foreignTotal = the supplier's invoice).
+  // FIXED rate: the supplier is owed the NPR at this rate; FLOATING: each
+  // payment is converted at that day's rate, the difference is forex gain /
+  // loss. Freight, insurance, fees… are tradeCharges; with customs duty they
+  // are added to the goods' cost (landedUnitCost on each item).
+  isImport                 Boolean       @default(false)
+  currency                 String?
+  exchangeRate             Decimal?      @db.Decimal(14, 4)
+  rateType                 String?
+  priceTerms               String?
+  foreignTotal             Decimal?      @db.Decimal(14, 2)
   paymentMethod            PaymentMethod @default(CASH)
   status                   OrderStatus   @default(PENDING)
   // When the money still owed is due (udharo / part paid); null when paid in full.
@@ -1155,8 +1189,9 @@ model PurchaseOrder {
   createdAt                DateTime      @default(now())
   updatedAt                DateTime      @updatedAt
 
-  items    PurchaseOrderItem[]
-  payments Payment[]
+  items        PurchaseOrderItem[]
+  payments     Payment[]
+  tradeCharges TradeCharge[]
 
   @@unique([companyId, orderNumber])
   @@index([taskId])
@@ -1164,20 +1199,48 @@ model PurchaseOrder {
 }
 
 model PurchaseOrderItem {
-  id              String         @id @default(uuid())
-  purchaseOrderId String
-  purchaseOrder   PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  inventoryItemId String?
-  inventoryItem   InventoryItem? @relation(fields: [inventoryItemId], references: [id])
-  description     String
-  quantity        Decimal        @db.Decimal(12, 3)
-  unit            String?
-  unitPrice       Decimal        @db.Decimal(12, 2)
-  discountPercent Decimal        @default(0) @db.Decimal(5, 2)
-  discountAmount  Decimal        @default(0) @db.Decimal(12, 2)
-  lineTotal       Decimal        @db.Decimal(14, 2)
+  id               String         @id @default(uuid())
+  purchaseOrderId  String
+  purchaseOrder    PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItemId  String?
+  inventoryItem    InventoryItem? @relation(fields: [inventoryItemId], references: [id])
+  description      String
+  quantity         Decimal        @db.Decimal(12, 3)
+  unit             String?
+  unitPrice        Decimal        @db.Decimal(12, 2)
+  discountPercent  Decimal        @default(0) @db.Decimal(5, 2)
+  discountAmount   Decimal        @default(0) @db.Decimal(12, 2)
+  lineTotal        Decimal        @db.Decimal(14, 2)
+  // Import: the unit price in the supplier's currency (unitPrice is NPR), and
+  // the cost per unit once duty, freight, insurance and fees are shared in.
+  foreignUnitPrice Decimal?       @db.Decimal(14, 4)
+  landedUnitCost   Decimal?       @db.Decimal(14, 2)
 
   @@map("purchase_order_items")
+}
+
+// A cost of an import / export bill paid to someone other than the party
+// (freight forwarder, insurer, clearing agent, bank…), in NPR, paid then.
+// Import: part of the goods' cost (DR Purchases). Export: DR Export Expenses.
+model TradeCharge {
+  id              String         @id @default(uuid())
+  companyId       String
+  company         Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  salesOrderId    String?
+  salesOrder      SalesOrder?    @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  // FREIGHT | INSURANCE | CLEARING | LEGAL | TRANSPORT | BANK | OTHER
+  kind            String
+  label           String?
+  amount          Decimal        @db.Decimal(14, 2)
+  paymentMethod   String
+  bankAccountId   String?
+  createdAt       DateTime       @default(now())
+
+  @@index([purchaseOrderId])
+  @@index([salesOrderId])
+  @@map("trade_charges")
 }
 
 model Payment {
@@ -1188,10 +1251,24 @@ model Payment {
   salesOrder      SalesOrder?    @relation(fields: [salesOrderId], references: [id])
   purchaseOrderId String?
   purchaseOrder   PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
-  // Cash / bank actually paid. tdsAmount = TDS kept back on top of it;
-  // together they are what this payment cleared on the bill.
+  // A payment of a vendor's / client's opening balance has no bill: it names
+  // the party instead. Bill payments leave these empty (the bill says whose).
+  vendorId        String?
+  vendor          Vendor?        @relation(fields: [vendorId], references: [id])
+  clientId        String?
+  client          Client?        @relation(fields: [clientId], references: [id])
+  // One payment from Transactions spread over several bills (and/or the
+  // opening balance): the rows share a groupId, one cheque and one receipt.
+  groupId         String?
+  // What this payment cleared on the bill in cash / bank; tdsAmount = TDS
+  // kept back on top of it. A foreign bill at a FLOATING rate: foreignAmount
+  // paid at that day's exchangeRate; the cash that really moved is
+  // amount + forexDiff (forexDiff = the exchange gain / loss).
   amount          Decimal        @db.Decimal(14, 2)
   tdsAmount       Decimal        @default(0) @db.Decimal(12, 2)
+  foreignAmount   Decimal?       @db.Decimal(14, 2)
+  exchangeRate    Decimal?       @db.Decimal(14, 4)
+  forexDiff       Decimal        @default(0) @db.Decimal(14, 2)
   paymentMethod   PaymentMethod
   referenceNumber String?
   // Which of the company's bank / wallet accounts (bank transfer, QR, cheque).
@@ -1207,6 +1284,7 @@ model Payment {
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
+  @@index([groupId])
   @@map("payments")
 }
 
@@ -2292,6 +2370,8 @@ model TaxDeposit {
   kind          String // TDS | SALARY_TAX
   amount        Decimal  @db.Decimal(12, 2)
   paymentMethod String
+  // The bank it was paid from (not for cash).
+  bankAccountId String?
   reference     String?
   dateAd        DateTime
   dateBs        String

@@ -94,8 +94,12 @@ export class TdsService {
       if (amount > owed + 0.005) {
         throw new BadRequestException(`That is more than the ${kind === 'TDS' ? 'TDS' : 'salary tax'} owed (${owed})`);
       }
+      // Paid from a bank: which one (the only one when not given).
+      const bankAccountId = paymentMethod === 'CASH'
+        ? null
+        : await this.ledgerPosting.resolveBankAccountIdTx(tx, companyId, typeof body.bankAccountId === 'string' ? body.bankAccountId : null, paymentMethod);
       const deposit = await tx.taxDeposit.create({
-        data: { companyId, kind, amount, paymentMethod, reference, dateAd, dateBs: adToBs(dateAd), createdById: userId },
+        data: { companyId, kind, amount, paymentMethod, reference, dateAd, dateBs: adToBs(dateAd), createdById: userId, bankAccountId },
       });
       await this.ledgerPosting.postTaxDepositTx(tx, companyId, deposit);
       return { ...deposit, amount: n(deposit.amount) };

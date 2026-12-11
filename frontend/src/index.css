@@ -227,3 +227,12 @@
 ::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--muted-foreground) / 0.5);
 }
+/* A required field left empty (set by useRequiredFields after Save is pressed):
+   red border on any input, textarea or select trigger, in light and dark. */
+input[aria-invalid="true"],
+textarea[aria-invalid="true"],
+button[role="combobox"][aria-invalid="true"],
+[data-required-invalid="true"] {
+  border-color: rgb(239 68 68) !important;
+  box-shadow: 0 0 0 1px rgb(239 68 68) !important;
+}
