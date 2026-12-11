@@ -148,7 +148,7 @@ export default function Inventory() {
   const [items, setItems] = useState([]);
   const [company, setCompany] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [filters, setFilters] = useState({ brand: '', model_no: '', description: '', application: '', qty_min: '', price_min: '', stock_location: '', date_from: '' });
+  const [filters, setFilters] = useState({ name: '', brand: '', model_no: '', description: '', application: '', qty_min: '', price_min: '', stock_location: '', date_from: '' });
   const setFilter = (key, val) => setFilters(f => ({ ...f, [key]: val }));
   const hasFilters = Object.values(filters).some(v => v);
   const [showAdd, setShowAdd] = useState(false);
@@ -367,6 +367,7 @@ export default function Inventory() {
   }
 
   const filtered = items.filter(i =>
+    (!filters.name || (i.item_name || '').toLowerCase().includes(filters.name.toLowerCase())) &&
     (!filters.brand || i.brand?.toLowerCase().includes(filters.brand.toLowerCase())) &&
     (!filters.model_no || i.model_no?.toLowerCase().includes(filters.model_no.toLowerCase())) &&
     (!filters.description || i.description?.toLowerCase().includes(filters.description.toLowerCase())) &&
@@ -402,7 +403,10 @@ export default function Inventory() {
         </div>
       );
     }},
-    { key: 'unit_selling_price', label: t('inventory.colSellingPrice', { defaultValue: 'Selling Price' }), render: (row) => <span className="font-mono">NPR {(row.unit_selling_price || 0).toLocaleString()}</span> },
+    // No selling price yet (e.g. made by a purchase bill): stands out so it gets set.
+    { key: 'unit_selling_price', label: t('inventory.colSellingPrice', { defaultValue: 'Selling Price' }), render: (row) => Number(row.unit_selling_price) > 0
+      ? <span className="font-mono">NPR {Number(row.unit_selling_price).toLocaleString()}</span>
+      : <span className="text-xs font-medium text-amber-600 dark:text-amber-400">{t('inventory.priceNotSet', { defaultValue: 'Not set' })}</span> },
     ...(f.location ? [{ key: 'stock_location', label: t('inventory.colLocation', { defaultValue: 'Location' }) }] : []),
     ...(f.aging ? [{ key: 'aging_days', label: t('inventory.colAging', { defaultValue: 'Aging' }), render: (row) => {
       if (!row.date_of_purchase) return <span className="text-muted-foreground">-</span>;
@@ -476,19 +480,31 @@ export default function Inventory() {
         data={filtered}
         onRowClick={setSelectedItem}
         selectedId={selectedItem?.id}
-        filterRow={isSchoolType ? null : <>
-          {f.brand && <td className="px-2 py-1"><Input placeholder={t('inventory.colBrand', { defaultValue: 'Brand' })} value={filters.brand} onChange={e => setFilter('brand', e.target.value)} className="h-7 text-xs w-full" /></td>}
-          {f.modelNo && <td className="px-2 py-1"><Input placeholder={t('inventory.colModelNo', { defaultValue: 'Model No.' })} value={filters.model_no} onChange={e => setFilter('model_no', e.target.value)} className="h-7 text-xs w-full" /></td>}
-          <td className="px-2 py-1"><Input placeholder={t('inventory.filterDescription', { defaultValue: 'Description' })} value={filters.description} onChange={e => setFilter('description', e.target.value)} className="h-7 text-xs w-full" /></td>
-          {f.application && <td className="px-2 py-1"><Input placeholder={t('inventory.colUsage', { defaultValue: 'Usage' })} value={filters.application} onChange={e => setFilter('application', e.target.value)} className="h-7 text-xs w-full" /></td>}
-          <td className="px-2 py-1"><SmartNumberInput placeholder={t('inventory.filterMinQty', { defaultValue: 'Min Qty' })} value={filters.qty_min} onChange={e => setFilter('qty_min', e.target.value)} className="h-7 text-xs w-full" /></td>
-          <td className="px-2 py-1"><SmartNumberInput placeholder={t('inventory.filterMinPrice', { defaultValue: 'Min Price' })} value={filters.price_min} onChange={e => setFilter('price_min', e.target.value)} className="h-7 text-xs w-full" /></td>
-          {f.location && <td className="px-2 py-1"><Input placeholder={t('inventory.colLocation', { defaultValue: 'Location' })} value={filters.stock_location} onChange={e => setFilter('stock_location', e.target.value)} className="h-7 text-xs w-full" /></td>}
-          {f.aging && <td className="px-2 py-1"><div className="flex items-center gap-1">
-            <SmartNumberInput placeholder={t('inventory.filterMinAgingDays', { defaultValue: 'Min aging days' })} value={filters.date_from} onChange={e => setFilter('date_from', e.target.value)} className="h-7 text-xs w-full" />
-            {hasFilters && <Button variant="outline" size="sm" className="h-7 text-xs shrink-0" onClick={() => setFilters({ brand: '', model_no: '', description: '', application: '', qty_min: '', price_min: '', stock_location: '', date_from: '' })}>✕</Button>}
-          </div></td>}
-        </>}
+        // One filter cell per column, in the same order (columns differ by business type and settings).
+        filterRow={isSchoolType ? null : columns.map((c, i) => {
+          const text = (key, placeholder) => <Input placeholder={placeholder} value={filters[key]} onChange={e => setFilter(key, e.target.value)} className="h-7 text-xs w-full" />;
+          const number = (key, placeholder) => <SmartNumberInput placeholder={placeholder} value={filters[key]} onChange={e => setFilter(key, e.target.value)} className="h-7 text-xs w-full" />;
+          const cell = {
+            item_name: text('name', t('inventory.colName', { defaultValue: 'Name' })),
+            brand: text('brand', t('inventory.colBrand', { defaultValue: 'Brand' })),
+            model_no: text('model_no', t('inventory.colModelNo', { defaultValue: 'Model No.' })),
+            description: text('description', t('inventory.filterDescription', { defaultValue: 'Description' })),
+            application: text('application', t('inventory.colUsage', { defaultValue: 'Usage' })),
+            quantity: number('qty_min', t('inventory.filterMinQty', { defaultValue: 'Min Qty' })),
+            unit_selling_price: number('price_min', t('inventory.filterMinPrice', { defaultValue: 'Min Price' })),
+            stock_location: text('stock_location', t('inventory.colLocation', { defaultValue: 'Location' })),
+            aging_days: number('date_from', t('inventory.filterMinAgingDays', { defaultValue: 'Min aging days' })),
+          }[c.key] ?? null;
+          const last = i === columns.length - 1;
+          return (
+            <td key={c.key} className="px-2 py-1">
+              <div className="flex items-center gap-1">
+                {cell}
+                {last && hasFilters && <Button variant="outline" size="sm" className="h-7 text-xs shrink-0" onClick={() => setFilters({ name: '', brand: '', model_no: '', description: '', application: '', qty_min: '', price_min: '', stock_location: '', date_from: '' })}>✕</Button>}
+              </div>
+            </td>
+          );
+        })}
         emptyMessage={t('inventory.dataTableEmptyMessage', { defaultValue: "No inventory items yet. Click 'Add Stock' to add items." })}
       />
       )}

@@ -56,7 +56,7 @@ const EMPTY_FORM = {
   customs: { ...EMPTY_CUSTOMS }, // import: duty + VAT paid at customs
   trade: { ...EMPTY_TRADE }, // Import (CIF / landed cost): currency, rate, costs paid to others
   notes: '',
-  items: [{ description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
+  items: [{ description: '', quantity: 1, unit: '', unit_price: 0, selling_price: '', total: 0 }],
   labor_items: [{ description: '', amount: 0 }],
   attachments: [],
 };
@@ -137,7 +137,7 @@ export default function Purchase() {
   function addItem() {
     setForm({
       ...form,
-      items: [...form.items, { description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }]
+      items: [...form.items, { description: '', quantity: 1, unit: '', unit_price: 0, selling_price: '', total: 0 }]
     });
   }
 
@@ -206,7 +206,11 @@ export default function Purchase() {
     setSaving(true);
     try {
       const items = (await linkLinesToStock())
-        .map(i => ({ ...i, unit: i.unit && i.unit !== '__custom__' ? i.unit : UNITS[0] }));
+        .map(({ selling_price, ...i }) => ({
+          ...i, unit: i.unit && i.unit !== '__custom__' ? i.unit : UNITS[0],
+          // Typed: the stock item's selling price is set with the purchase.
+          ...(Number(selling_price) > 0 ? { selling_price: Number(selling_price) } : {}),
+        }));
 
       await api.PurchaseOrder.create({
         company_id: companyId,
@@ -614,17 +618,19 @@ export default function Purchase() {
 
                 {/* Header row */}
                 <div className="grid grid-cols-12 gap-1 text-xs font-medium text-muted-foreground px-1 mb-1">
-                  <div className="col-span-5">{t('purchase.description', { defaultValue: 'Description' })}</div>
+                  <div className="col-span-3">{t('purchase.description', { defaultValue: 'Description' })}</div>
                   <div className="col-span-2">{t('purchase.qty', { defaultValue: 'Qty' })}</div>
                   <div className="col-span-2">{t('purchase.unit', { defaultValue: 'Unit' })}</div>
                   <div className="col-span-2">{t('purchase.buyPrice', { defaultValue: 'Buy Price' })}{foreign ? ` (${form.trade.currency})` : ''}</div>
+                  {/* Optional: becomes the stock item's selling price */}
+                  <div className="col-span-2">{t('purchase.sellPrice', { defaultValue: 'Sell Price' })}</div>
                   <div className="col-span-1"></div>
                 </div>
 
                 <div className="space-y-1">
                   {form.items.map((item, i) => (
                     <div key={i} className="grid grid-cols-12 gap-1 items-center">
-                      <div className="col-span-5">
+                      <div className="col-span-3">
                         <Input
                           placeholder={t('purchase.itemDescriptionPlaceholder', { defaultValue: 'Item description' })}
                           value={item.description}
@@ -669,6 +675,14 @@ export default function Purchase() {
                         <SmartNumberInput
                           value={item.unit_price}
                           onChange={e => updateItem(i, 'unit_price', parseFloat(e.target.value) || 0)}
+                          className="h-8 text-sm"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <SmartNumberInput
+                          value={item.selling_price}
+                          aria-label={t('purchase.sellPrice', { defaultValue: 'Sell Price' })}
+                          onChange={e => updateItem(i, 'selling_price', e.target.value)}
                           className="h-8 text-sm"
                         />
                       </div>

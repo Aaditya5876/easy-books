@@ -26,6 +26,8 @@ interface OrderItem {
   unit?: string;
   unitPrice: number;
   discountPercent?: number;
+  // Optional: the stock item's selling price (set / updated with the purchase).
+  sellingPrice?: unknown;
 }
 
 interface CreatePurchaseOrderInput {
@@ -142,6 +144,15 @@ export class PurchaseServiceImpl {
     await assertTaskLink(this.prisma, companyId, rest.taskId);
     const attachmentUrls = billAttachmentUrls(companyId, dto.attachments);
 
+    // Selling prices typed on the lines (for their stock items); blank = leave as it is.
+    const sellingPrices = items.map((i) => {
+      const raw = i.sellingPrice;
+      if (raw === undefined || raw === null || raw === '' || raw === 0 || raw === '0') return null;
+      const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+      if (!Number.isFinite(n) || n < 0) throw new BadRequestException(`Selling price of ${i.description || 'an item'} must be 0 or more`);
+      return round2(n);
+    });
+
     // Import priced in a foreign currency: lines converted to NPR at the bill's rate.
     const local = this.computeItems(items);
     const conv = foreign ? toNprItems(local.computedItems, trade!.exchangeRate) : null;
@@ -238,12 +249,16 @@ export class PurchaseServiceImpl {
 
       // Increase stock + update last purchase price (logged on the item). An
       // import's price is its landed cost (duty, freight… included).
-      for (const item of computedItems) {
+      for (const [n, item] of computedItems.entries()) {
         if (item.inventoryItemId) {
           moves.push(await moveStockTx(tx, companyId, {
             itemId: item.inventoryItemId, change: item.quantity, label: item.description,
             reason: `Purchase #${orderNumber} — ${vendor.name}`, date: dateAd, purchasePrice: item.landedUnitCost ?? item.unitPrice,
           }));
+          // A selling price typed on the line becomes the item's selling price.
+          if (sellingPrices[n] !== null) {
+            await tx.inventoryItem.update({ where: { id: item.inventoryItemId }, data: { unitSellingPrice: sellingPrices[n]! } });
+          }
         }
       }
 
