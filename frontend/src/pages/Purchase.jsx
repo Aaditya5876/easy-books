@@ -27,7 +27,8 @@ import { WorkflowJobPicker, TaskBadge, useWorkflowTasks } from '../components/sh
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { toast } from 'sonner';
 import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
-import { TdsField, CustomsSection, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload, importCustomsError, importCustomsPayload } from '../components/shared/TaxFields';
+// Customs paid is hidden for now (to be released with CIF) — add CustomsSection back to this import with the switch below.
+import { TdsField, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload, importCustomsError, importCustomsPayload } from '../components/shared/TaxFields';
 // CIF / import-export is hidden for now (to be released later) — restore the TradeSection import with the box below.
 // import TradeSection from '../components/shared/TradeFields';
 import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradePayload, tradeRate } from '../components/shared/TradeFields';
@@ -569,8 +570,10 @@ export default function Purchase() {
                 lines={form.items}
               />
               */}
-              {/* Import: customs duty + VAT paid at customs (when CIF is back, show this only with form.customs.enabled) */}
+              {/* Import — customs paid: hidden for now (to be released with CIF). Uncomment (and add
+                  CustomsSection to the TaxFields import at the top) to bring it back; the server already supports it.
               {!imported && <CustomsSection value={form.customs} onChange={customs => setForm(f => ({ ...f, customs }))} />}
+              */}
 
               {/* Notes */}
               <div>
