@@ -54,6 +54,19 @@ export class MailService {
     }
   }
 
+  // A bill emailed to the customer. Replies go to the company's own email.
+  // Never throws; returns whether it went out.
+  async sendInvoice(to: string, subject: string, html: string, replyTo?: string | null): Promise<boolean> {
+    const from = this.config.get<string>('SMTP_FROM', 'OneBook Nepal <noreply@easybooks.com.np>');
+    try {
+      await this.transporter.sendMail({ from, to, subject, html, ...(replyTo ? { replyTo } : {}) });
+      return true;
+    } catch (err) {
+      this.logger.error(`Failed to send invoice to ${to}: ${err.message}`);
+      return false;
+    }
+  }
+
   // Same never-throws/returns-whether-it-sent contract as sendInvitation —
   // UserServiceImpl.resetPassword() falls back to returning the temp password
   // directly to the resetting ADMIN/SUPER_ADMIN if delivery fails.

@@ -41,6 +41,15 @@ export class SalesController {
     return this.service.printable(id, companyId);
   }
 
+  // Email a saved bill to the customer — anyone who can make sales.
+  @Post(':id/email')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Email a saved bill to the customer ({ to, note? })' })
+  @ApiQuery({ name: 'companyId', required: true })
+  emailInvoice(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: { to?: string; note?: string }) {
+    return this.service.emailInvoice(id, companyId, body);
+  }
+
   @Get(':id')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Get a sales order by id' })

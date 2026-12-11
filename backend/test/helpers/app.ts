@@ -20,6 +20,7 @@ const mailStub = {
   sendOtpVerification: async (...a: unknown[]) => { sent.mail.push(a); },
   sendInvitation: async (...a: unknown[]) => { sent.mail.push(a); return true; },
   sendPasswordReset: async (...a: unknown[]) => { sent.mail.push(a); return true; },
+  sendInvoice: async (...a: unknown[]) => { sent.mail.push(a); return !String(a[0]).startsWith('fail@'); },
 };
 const smsStub = {
   send: async (...a: unknown[]) => { sent.sms.push(a); return true; },

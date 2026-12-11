@@ -25,6 +25,18 @@ describe('Quotations page', () => {
   });
   afterAll(async () => { await ctx.app.close(); });
 
+  // The page sends null when Notes / Terms is left empty; that used to fail
+  // with "Description must be a string", so no quotation without notes saved.
+  it('saves with empty notes, and notes can be emptied on edit', async () => {
+    const res = await admin.post('/api/v1/quotations', pageBody('QT-N', { description: null, laborItems: null, validUntil: null }));
+    expect(res.status).toBe(201);
+    expect(res.body.description).toBeNull();
+    const withNote = await admin.post('/api/v1/quotations', pageBody('QT-N2'));
+    const upd = await admin.put(`/api/v1/quotations/${withNote.body.id}`, { description: null });
+    expect(upd.status).toBe(200);
+    expect(upd.body.description).toBeNull();
+  });
+
   it('creates with every field the form collects; server computes the totals', async () => {
     const res = await admin.post('/api/v1/quotations', pageBody('QT-1'));
     expect(res.status).toBe(201);
