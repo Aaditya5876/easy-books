@@ -30,7 +30,10 @@ export default function DataTable({ columns, data, onRowClick, onRowDoubleClick,
   }, []);
   const activeId = selectedId !== undefined ? selectedId : internalSelectedId;
   const hasColumnFilters = columns.some(col => col.filterValue !== undefined);
-  if (!data || data.length === 0) {
+  const empty = !data || data.length === 0;
+  // With filters, an empty result keeps the header and filter row, so the
+  // filter that hid everything can be seen and cleared.
+  if (empty && !filterRow && !hasColumnFilters) {
     return (
       <div className="bg-card rounded-xl border border-border p-12 text-center">
         <p className="text-muted-foreground text-sm">{emptyMessage}</p>
@@ -84,7 +87,12 @@ export default function DataTable({ columns, data, onRowClick, onRowDoubleClick,
             )}
           </TableHeader>
           <TableBody>
-            {data.map((row, idx) => (
+            {empty && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={columns.length} className="py-10 text-center text-sm text-muted-foreground">{emptyMessage}</TableCell>
+              </TableRow>
+            )}
+            {(data || []).map((row, idx) => (
               <TableRow
                 key={row.id || idx}
                 onClick={() => { setInternalSelectedId(row.id || idx); onRowClick?.(row); }}

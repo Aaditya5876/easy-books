@@ -2,11 +2,10 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
-import { api, apiAuth } from '@/api/adapter';
+import { api } from '@/api/adapter';
 import { inventoryApi, uploadApi, authApi } from '@/api';
 import { fileUrl } from '@/lib/fileUrl';
 import { getActiveCompanyId } from '@/lib/companyContext';
-import { adToBs } from '@/lib/nepaliDate';
 import PageHeader from '../components/shared/PageHeader';
 import DataTable from '../components/shared/DataTable';
 import { Button } from "@/components/ui/button";
@@ -32,6 +31,7 @@ import { useRole } from "@/lib/useRole";
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import ItemExtraFields, { useItemFields, extraFieldsPayload, ExpiryTag } from '@/components/inventory/ItemExtraFields';
+import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updatePayload, matchesFilters, EMPTY_FILTERS } from '@/lib/inventory';
 
 // Which optional field groups to show per business type
 const FIELDS = {
@@ -135,7 +135,8 @@ function getPlaceholders(t, businessType) {
 
 const EMPTY_FORM = {
   item_name: '', brand: '', model_no: '', description: '', application: '',
-  quantity: '', unit: '', // '' = the company's first unit unit_purchase_price: '', unit_selling_price: '',
+  quantity: '', unit: '', // '' = the company's first unit
+  unit_purchase_price: '', unit_selling_price: '',
   stock_location: '', low_stock_threshold: '5', aging_days: '90',
   supplier_name: '', image_url: '', expiry_date: '', expiry_alert_days: '',
   batch_no: '', custom_fields: {},
@@ -148,7 +149,7 @@ export default function Inventory() {
   const [items, setItems] = useState([]);
   const [company, setCompany] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [filters, setFilters] = useState({ name: '', brand: '', model_no: '', description: '', application: '', qty_min: '', price_min: '', stock_location: '', date_from: '' });
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
   const setFilter = (key, val) => setFilters(f => ({ ...f, [key]: val }));
   const hasFilters = Object.values(filters).some(v => v);
   const [showAdd, setShowAdd] = useState(false);
@@ -162,7 +163,7 @@ export default function Inventory() {
   const [password, setPassword] = useState('');
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
-  const [updateForm, setUpdateForm] = useState({ unit_selling_price: 0, unit_purchase_price: 0, stock_location: '', image_url: '' });
+  const [updateForm, setUpdateForm] = useState({ unit_selling_price: '', unit_purchase_price: '', stock_location: '', image_url: '' });
   const [uploadingUpdateImage, setUploadingUpdateImage] = useState(false);
   const [showUpdatePasswordDialog, setShowUpdatePasswordDialog] = useState(false);
   const [updatePassword, setUpdatePassword] = useState('');
@@ -217,8 +218,9 @@ export default function Inventory() {
   };
 
   const handlePasswordSubmit = async () => {
+    if (!password) return;
     try {
-      await apiAuth.me();
+      await authApi.verifyPassword(password);
       setShowPasswordDialog(false);
       setPassword('');
       setShowConfirmDialog(true);
@@ -230,16 +232,9 @@ export default function Inventory() {
 
   const handleUpdateClick = () => {
     if (!selectedItem) { toast.error(t('inventory.selectRowFirstAlert', { defaultValue: 'Please select an item from the table first by clicking on a row.' })); return; }
-    setUpdateForm({
-      unit_selling_price: selectedItem.unit_selling_price || 0,
-      unit_purchase_price: selectedItem.unit_purchase_price || 0,
-      stock_location: selectedItem.stock_location || '',
-      image_url: selectedItem.image_url || '',
-      batch_no: selectedItem.batch_no || '',
-      expiry_date: selectedItem.expiry_date ? String(selectedItem.expiry_date).slice(0, 10) : '',
-      expiry_alert_days: selectedItem.expiry_alert_days ?? '',
-      custom_fields: selectedItem.custom_fields || {},
-    });
+    // The API sends prices as text ("20"); the form keeps them as typed and
+    // they are saved as numbers (sending the text failed "must be a number").
+    setUpdateForm(updateFormFrom(selectedItem));
     setShowUpdatePasswordDialog(true);
   };
 
@@ -278,14 +273,7 @@ export default function Inventory() {
 
   async function handleUpdateSubmit() {
     if (!selectedItem) return;
-    const payload = {};
-    if (updateForm.unit_selling_price !== '') payload.unit_selling_price = updateForm.unit_selling_price;
-    if (updateForm.unit_purchase_price !== '') payload.unit_purchase_price = updateForm.unit_purchase_price;
-    if (updateForm.stock_location) payload.stock_location = updateForm.stock_location;
-    if (updateForm.image_url) payload.image_url = updateForm.image_url;
-    Object.assign(payload, extraFieldsPayload(updateForm, itemFieldDefs));
-    payload.password = confirmedPassword;
-    if (Object.keys(payload).length === 0) { toast.error(t('inventory.updateAtLeastOneFieldAlert', { defaultValue: 'Update at least one field before saving.' })); return; }
+    const payload = { ...updatePayload(updateForm, { location: f.location }), ...extraFieldsPayload(updateForm, itemFieldDefs), password: confirmedPassword };
     try {
       await api.InventoryItem.update(selectedItem.id, payload);
     } catch (e) {
@@ -300,7 +288,12 @@ export default function Inventory() {
 
   const handleConfirmDelete = async () => {
     if (!selectedItem) return;
-    await api.InventoryItem.delete(selectedItem.id);
+    try {
+      await api.InventoryItem.delete(selectedItem.id);
+    } catch (e) {
+      toast.error(e?.response?.data?.message || t('inventory.deleteFailed', { defaultValue: 'Could not delete the item.' }));
+      return;
+    }
     setSelectedItem(null);
     setShowConfirmDialog(false);
     loadItems();
@@ -345,14 +338,14 @@ export default function Inventory() {
   }
 
   async function addItem() {
-    const today = new Date().toISOString().split('T')[0];
-    const bsDate = adToBs(new Date());
-    await api.InventoryItem.create({
+    if (form.unit === '__custom__') {
+      toast.error(t('inventory.typeUnitAlert', { defaultValue: 'Type the unit, or pick one from the list.' }));
+      return;
+    }
+    const payload = {
       ...form,
       company_id: companyId,
-      unit: form.unit && form.unit !== '__custom__' ? form.unit.trim() : UNITS[0],
-      date_of_purchase: today,
-      date_of_purchase_bs: bsDate.formatted,
+      unit: form.unit ? form.unit.trim() : UNITS[0],
       quantity: form.quantity === '' ? 0 : parseFloat(form.quantity),
       unit_purchase_price: form.unit_purchase_price === '' ? 0 : parseFloat(form.unit_purchase_price),
       unit_selling_price: form.unit_selling_price === '' ? 0 : parseFloat(form.unit_selling_price),
@@ -360,27 +353,19 @@ export default function Inventory() {
       aging_days: form.aging_days === '' ? 90 : parseInt(form.aging_days),
       expiry_alert_days: form.expiry_alert_days === '' ? null : parseInt(form.expiry_alert_days),
       ...extraFieldsPayload(form, itemFieldDefs),
-    });
+    };
+    try {
+      await api.InventoryItem.create(payload);
+    } catch (e) {
+      toast.error(e?.response?.data?.message || t('inventory.saveFailed', { defaultValue: 'Could not save the item.' }));
+      return;
+    }
     setForm(EMPTY_FORM);
     setShowAdd(false);
     loadItems();
   }
 
-  const filtered = items.filter(i =>
-    (!filters.name || (i.item_name || '').toLowerCase().includes(filters.name.toLowerCase())) &&
-    (!filters.brand || i.brand?.toLowerCase().includes(filters.brand.toLowerCase())) &&
-    (!filters.model_no || i.model_no?.toLowerCase().includes(filters.model_no.toLowerCase())) &&
-    (!filters.description || i.description?.toLowerCase().includes(filters.description.toLowerCase())) &&
-    (!filters.application || i.application?.toLowerCase().includes(filters.application.toLowerCase())) &&
-    (!filters.qty_min || (i.quantity || 0) >= parseFloat(filters.qty_min)) &&
-    (!filters.price_min || (i.unit_selling_price || 0) >= parseFloat(filters.price_min)) &&
-    (!filters.stock_location || i.stock_location?.toLowerCase().includes(filters.stock_location.toLowerCase())) &&
-    (!filters.date_from || (() => {
-      if (!i.date_of_purchase) return false;
-      const agingDays = Math.floor((new Date() - new Date(i.date_of_purchase)) / (1000 * 60 * 60 * 24));
-      return agingDays >= parseFloat(filters.date_from);
-    })())
-  );
+  const filtered = items.filter(i => matchesFilters(i, filters));
 
   const columns = [
     { key: 'item_name', label: t('inventory.colName', { defaultValue: 'Name' }), render: (row) => <span className="font-medium max-w-[200px] truncate block">{row.item_name || '—'}</span> },
@@ -394,10 +379,10 @@ export default function Inventory() {
     { key: 'description', label: t('inventory.colDetails', { defaultValue: 'Details' }), render: (row) => <span className="max-w-[200px] truncate block text-sm">{row.description || '—'}</span> },
     ...(f.application ? [{ key: 'application', label: t('inventory.colUsage', { defaultValue: 'Usage' }) }] : []),
     { key: 'quantity', label: t('inventory.colQty', { defaultValue: 'Qty' }), render: (row) => {
-      const isLow = (row.quantity || 0) <= (row.low_stock_threshold || 5);
+      const isLow = isLowStock(row);
       return (
         <div className="flex items-center gap-1.5">
-          <span className={isLow ? 'text-red-600 font-semibold' : 'font-medium'}>{row.quantity || 0}</span>
+          <span className={isLow ? 'text-red-600 font-semibold' : 'font-medium'}>{num(row.quantity)}</span>
           <span className="text-xs text-muted-foreground">{row.unit}</span>
           {isLow && <AlertTriangle className="w-3.5 h-3.5 text-red-500" />}
         </div>
@@ -409,14 +394,15 @@ export default function Inventory() {
       : <span className="text-xs font-medium text-amber-600 dark:text-amber-400">{t('inventory.priceNotSet', { defaultValue: 'Not set' })}</span> },
     ...(f.location ? [{ key: 'stock_location', label: t('inventory.colLocation', { defaultValue: 'Location' }) }] : []),
     ...(f.aging ? [{ key: 'aging_days', label: t('inventory.colAging', { defaultValue: 'Aging' }), render: (row) => {
-      if (!row.date_of_purchase) return <span className="text-muted-foreground">-</span>;
-      const days = Math.floor((new Date() - new Date(row.date_of_purchase)) / (1000 * 60 * 60 * 24));
+      // Counted from when the item was added (there is no purchase-date field).
+      const days = itemAgeDays(row);
+      if (days === null) return <span className="text-muted-foreground">-</span>;
       const isAged = days >= (row.aging_days || 90);
       return <span className={isAged ? 'text-red-600 font-semibold' : ''}>{days}d</span>;
     }}] : []),
   ];
 
-  const lowStockCount = items.filter(i => (i.quantity || 0) <= (i.low_stock_threshold || 5)).length;
+  const lowStockCount = items.filter(isLowStock).length;
 
   if (loading) return <PageLoader />;
 
@@ -482,8 +468,10 @@ export default function Inventory() {
         selectedId={selectedItem?.id}
         // One filter cell per column, in the same order (columns differ by business type and settings).
         filterRow={isSchoolType ? null : columns.map((c, i) => {
-          const text = (key, placeholder) => <Input placeholder={placeholder} value={filters[key]} onChange={e => setFilter(key, e.target.value)} className="h-7 text-xs w-full" />;
-          const number = (key, placeholder) => <SmartNumberInput placeholder={placeholder} value={filters[key]} onChange={e => setFilter(key, e.target.value)} className="h-7 text-xs w-full" />;
+          // autoComplete off + own names: Chrome used to put the saved login
+          // into a filter when a password box opened, hiding every row.
+          const text = (key, placeholder) => <Input type="search" name={`inv-filter-${key}`} autoComplete="off" placeholder={placeholder} value={filters[key]} onChange={e => setFilter(key, e.target.value)} className="h-7 text-xs w-full" />;
+          const number = (key, placeholder) => <SmartNumberInput name={`inv-filter-${key}`} autoComplete="off" placeholder={placeholder} value={filters[key]} onChange={e => setFilter(key, e.target.value)} className="h-7 text-xs w-full" />;
           const cell = {
             item_name: text('name', t('inventory.colName', { defaultValue: 'Name' })),
             brand: text('brand', t('inventory.colBrand', { defaultValue: 'Brand' })),
@@ -500,12 +488,14 @@ export default function Inventory() {
             <td key={c.key} className="px-2 py-1">
               <div className="flex items-center gap-1">
                 {cell}
-                {last && hasFilters && <Button variant="outline" size="sm" className="h-7 text-xs shrink-0" onClick={() => setFilters({ name: '', brand: '', model_no: '', description: '', application: '', qty_min: '', price_min: '', stock_location: '', date_from: '' })}>✕</Button>}
+                {last && hasFilters && <Button variant="outline" size="sm" className="h-7 text-xs shrink-0" onClick={() => setFilters(EMPTY_FILTERS)}>✕</Button>}
               </div>
             </td>
           );
         })}
-        emptyMessage={t('inventory.dataTableEmptyMessage', { defaultValue: "No inventory items yet. Click 'Add Stock' to add items." })}
+        emptyMessage={hasFilters
+          ? <span>{t('inventory.noFilterMatch', { defaultValue: 'No items match the filters.' })} <button type="button" className="text-primary underline" onClick={() => setFilters(EMPTY_FILTERS)}>{t('inventory.clearFilters', { defaultValue: 'Clear filters' })}</button></span>
+          : t('inventory.dataTableEmptyMessage', { defaultValue: "No inventory items yet. Click 'Add Stock' to add items." })}
       />
       )}
 
@@ -515,11 +505,13 @@ export default function Inventory() {
           <DialogHeader><DialogTitle>{t('inventory.verifyAccountTitle', { defaultValue: 'Verify Your Account' })}</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">{t('inventory.verifyPasswordUpdateHint', { defaultValue: 'Enter your account password to proceed with updating.' })}</p>
-            <div>
+            {/* Own form + username box: Chrome fills these, not the table filters. */}
+            <form onSubmit={e => { e.preventDefault(); handleUpdatePasswordSubmit(); }}>
+              <input type="text" name="username" autoComplete="username" tabIndex={-1} aria-hidden="true" className="sr-only" />
               <Label>{t('inventory.password', { defaultValue: 'Password' })}</Label>
-              <Input type="password" value={updatePassword} onChange={e => setUpdatePassword(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleUpdatePasswordSubmit()} placeholder={t('inventory.enterYourPassword', { defaultValue: 'Enter your password' })} autoFocus />
-            </div>
+              <Input type="password" name="password" autoComplete="current-password" value={updatePassword} onChange={e => setUpdatePassword(e.target.value)}
+                placeholder={t('inventory.enterYourPassword', { defaultValue: 'Enter your password' })} autoFocus />
+            </form>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setShowUpdatePasswordDialog(false); setUpdatePassword(''); }}>{t('inventory.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -572,7 +564,7 @@ export default function Inventory() {
                 <SmartNumberInput
                   className="rounded-l-none h-9 text-sm flex-1"
                   value={updateForm.unit_purchase_price}
-                  onChange={e => setUpdateForm(f => ({ ...f, unit_purchase_price: parseFloat(e.target.value) || 0 }))}
+                  onChange={e => setUpdateForm(f => ({ ...f, unit_purchase_price: e.target.value }))}
                   placeholder="0.00"
                 />
               </div>
@@ -586,18 +578,18 @@ export default function Inventory() {
                 <SmartNumberInput
                   className="rounded-l-none h-9 text-sm flex-1"
                   value={updateForm.unit_selling_price}
-                  onChange={e => setUpdateForm(f => ({ ...f, unit_selling_price: parseFloat(e.target.value) || 0 }))}
+                  onChange={e => setUpdateForm(f => ({ ...f, unit_selling_price: e.target.value }))}
                   placeholder="0.00"
                 />
               </div>
-              {updateForm.unit_purchase_price > 0 && updateForm.unit_selling_price > 0 && (
+              {marginPercent(updateForm.unit_purchase_price, updateForm.unit_selling_price) !== null && (
                 <div className="flex items-center gap-1.5 text-xs mt-1">
                   <span className="text-muted-foreground">{t('inventory.margin', { defaultValue: 'Margin:' })}</span>
                   <span className={`font-semibold px-1.5 py-0.5 rounded ${
-                    ((updateForm.unit_selling_price - updateForm.unit_purchase_price) / updateForm.unit_purchase_price * 100) >= 0
+                    marginPercent(updateForm.unit_purchase_price, updateForm.unit_selling_price) >= 0
                       ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'
                   }`}>
-                    {(((updateForm.unit_selling_price - updateForm.unit_purchase_price) / updateForm.unit_purchase_price) * 100).toFixed(1)}%
+                    {marginPercent(updateForm.unit_purchase_price, updateForm.unit_selling_price).toFixed(1)}%
                   </span>
                 </div>
               )}
@@ -633,11 +625,13 @@ export default function Inventory() {
           <DialogHeader><DialogTitle>{t('inventory.verifyAccountTitle', { defaultValue: 'Verify Your Account' })}</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">{t('inventory.verifyPasswordDeleteHint', { defaultValue: 'Enter your account password to proceed with deletion.' })}</p>
-            <div>
+            {/* Own form + username box: Chrome fills these, not the table filters. */}
+            <form onSubmit={e => { e.preventDefault(); handlePasswordSubmit(); }}>
+              <input type="text" name="username" autoComplete="username" tabIndex={-1} aria-hidden="true" className="sr-only" />
               <Label>{t('inventory.password', { defaultValue: 'Password' })}</Label>
-              <Input type="password" value={password} onChange={e => setPassword(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handlePasswordSubmit()} placeholder={t('inventory.enterYourPassword', { defaultValue: 'Enter your password' })} autoFocus />
-            </div>
+              <Input type="password" name="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)}
+                placeholder={t('inventory.enterYourPassword', { defaultValue: 'Enter your password' })} autoFocus />
+            </form>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setShowPasswordDialog(false); setPassword(''); }}>{t('inventory.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -678,7 +672,7 @@ export default function Inventory() {
             {/* Current quantity badge */}
             <div className="bg-secondary rounded-lg px-4 py-2 text-sm flex justify-between">
               <span className="text-muted-foreground">{t('inventory.currentQuantity', { defaultValue: 'Current Quantity' })}</span>
-              <span className="font-semibold">{selectedItem?.quantity ?? 0} {selectedItem?.unit}</span>
+              <span className="font-semibold">{num(selectedItem?.quantity)} {selectedItem?.unit}</span>
             </div>
 
             {/* Adjustment Type chips */}
@@ -721,8 +715,8 @@ export default function Inventory() {
                   {t('inventory.newQuantityWillBe', { defaultValue: 'New quantity will be:' })}{' '}
                   <strong>
                     {adjForm.type === 'ADDITION'
-                      ? (selectedItem?.quantity || 0) + parseFloat(adjForm.quantity || 0)
-                      : Math.max(0, (selectedItem?.quantity || 0) - parseFloat(adjForm.quantity || 0))}
+                      ? num(selectedItem?.quantity) + num(adjForm.quantity)
+                      : Math.max(0, num(selectedItem?.quantity) - num(adjForm.quantity))}
                   </strong>{' '}{selectedItem?.unit}
                 </p>
               )}

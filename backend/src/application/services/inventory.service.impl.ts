@@ -87,14 +87,15 @@ export class InventoryServiceImpl {
   }
 
   async update(id: string, companyId: string, dto: UpdateInventoryItemDTO) {
-    const before = await this.prisma.inventoryItem.findFirst({ where: { id, companyId } });
+    const before = await this.prisma.inventoryItem.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!before) throw new NotFoundException('Inventory item not found');
-    const data = await this.prepare(companyId, dto, false);
-    const updated = await this.prisma.inventoryItem.update({ where: { id }, data: data as any });
-    if ((dto as any).quantity !== undefined) {
-      await this.maybeNotifyLowStock(companyId, updated, Number(before.quantity), Number(updated.quantity));
+    // Stock changes go through Adjust Stock, so each one is logged with a reason.
+    if ((dto as any).quantity !== undefined && Number((dto as any).quantity) !== Number(before.quantity)) {
+      throw new BadRequestException('Use Adjust Stock to change the quantity');
     }
-    return updated;
+    delete (dto as any).quantity;
+    const data = await this.prepare(companyId, dto, false);
+    return this.prisma.inventoryItem.update({ where: { id }, data: data as any });
   }
 
   async remove(id: string, companyId: string) {
@@ -108,7 +109,7 @@ export class InventoryServiceImpl {
   }
 
   async adjust(id: string, companyId: string, dto: AdjustInventoryInput) {
-    const item = await this.prisma.inventoryItem.findFirst({ where: { id, companyId } });
+    const item = await this.prisma.inventoryItem.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!item) throw new NotFoundException('Inventory item not found');
 
     // Unknown types used to fall through to the subtraction branch and
