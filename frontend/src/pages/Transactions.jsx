@@ -60,6 +60,8 @@ const MORE_KINDS = [
 ];
 const FLOW_KINDS = ['expense', 'income']; // the only kinds that can be "pay later"
 const PARTY_KINDS = ['purchase', 'sales']; // paid to a vendor / received from a client
+// Which tab a row is under: purchases, sales, expenses, or other money (income, owner, cash ↔ bank).
+const tabOf = (row) => (['purchase', 'sales', 'expense'].includes(row.category) ? row.category : 'other');
 
 const PAY_METHODS = [
   { id: 'cash',   emoji: '💵' },
@@ -102,7 +104,10 @@ export default function Transactions() {
   const [bankAccounts, setBankAccounts] = useState([]);
   const [ledgerAccounts, setLedgerAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Tabs are what it was (purchase, sales, expense, other); how it was paid is
+  // the Type filter in the table. "Bank accounts" manages the accounts.
   const [activeTab, setActiveTab] = useState('all');
+  const [typeFilter, setTypeFilter] = useState(''); // '' | cash | bank | wallet | cheque | credit
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -170,7 +175,7 @@ export default function Transactions() {
         id: `bill-${kind}-${b.id}`, bill: { ...b, kind, due, partyId: kind === 'purchase' ? b.vendor_id : b.client_id },
         date_ad: String(b.date_ad || '').slice(0, 10), date_bs: b.date_bs,
         type: 'credit', category: kind,
-        description: `${kind === 'purchase' ? t('transactions.purchaseBill', { defaultValue: 'Purchase bill' }) : t('transactions.salesBill', { defaultValue: 'Sales bill' })} ${kind === 'purchase' ? b.order_number : b.invoice_number}`,
+        description: `${kind === 'purchase' ? t('transactions.purchaseBill', { defaultValue: 'Purchase bill' }) : t('transactions.salesBill', { defaultValue: 'Sales bill' })} ${kind === 'purchase' ? b.order_number : b.invoice_number} · ${t('transactions.billTotalLabel', { defaultValue: 'total' })} NPR ${Number(b.total_amount || 0).toLocaleString()}`,
         party_name: kind === 'purchase' ? b.vendor_name : b.client_name,
         amount: Number(b.total_amount || 0),
         status: billRowStatus(due, b.total_amount, String(b.status).toUpperCase() === 'CANCELLED'),
@@ -411,7 +416,8 @@ export default function Transactions() {
   }
 
   const filtered = transactions.filter(t => {
-    if (activeTab !== 'all' && t.type !== activeTab) return false;
+    if (activeTab !== 'all' && tabOf(t) !== activeTab) return false;
+    if (typeFilter && t.type !== typeFilter) return false;
     if (!(t.description?.toLowerCase().includes(search.toLowerCase()) ||
       t.party_name?.toLowerCase().includes(search.toLowerCase()))) return false;
     if (dateFrom && (t.date_ad || '') < dateFrom) return false;
@@ -515,7 +521,14 @@ export default function Transactions() {
     { key: 'date_ad', label: t('transactions.colDate', { defaultValue: 'Date' }), render: (row) => (
       <div className="text-xs"><div>{formatDate(row.date_ad)}</div><div className="text-muted-foreground">{row.date_bs}</div></div>
     )},
-    { key: 'type', label: t('transactions.colType', { defaultValue: 'Type' }), render: (row) => {
+    { key: 'type', label: t('transactions.colType', { defaultValue: 'Type' }), filterValue: typeFilter, onFilterChange: setTypeFilter,
+      filterPlaceholder: t('transactions.colType', { defaultValue: 'Type' }),
+      filterOptions: [
+        { value: '', label: t('transactions.tabAll', { defaultValue: 'All' }) },
+        ...['cash', 'bank', 'wallet', 'cheque'].map((v) => ({ value: v, label: tabLabels[v] })),
+        { value: 'credit', label: t('transactions.typeCreditBills', { defaultValue: 'Credit (bills)' }) },
+      ],
+      render: (row) => {
       const Icon = typeIcons[row.type] || Banknote;
       return <div className="flex items-center gap-1.5"><Icon className="w-4 h-4" /><span className="text-sm">{tabLabels[row.type] || row.type}</span></div>;
     }},
@@ -530,8 +543,9 @@ export default function Transactions() {
     // Same inflow/outflow rule the old single Amount column used (only 'expense' is an
     // outflow) — now split across two columns instead of a +/- prefix on one.
     // Money out (expense, drawings, old purchase-type entries) vs money in.
+    // A bill is not money: its total is in the description, Out / In stay empty.
     { key: 'debit', label: t('transactions.colMoneyOut', { defaultValue: 'Out' }), render: (row) => row.bill ? (
-      <span className="text-xs text-muted-foreground font-mono">{t('transactions.billTotal', { defaultValue: 'Bill' })} {row.amount.toLocaleString()}</span>
+      <span className="text-muted-foreground text-xs">—</span>
     ) : (
       ['expense', 'hand-outs', 'purchase'].includes(row.category) || (row.category === 'transfer' && row.type === 'bank') ? (
         <span className="font-semibold font-mono text-red-600">NPR {(row.amount || 0).toLocaleString()}</span>
@@ -605,12 +619,9 @@ export default function Transactions() {
         searchValue={search}
         onSearchChange={setSearch}
         onAdd={() => {
-          selectPayMethod(
-            activeTab === 'bank' ? 'bank' :
-            activeTab === 'cheque' ? 'cheque' :
-            activeTab === 'wallet' ? 'wallet' :
-            activeTab === 'credit' ? 'credit' : 'cash'
-          );
+          selectPayMethod(['bank', 'cheque', 'wallet'].includes(typeFilter) ? typeFilter : 'cash');
+          // Start on the open tab's kind (Purchases → Purchase Account, …).
+          if (['purchase', 'sales', 'expense'].includes(activeTab)) selectKind(activeTab);
           setShowNew(true);
         }}
         addLabel={t('transactions.newTransaction', { defaultValue: 'New Transaction' })}
@@ -653,17 +664,17 @@ export default function Transactions() {
         </div>
       </div>
 
-      <Tabs value={activeTab} onValueChange={v => { setActiveTab(v); if (v === 'bank' && bankAccounts.length > 0) setActiveBankId(bankAccounts[0].id); }}>
+      <Tabs value={activeTab} onValueChange={v => { setActiveTab(v); if (v === 'banks' && bankAccounts.length > 0) setActiveBankId(bankAccounts[0].id); }}>
         <TabsList>
           <TabsTrigger value="all">{t('transactions.tabAll', { defaultValue: 'All' })}</TabsTrigger>
-          <TabsTrigger value="cash">{tabLabels.cash}</TabsTrigger>
-          <TabsTrigger value="bank">{tabLabels.bank}</TabsTrigger>
-          <TabsTrigger value="wallet">{tabLabels.wallet}</TabsTrigger>
-          <TabsTrigger value="cheque">{tabLabels.cheque}</TabsTrigger>
-          <TabsTrigger value="credit">{tabLabels.credit}</TabsTrigger>
+          <TabsTrigger value="purchase">{t('transactions.tabPurchases', { defaultValue: 'Purchases' })}</TabsTrigger>
+          <TabsTrigger value="sales">{t('transactions.tabSales', { defaultValue: 'Sales' })}</TabsTrigger>
+          <TabsTrigger value="expense">{t('transactions.tabExpenses', { defaultValue: 'Expenses' })}</TabsTrigger>
+          <TabsTrigger value="other">{t('transactions.tabOther', { defaultValue: 'Other' })}</TabsTrigger>
+          <TabsTrigger value="banks">{t('transactions.tabBankAccounts', { defaultValue: 'Bank accounts' })}</TabsTrigger>
         </TabsList>
 
-        {activeTab === 'bank' ? (
+        {activeTab === 'banks' ? (
           <div className="mt-4 space-y-4">
             {/* Browser-style bank account tabs */}
             <div className="flex items-center gap-1 bg-muted/50 border border-border rounded-lg p-1 overflow-x-auto">
@@ -950,7 +961,7 @@ export default function Transactions() {
           </div>
         ) : (
           <TabsContent value={activeTab} className="mt-4">
-            {filtered.length === 0 ? (
+            {transactions.length === 0 ? (
               <EmptyState
                 icon={ArrowLeftRight}
                 title={t('transactions.noTransactionsYetTitle', { defaultValue: 'No transactions yet' })}
@@ -962,7 +973,7 @@ export default function Transactions() {
                 }
               />
             ) : (
-              <DataTable columns={columns} data={filtered} emptyMessage={t('transactions.noTransactionsYetTitle', { defaultValue: 'No transactions yet' })} />
+              <DataTable columns={columns} data={filtered} emptyMessage={t('transactions.noMatch', { defaultValue: 'Nothing here for this tab and filters.' })} />
             )}
           </TabsContent>
         )}

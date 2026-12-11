@@ -3573,7 +3573,15 @@
     "dueShort": "बाँकी",
     "payBill": "तिर्नुहोस्",
     "receiveBill": "प्राप्त गर्नुहोस्",
-    "noPartyHint": "यो बिलमा सेभ गरिएको विक्रेता / ग्राहक छैन — यहाँ तिर्न बिल सम्पादन गरी छान्नुहोस्।"
+    "noPartyHint": "यो बिलमा सेभ गरिएको विक्रेता / ग्राहक छैन — यहाँ तिर्न बिल सम्पादन गरी छान्नुहोस्।",
+    "tabPurchases": "खरिद",
+    "tabSales": "बिक्री",
+    "tabExpenses": "खर्च",
+    "tabOther": "अन्य",
+    "tabBankAccounts": "बैंक खाताहरू",
+    "typeCreditBills": "उधारो (बिल)",
+    "noMatch": "यो ट्याब र फिल्टरमा केही छैन।",
+    "billTotalLabel": "जम्मा"
   },
   "staffAttendance": {
     "title": "उपस्थिति",

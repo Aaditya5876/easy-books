@@ -67,7 +67,17 @@ export default function DataTable({ columns, data, onRowClick, onRowDoubleClick,
               <TableRow className="hover:bg-transparent border-b">
                 {columns.map(col => (
                   <td key={col.key} className="px-2 py-1">
-                    {col.filterValue !== undefined ? (
+                    {col.filterValue !== undefined && col.filterOptions ? (
+                      // A pick-list filter: [{ value, label }], '' = all.
+                      <select
+                        value={col.filterValue}
+                        onChange={e => col.onFilterChange?.(e.target.value)}
+                        aria-label={col.filterPlaceholder || col.label}
+                        className="h-7 w-full rounded-md border border-input bg-transparent px-1 py-0 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        {col.filterOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    ) : col.filterValue !== undefined ? (
                       <input
                         type={col.filterType || 'text'}
                         placeholder={col.filterPlaceholder || col.label}
