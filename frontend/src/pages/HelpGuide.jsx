@@ -8,6 +8,7 @@ import {
   CalendarCheck2, CalendarDays, Trophy, ClipboardList, Megaphone, DollarSign,
   BarChart2, Receipt, ShoppingCart, FileText, UserCircle, Fingerprint, Banknote,
   Library, Settings, Clock, CreditCard, HelpCircle, Users, Package,
+  BedDouble, FileCheck, ShieldCheck, Monitor,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -21,6 +22,7 @@ const ICONS = {
   CalendarCheck2, CalendarDays, Trophy, ClipboardList, Megaphone, DollarSign,
   BookOpen, BarChart2, Receipt, ShoppingCart, FileText, UserCircle, Fingerprint,
   Banknote, Library, Settings, Clock, CreditCard, HelpCircle,
+  BedDouble, FileCheck, ShieldCheck, Monitor,
 };
 
 // "Start here" shortcuts: the first-run setup order, as clickable tiles.
