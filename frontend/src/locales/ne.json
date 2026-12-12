@@ -4471,7 +4471,8 @@
     "catVehicles": "सवारी साधन",
     "catMachinery": "मेसिनरी",
     "catBuilding": "भवन",
-    "catOther": "अन्य"
+    "catOther": "अन्य",
+    "vendorBillLabel": "विक्रेताको बिल (फोटो वा PDF) राख्नुहोस् — मेमो → खरिद बिलमा पनि राखिन्छ"
   },
   "fs": {
     "title": "वित्तीय विवरण",

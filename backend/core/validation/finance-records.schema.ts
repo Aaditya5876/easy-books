@@ -83,6 +83,8 @@ export const CreateFixedAssetSchema = z.object({
   vendorId: z.string().uuid().optional().nullable(),
   vendorBillNumber: optionalText(60),
   payment: z.unknown().optional(),
+  // The vendor's bill (photo / PDF): kept on the purchase bill and in Memo → Purchase Bills.
+  attachments: z.unknown().optional(),
   // Older screens: CASH / BANK = paid now, CREDIT = udharo.
   paymentMethod: z.enum(['CASH', 'BANK', 'CREDIT']).optional(),
   notes: optionalText(),

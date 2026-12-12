@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { confirmPassword } from '../../../core/utils/password-confirm';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { binBillMemosTx } from '../../../core/utils/memo-filing';
 
 export type RecycleBinItemType =
   | 'client' | 'vendor' | 'employee' | 'inventory'
@@ -41,8 +42,9 @@ export class RecycleBinServiceImpl {
       case 'vendor':    return this.prisma.vendor.update({ where: { id }, data });
       case 'employee':  return this.prisma.employee.update({ where: { id }, data });
       case 'inventory': return this.prisma.inventoryItem.update({ where: { id }, data });
-      case 'sales':     return this.prisma.salesOrder.update({ where: { id }, data });
-      case 'purchase':  return this.prisma.purchaseOrder.update({ where: { id }, data });
+      // A bill comes back with the papers that were filed for it in Memo.
+      case 'sales':     return this.prisma.$transaction(async (tx) => { await binBillMemosTx(tx, companyId, id, false); return tx.salesOrder.update({ where: { id }, data }); });
+      case 'purchase':  return this.prisma.$transaction(async (tx) => { await binBillMemosTx(tx, companyId, id, false); return tx.purchaseOrder.update({ where: { id }, data }); });
       case 'task':      return this.prisma.task.update({ where: { id }, data });
       case 'memo':      return this.prisma.memoDocument.update({ where: { id }, data });
       default: throw new BadRequestException('Unknown item type');

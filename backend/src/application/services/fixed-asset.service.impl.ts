@@ -6,6 +6,7 @@ import { PurchaseServiceImpl } from './purchase.service.impl';
 import { adToBs } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { nepalToday } from '../../../core/utils/bills-due';
+import { binBillMemosTx } from '../../../core/utils/memo-filing';
 
 type Tx = Prisma.TransactionClient;
 
@@ -75,7 +76,7 @@ export class FixedAssetServiceImpl {
     assetName: string; assetCode?: string | null; category?: string | null; purchaseDateAd: string;
     cost: number; isVat?: boolean; usefulLifeYears: number; salvageValue?: number;
     vendorName: string; vendorId?: string | null; vendorBillNumber?: string | null;
-    payment?: unknown; paymentMethod?: 'CASH' | 'BANK' | 'CREDIT'; notes?: string | null;
+    payment?: unknown; paymentMethod?: 'CASH' | 'BANK' | 'CREDIT'; notes?: string | null; attachments?: unknown;
   }) {
     const cost = r2(Number(data.cost));
     const salvage = r2(Number(data.salvageValue ?? 0));
@@ -91,6 +92,7 @@ export class FixedAssetServiceImpl {
       companyId, vendorId: data.vendorId ?? undefined, vendorName: data.vendorName, dateAd: data.purchaseDateAd,
       isVat: !!data.isVat, items: [{ description: data.assetName, quantity: 1, unitPrice: cost }],
       payment, vendorBillNumber: data.vendorBillNumber ?? undefined, notes: data.notes ?? undefined, isFixedAsset: true,
+      attachments: data.attachments,
     }, async (tx, order) => {
       const purchaseDate = utc(dayOf(data.purchaseDateAd));
       const asset = await tx.fixedAsset.create({
@@ -144,6 +146,7 @@ export class FixedAssetServiceImpl {
         }
         await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PURCHASE_ORDER', asset.purchaseOrderId);
         await tx.purchaseOrder.update({ where: { id: asset.purchaseOrderId }, data: { deletedAt: new Date(), paidAmount: 0 } });
+        await binBillMemosTx(tx, companyId, asset.purchaseOrderId, true);
       } else {
         await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'FIXED_ASSET', asset.id); // made before assets had bills
       }

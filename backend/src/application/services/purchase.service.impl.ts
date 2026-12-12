@@ -9,6 +9,7 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
 import { Prisma } from '@prisma/client';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
@@ -264,16 +265,12 @@ export class PurchaseServiceImpl {
         }
       }
 
-      if (attachmentUrls.length) {
-        await tx.memoDocument.create({
-          data: {
-            companyId, category: 'purchase_bill', referenceId: created.id, dateAd, dateBs,
-            title: `Purchase Bill - ${created.vendorName} - ${orderNumber}`,
-            vendorName: created.vendorName, vendorContact: created.vendorContact,
-            documentUrl: attachmentUrls[0], attachments: attachmentUrls,
-          },
-        });
-      }
+      // The vendor's bill: Memo → Purchase Bills (a fixed asset's bill says which asset).
+      await fileBillMemoTx(tx, companyId, 'purchase', {
+        id: created.id, number: orderNumber, partyName: created.vendorName, partyContact: created.vendorContact,
+        partyPan: created.vendorPanVat, amount: Number(created.totalAmount), dateAd, dateBs,
+        vendorBillNumber: created.vendorBillNumber, assetName: isFixedAsset ? items[0]?.description : null,
+      }, attachmentUrls);
 
       // Ledger in the same transaction — all or nothing with the purchase:
       // DR Purchases / CR Accounts Payable, then (if paid now) DR Accounts Payable / CR Cash|Bank.
@@ -351,6 +348,14 @@ export class PurchaseServiceImpl {
         ...(payment.attachments?.length ? { attachments: payment.attachments } : {}),
       },
     });
+    // Proof given with a payment on this one bill: Memo → Supporting Documents.
+    // (Transactions files its own, once for the whole payment.)
+    if (!opts.groupId) {
+      await filePaymentProofMemoTx(tx, companyId, 'purchase', {
+        billId: purchaseOrderId, billNumber: bill.orderNumber, partyName: bill.vendorName,
+        amount: Number(p.amount), dateAd: payment.dateAd, notes: payment.notes,
+      }, payment.attachments ?? []);
+    }
 
     // Paid by cheque: tracked until it clears (Cheques page); a bounce undoes this payment.
     if (payment.paymentMethod === 'CHEQUE' && !opts.skipCheque) {
@@ -451,6 +456,7 @@ export class PurchaseServiceImpl {
         }
       }
       await tx.purchaseOrder.update({ where: { id }, data: { deletedAt: new Date() } });
+      await binBillMemosTx(tx, companyId, id, true);
     });
     await notifyLowStock(this.notifications, companyId, moves);
   }

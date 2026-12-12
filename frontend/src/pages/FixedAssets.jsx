@@ -15,13 +15,14 @@ import { BankAccountSelect, useBankAccounts } from '../components/shared/BankAcc
 import { apiErrorMessage, buildPayNow, round2, validatePayNow } from '@/lib/bills';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { cn } from '@/lib/utils';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
 
 const npr = (n) => `NPR ${round2(n).toLocaleString('en-IN')}`;
 const localToday = () => new Date().toLocaleDateString('en-CA');
 const day = (d) => (d ? String(d).slice(0, 10) : '');
 const VAT = 0.13;
 const CATEGORIES = ['Computers', 'Furniture', 'Vehicles', 'Machinery', 'Building', 'Other'];
-const EMPTY = { assetName: '', category: 'Computers', assetCode: '', purchaseDateAd: localToday(), vendorName: '', vendorBillNumber: '', cost: '', isVat: true, usefulLifeYears: '5', salvageValue: '', notes: '', pay: EMPTY_PAY_NOW };
+const EMPTY = { assetName: '', category: 'Computers', assetCode: '', purchaseDateAd: localToday(), vendorName: '', vendorBillNumber: '', cost: '', isVat: true, usefulLifeYears: '5', salvageValue: '', notes: '', attachments: [], pay: EMPTY_PAY_NOW };
 
 // Things JBL owns and uses for years (computers, shelves, a bike…). Bought
 // through a purchase bill (vendor, VAT, udharo / paid), their cost is spread
@@ -95,6 +96,7 @@ export default function FixedAssets() {
         cost, isVat: form.isVat, usefulLifeYears: Number(form.usefulLifeYears), salvageValue: Number(form.salvageValue) || 0,
         ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
         payment: buildPayNow(form.pay),
+        ...(form.attachments.length ? { attachments: form.attachments } : {}),
       }, { idempotencyKey: saveKey.key });
       saveKey.renew();
       toast.success(t('assets.saved', { defaultValue: 'Fixed asset saved — its purchase bill is in Purchases' }));
@@ -350,6 +352,15 @@ export default function FixedAssets() {
                 {t('assets.yearlyHint', { amount: npr(yearly), defaultValue: 'Depreciation: about {{amount}} a year (straight-line).' })}
               </p>
             )}
+          </div>
+          <div>
+            <Label className="text-xs">{t('purchase.vendorBill', { defaultValue: "Vendor's bill / invoice" })}</Label>
+            <FileAttachmentZone
+              files={form.attachments}
+              onChange={(files) => setForm((f) => ({ ...f, attachments: files }))}
+              label={t('assets.vendorBillLabel', { defaultValue: "Attach the vendor's bill (photo or PDF) — also filed in Memo → Purchase Bills" })}
+              className="mt-1"
+            />
           </div>
           {cost > 0 && (
             <>
