@@ -5,6 +5,8 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { adToBs } from '@easy-books/shared';
 import { daysUntil, nepalToday } from '../../../core/utils/bills-due';
 import { nepalDay } from '../../../core/utils/bills-due';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { fileGuaranteeMemoTx } from '../../../core/utils/memo-filing';
 
 type Tx = Prisma.TransactionClient;
 type Bg = Prisma.BankGuaranteeGetPayload<object>;
@@ -44,8 +46,9 @@ export class BankGuaranteeServiceImpl {
   async create(companyId: string, data: {
     direction?: 'GIVEN' | 'RECEIVED'; kind?: string | null; bgNumber: string; partyName: string; bankName?: string | null;
     bankAccountId?: string | null; amount: number; marginAmount?: number; commission?: number;
-    issuedDateAd: string; expiryDateAd: string; purpose?: string | null; notes?: string | null;
+    issuedDateAd: string; expiryDateAd: string; purpose?: string | null; notes?: string | null; attachments?: unknown;
   }) {
+    const certificate = billAttachmentUrls(companyId, data.attachments);
     const direction = data.direction ?? 'GIVEN';
     const given = direction === 'GIVEN';
     const issuedDate = new Date(data.issuedDateAd);
@@ -71,23 +74,40 @@ export class BankGuaranteeServiceImpl {
           issuedDateAd: issuedDate, issuedDateBs: adToBs(issuedDate),
           expiryDateAd: expiryDate, expiryDateBs: adToBs(expiryDate),
           purpose: data.purpose, notes: data.notes, status: 'ACTIVE',
+          ...(certificate.length ? { attachments: certificate } : {}),
         },
       });
+      await fileGuaranteeMemoTx(tx, companyId, { ...bg, amount: Number(bg.amount), issuedDateAd: issuedDate }, certificate);
       await this.post(tx, companyId, bg, { type: 'ISSUE', date: issuedDate, commission });
       return bg;
     });
   }
 
   // Details only — never the amount, the bank or the company.
-  async update(id: string, companyId: string, data: { bgNumber?: string; partyName?: string; kind?: string | null; purpose?: string | null; notes?: string | null; status?: string }) {
-    const { status, ...details } = data;
+  async update(id: string, companyId: string, data: { bgNumber?: string; partyName?: string; kind?: string | null; purpose?: string | null; notes?: string | null; status?: string; attachments?: unknown }) {
+    const { status, attachments, ...details } = data;
+    // Only the certificate: allowed whatever the status (it is the record).
+    if (attachments !== undefined && !status && !Object.values(details).some((v) => v !== undefined)) return this.setCertificate(id, companyId, attachments);
     if (status === 'RELEASED' || status === 'EXPIRED') return this.close(id, companyId, status);
     if (status === 'CLAIMED') {
       const bg = await this.active(this.prisma, id, companyId);
       return this.claim(id, companyId, { amount: Number(bg.amount) });
     }
     await this.active(this.prisma, id, companyId);
+    if (attachments !== undefined) await this.setCertificate(id, companyId, attachments);
     return this.prisma.bankGuarantee.update({ where: { id }, data: details });
+  }
+
+  // Add, replace or (with []) remove the certificate; its Memo entry follows.
+  private async setCertificate(id: string, companyId: string, attachments: unknown) {
+    const certificate = billAttachmentUrls(companyId, attachments);
+    return this.prisma.$transaction(async (tx) => {
+      const bg = await tx.bankGuarantee.findFirst({ where: { id, companyId } });
+      if (!bg) throw new NotFoundException('Bank guarantee not found');
+      const updated = await tx.bankGuarantee.update({ where: { id }, data: { attachments: certificate.length ? certificate : Prisma.DbNull } });
+      await fileGuaranteeMemoTx(tx, companyId, { ...bg, amount: Number(bg.amount) }, certificate);
+      return updated;
+    });
   }
 
   // The bank extends it: a new expiry date (and usually a fee).

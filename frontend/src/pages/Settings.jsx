@@ -1148,8 +1148,18 @@ export default function Settings() {
     }
   }
 
+  // A bill can be refused (stock sold since, quotation billed again…): say why.
+  const binError = (err) => err?.response?.data?.message || err?.message || t('settings.restoreFailed', { defaultValue: 'Could not restore it.' });
+  function reportSkipped(res) {
+    const skipped = res?.data?.skipped || [];
+    if (skipped.length) toast.error(t('settings.restoreSkipped', { count: skipped.length, defaultValue: '{{count}} item(s) could not be restored' }), { description: skipped.map((s) => s.reason).join(' · '), duration: 10000 });
+  }
   async function restoreItem(id, type) {
-    await recycleBinApi.restore(id, type, activeCompanyId);
+    try {
+      await recycleBinApi.restore(id, type, activeCompanyId);
+    } catch (err) {
+      toast.error(binError(err), { duration: 10000 });
+    }
     loadBinItems();
   }
 
@@ -1192,7 +1202,7 @@ export default function Settings() {
     setBinSelected(s => ({ ...s, ...Object.fromEntries(items.map(i => [`${type}:${i.id}`, !allOn])) }));
   }
   async function restoreSelected() {
-    await recycleBinApi.restoreMany(activeCompanyId, binSelectedItems);
+    try { reportSkipped(await recycleBinApi.restoreMany(activeCompanyId, binSelectedItems)); } catch (err) { toast.error(binError(err)); }
     loadBinItems();
   }
   async function deleteSelected() {
@@ -1202,7 +1212,7 @@ export default function Settings() {
   }
   async function restoreAllBin() {
     if (!confirm(t('settings.confirmRestoreAll', { defaultValue: 'Restore every item in the recycle bin?' }))) return;
-    await recycleBinApi.restoreAll(activeCompanyId);
+    try { reportSkipped(await recycleBinApi.restoreAll(activeCompanyId)); } catch (err) { toast.error(binError(err)); }
     loadBinItems();
   }
 

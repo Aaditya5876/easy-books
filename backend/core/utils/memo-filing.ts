@@ -55,6 +55,28 @@ export function filePaymentProofMemoTx(tx: Tx, companyId: string, kind: 'purchas
   });
 }
 
+// A bank guarantee's certificate: Memo → Supporting Documents (Certificate).
+// Changing the certificate later replaces its Memo entry.
+export async function fileGuaranteeMemoTx(tx: Tx, companyId: string, bg: {
+  id: string; bgNumber: string; partyName: string; direction: string; amount: number; issuedDateAd: Date; purpose?: string | null;
+}, attachments: string[]) {
+  await tx.memoDocument.updateMany({ where: { companyId, category: 'supporting_doc', referenceId: bg.id, deletedAt: null }, data: { deletedAt: new Date() } });
+  if (!attachments.length) return null;
+  const given = bg.direction === 'GIVEN';
+  return tx.memoDocument.create({
+    data: {
+      companyId, category: 'supporting_doc', docType: 'certificate', referenceId: bg.id,
+      dateAd: bg.issuedDateAd, dateBs: adToBs(bg.issuedDateAd),
+      title: `Bank guarantee ${bg.bgNumber} — ${bg.partyName}`,
+      linkedReference: `BG ${bg.bgNumber}`.slice(0, 190),
+      description: `${given ? 'Given to' : 'Received from'} ${bg.partyName} — ${npr(bg.amount)}${bg.purpose ? ` — ${bg.purpose}` : ''}`,
+      amount: bg.amount,
+      ...(given ? { clientName: bg.partyName } : { vendorName: bg.partyName }),
+      documentUrl: attachments[0], attachments,
+    },
+  });
+}
+
 // The bill was deleted (to the Recycle Bin) or restored: its papers follow it.
 export function binBillMemosTx(tx: Tx, companyId: string, billId: string, deleted: boolean) {
   return tx.memoDocument.updateMany({

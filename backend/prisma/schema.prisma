@@ -808,6 +808,8 @@ model BankGuarantee {
   closedAt      DateTime?
   // Last expiry reminder sent: 30 | 15 | 7 | EXPIRED (each sent once).
   reminderStage String?
+  // The guarantee certificate (photo / PDF): this company's /uploads/ paths; also in Memo → Supporting Documents.
+  attachments   Json?
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
 
