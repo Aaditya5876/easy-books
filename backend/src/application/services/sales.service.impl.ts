@@ -12,6 +12,7 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
@@ -251,16 +252,11 @@ export class SalesServiceImpl {
         }
       }
 
-      if (attachmentUrls.length) {
-        await tx.memoDocument.create({
-          data: {
-            companyId, category: 'sales_bill', referenceId: created.id, dateAd, dateBs,
-            title: `Sales Bill - ${created.clientName} - ${invoiceNumber}`,
-            clientName: created.clientName, clientContact: created.clientContact, clientAddress: created.clientAddress,
-            documentUrl: attachmentUrls[0], attachments: attachmentUrls,
-          },
-        });
-      }
+      // Files attached to the bill: Memo → Sales Bills.
+      await fileBillMemoTx(tx, companyId, 'sales', {
+        id: created.id, number: invoiceNumber, partyName: created.clientName, partyContact: created.clientContact,
+        amount: Number(created.totalAmount), dateAd, dateBs,
+      }, attachmentUrls);
 
       // Export costs we paid to others (freight, insurance, fees…), each from cash or its bank.
       for (const c of trade?.charges ?? []) {
@@ -371,6 +367,14 @@ export class SalesServiceImpl {
         ...(payment.attachments?.length ? { attachments: payment.attachments } : {}),
       },
     });
+    // Proof given with a payment on this one bill: Memo → Supporting Documents.
+    // (Transactions files its own, once for the whole payment.)
+    if (!opts.groupId) {
+      await filePaymentProofMemoTx(tx, companyId, 'sales', {
+        billId: salesOrderId, billNumber: bill.invoiceNumber, partyName: bill.clientName,
+        amount: Number(p.amount), dateAd: payment.dateAd, notes: payment.notes,
+      }, payment.attachments ?? []);
+    }
 
     // Paid by cheque: tracked until it clears (Cheques page); a bounce undoes this payment.
     if (payment.paymentMethod === 'CHEQUE' && !opts.skipCheque) {
@@ -456,6 +460,7 @@ export class SalesServiceImpl {
         }
       }
       await tx.salesOrder.update({ where: { id }, data: { deletedAt: new Date() } });
+      await binBillMemosTx(tx, companyId, id, true);
       // A bill made from a quotation: the quotation is open again, to bill anew.
       // (Older ones are found by the "Converted from Quotation #…" note.)
       const fromQuote = order.notes?.match(/^Converted from Quotation #(.+)$/)?.[1];

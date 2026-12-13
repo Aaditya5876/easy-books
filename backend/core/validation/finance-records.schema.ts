@@ -26,6 +26,8 @@ export const CreateBankGuaranteeSchema = z.object({
   expiryDateAd: date,
   purpose: optionalText(),
   notes: optionalText(),
+  // The guarantee certificate (photo / PDF).
+  attachments: z.unknown().optional(),
 }).refine((d) => Date.parse(d.expiryDateAd) >= Date.parse(d.issuedDateAd), {
   message: 'must be on or after the issue date', path: ['expiryDateAd'],
 }).refine((d) => (d.marginAmount ?? 0) <= d.amount, {
@@ -41,6 +43,8 @@ export const UpdateBankGuaranteeSchema = z.object({
   notes: optionalText(),
   // Older clients closed a guarantee by setting its status.
   status: z.enum(['RELEASED', 'EXPIRED', 'CLAIMED']).optional(),
+  // The certificate: can be added or changed at any time, even after it ends.
+  attachments: z.unknown().optional(),
 }); // anything else (amount, companyId…) is dropped, never saved
 
 export const ExtendBankGuaranteeSchema = z.object({
@@ -83,6 +87,8 @@ export const CreateFixedAssetSchema = z.object({
   vendorId: z.string().uuid().optional().nullable(),
   vendorBillNumber: optionalText(60),
   payment: z.unknown().optional(),
+  // The vendor's bill (photo / PDF): kept on the purchase bill and in Memo → Purchase Bills.
+  attachments: z.unknown().optional(),
   // Older screens: CASH / BANK = paid now, CREDIT = udharo.
   paymentMethod: z.enum(['CASH', 'BANK', 'CREDIT']).optional(),
   notes: optionalText(),

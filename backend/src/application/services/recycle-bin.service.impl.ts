@@ -1,6 +1,10 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { confirmPassword } from '../../../core/utils/password-confirm';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { binBillMemosTx } from '../../../core/utils/memo-filing';
+import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
+import { LedgerPostingService } from './ledger-posting.service';
+import { NotificationServiceImpl } from './notification.service.impl';
 
 export type RecycleBinItemType =
   | 'client' | 'vendor' | 'employee' | 'inventory'
@@ -8,7 +12,11 @@ export type RecycleBinItemType =
 
 @Injectable()
 export class RecycleBinServiceImpl {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ledgerPosting: LedgerPostingService,
+    private readonly notifications: NotificationServiceImpl,
+  ) {}
 
   // Same check + lockout as login (5 wrong → 15 min); throws 403 when wrong.
   async verifyPassword(userId: string, password: string): Promise<boolean> {
@@ -41,8 +49,9 @@ export class RecycleBinServiceImpl {
       case 'vendor':    return this.prisma.vendor.update({ where: { id }, data });
       case 'employee':  return this.prisma.employee.update({ where: { id }, data });
       case 'inventory': return this.prisma.inventoryItem.update({ where: { id }, data });
-      case 'sales':     return this.prisma.salesOrder.update({ where: { id }, data });
-      case 'purchase':  return this.prisma.purchaseOrder.update({ where: { id }, data });
+      // A bill comes back whole: its ledger entries, its stock and its Memo papers.
+      case 'sales':     return this.restoreSale(id, companyId);
+      case 'purchase':  return this.restorePurchase(id, companyId);
       case 'task':      return this.prisma.task.update({ where: { id }, data });
       case 'memo':      return this.prisma.memoDocument.update({ where: { id }, data });
       default: throw new BadRequestException('Unknown item type');
@@ -110,9 +119,14 @@ export class RecycleBinServiceImpl {
     return { success: true };
   }
 
+  // Each one on its own: one that can't come back is listed in `skipped`.
   async restoreMany(companyId: string, items: RecycleBinRef[]) {
-    for (const { id, type } of items) await this.restore(id, type, companyId);
-    return { count: items.length };
+    let count = 0;
+    const skipped: { type: RecycleBinItemType; id: string; reason: string }[] = [];
+    for (const { id, type } of items) {
+      try { await this.restore(id, type, companyId); count++; } catch (e) { skipped.push({ type, id, reason: e instanceof Error ? e.message : String(e) }); }
+    }
+    return { count, skipped };
   }
 
   async deleteMany(companyId: string, items: RecycleBinRef[]) {
@@ -120,6 +134,10 @@ export class RecycleBinServiceImpl {
     return { count: items.length };
   }
 
+  // Everything back. Clients, vendors and items first (bills need them); then
+  // each bill one by one, the same as restoring it alone — a bill that can't
+  // come back (stock already sold, quotation billed again…) stays in the bin
+  // and is listed in `skipped` with the reason.
   async restoreAll(companyId: string) {
     const where = { companyId, deletedAt: { not: null } } as any;
     const data = { deletedAt: null };
@@ -128,12 +146,87 @@ export class RecycleBinServiceImpl {
       this.prisma.vendor.updateMany({ where, data }),
       this.prisma.employee.updateMany({ where, data }),
       this.prisma.inventoryItem.updateMany({ where, data }),
-      this.prisma.salesOrder.updateMany({ where, data }),
-      this.prisma.purchaseOrder.updateMany({ where, data }),
       this.prisma.task.updateMany({ where, data }),
-      this.prisma.memoDocument.updateMany({ where, data }),
     ]);
-    return { count: counts.reduce((s, c) => s + c.count, 0) };
+    let count = counts.reduce((s, c) => s + c.count, 0);
+    const skipped: { type: RecycleBinItemType; id: string; number: string; reason: string }[] = [];
+    const bills = [
+      ...(await this.prisma.purchaseOrder.findMany({ where, select: { id: true, orderNumber: true }, orderBy: { dateAd: 'asc' } })).map((b) => ({ type: 'purchase' as const, id: b.id, number: b.orderNumber })),
+      ...(await this.prisma.salesOrder.findMany({ where, select: { id: true, invoiceNumber: true }, orderBy: { dateAd: 'asc' } })).map((b) => ({ type: 'sales' as const, id: b.id, number: b.invoiceNumber })),
+    ];
+    for (const b of bills) {
+      try {
+        await (b.type === 'sales' ? this.restoreSale(b.id, companyId) : this.restorePurchase(b.id, companyId));
+        count++;
+      } catch (e) {
+        skipped.push({ ...b, reason: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    // Papers left in the bin that no bill is waiting for.
+    count += (await this.prisma.memoDocument.updateMany({ where, data })).count;
+    return { count, skipped };
+  }
+
+  // A deleted sales bill back as it was: stock goes out again (refused if it
+  // has been sold since), its ledger entries are booked again, its Memo papers
+  // come back, and the quotation it was made from is billed again — unless that
+  // quotation has been billed anew meanwhile (it would be billed twice).
+  private async restoreSale(id: string, companyId: string) {
+    const order = await this.prisma.salesOrder.findFirst({ where: { id, companyId, deletedAt: { not: null } }, include: { items: true } });
+    if (!order) throw new NotFoundException('Item not found in recycle bin');
+    const quoteNo = order.notes?.match(/^Converted from Quotation #(.+)$/)?.[1];
+    const quote = quoteNo ? await this.prisma.quotation.findFirst({ where: { companyId, quotationNumber: quoteNo } }) : null;
+    if (quote?.status === 'CONVERTED' && quote.salesOrderId && quote.salesOrderId !== id) {
+      throw new BadRequestException(`Quotation ${quoteNo} has been billed again since — restoring ${order.invoiceNumber} would bill it twice`);
+    }
+    const restored = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.salesOrder.update({ where: { id }, data: { deletedAt: null } });
+      for (const item of order.items) {
+        if (item.inventoryItemId) {
+          await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: -Number(item.quantity), label: item.description,
+            reason: `Sale #${order.invoiceNumber} restored`,
+          }).catch((e) => {
+            throw e instanceof BadRequestException
+              ? new BadRequestException(`${order.invoiceNumber} can't be restored: ${e.message} — it was sold after this bill was deleted`)
+              : e;
+          });
+        }
+      }
+      await this.ledgerPosting.postSalesOrder(companyId, id, tx);
+      await binBillMemosTx(tx, companyId, id, false);
+      if (quote && quote.status === 'ACTIVE') {
+        await tx.quotation.update({ where: { id: quote.id }, data: { status: 'CONVERTED', remark: 'BILLED', salesOrderId: id } });
+      }
+      return updated;
+    }, { timeout: 15000 });
+    return restored;
+  }
+
+  // A deleted purchase bill back as it was: stock comes in again, its ledger
+  // entries are booked again and its Memo papers come back. A fixed asset's
+  // bill is not restored alone (the asset was deleted with it): add the asset again.
+  private async restorePurchase(id: string, companyId: string) {
+    const order = await this.prisma.purchaseOrder.findFirst({ where: { id, companyId, deletedAt: { not: null } }, include: { items: true } });
+    if (!order) throw new NotFoundException('Item not found in recycle bin');
+    if (order.isFixedAsset) throw new BadRequestException(`${order.orderNumber} was a fixed asset's bill — add the asset again in Fixed Assets instead`);
+    const moves: (StockMove | null)[] = [];
+    const restored = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.purchaseOrder.update({ where: { id }, data: { deletedAt: null } });
+      for (const item of order.items) {
+        if (item.inventoryItemId) {
+          moves.push(await moveStockTx(tx, companyId, {
+            itemId: item.inventoryItemId, change: Number(item.quantity), label: item.description,
+            reason: `Purchase #${order.orderNumber} restored`,
+          }));
+        }
+      }
+      await this.ledgerPosting.postPurchaseOrder(companyId, id, tx);
+      await binBillMemosTx(tx, companyId, id, false);
+      return updated;
+    }, { timeout: 15000 });
+    await notifyLowStock(this.notifications, companyId, moves);
+    return restored;
   }
 
   async getSettings(companyId: string) {

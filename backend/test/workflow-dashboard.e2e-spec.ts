@@ -300,7 +300,7 @@ describe('Workflow, dashboard overview, recycle bin', () => {
       const [a, b, c] = [await del('Bin A'), await del('Bin B'), await del('Bin C')];
       const restored = await admin.post('/api/v1/recycle-bin/restore-many', { items: [{ id: a, type: 'task' }, { id: b, type: 'task' }] });
       expect(restored.status).toBe(201);
-      expect(restored.body).toEqual({ count: 2 });
+      expect(restored.body).toEqual({ count: 2, skipped: [] });
       expect((await ctx.prisma.task.findUnique({ where: { id: a } }))!.deletedAt).toBeNull();
       expect((await admin.post('/api/v1/recycle-bin/delete-many', { items: [{ id: c, type: 'task' }] })).body).toEqual({ count: 1 });
       expect(await ctx.prisma.task.findUnique({ where: { id: c } })).toBeNull();

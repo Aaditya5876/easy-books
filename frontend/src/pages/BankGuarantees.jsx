@@ -14,12 +14,15 @@ import { BankAccountSelect, useBankAccounts } from '../components/shared/BankAcc
 import { apiErrorMessage, round2 } from '@/lib/bills';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { cn } from '@/lib/utils';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
+import { fileUrl } from '@/lib/fileUrl';
+import { Paperclip } from 'lucide-react';
 
 const npr = (n) => `NPR ${round2(n).toLocaleString('en-IN')}`;
 const localToday = () => new Date().toLocaleDateString('en-CA');
 const day = (d) => (d ? String(d).slice(0, 10) : '');
 const KINDS = ['BID', 'PERFORMANCE', 'ADVANCE', 'OTHER'];
-const EMPTY = { bgNumber: '', partyName: '', kind: 'PERFORMANCE', bankAccountId: '', bankName: '', amount: '', marginAmount: '', commission: '', issuedDateAd: localToday(), expiryDateAd: '', purpose: '' };
+const EMPTY = { bgNumber: '', partyName: '', kind: 'PERFORMANCE', bankAccountId: '', bankName: '', amount: '', marginAmount: '', commission: '', issuedDateAd: localToday(), expiryDateAd: '', purpose: '', attachments: [] };
 
 const STATUS_STYLE = {
   ACTIVE: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300',
@@ -44,6 +47,8 @@ export default function BankGuarantees() {
   const [actionForm, setActionForm] = useState({ expiryDateAd: '', commission: '', amount: '', bankAccountId: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // The certificate of one guarantee: { bg, files } while its dialog is open.
+  const [cert, setCert] = useState(null);
 
   const { data: list = [], isLoading } = useQuery({
     queryKey: ['bank-guarantees'],
@@ -93,6 +98,7 @@ export default function BankGuarantees() {
         direction: tab, kind: form.kind, bgNumber: form.bgNumber.trim(), partyName: form.partyName.trim(), amount,
         issuedDateAd: form.issuedDateAd, expiryDateAd: form.expiryDateAd,
         ...(form.purpose.trim() ? { purpose: form.purpose.trim() } : {}),
+        ...(form.attachments.length ? { attachments: form.attachments.map((f) => f.url) } : {}),
         ...(given
           ? { marginAmount: margin, commission: Number(form.commission || 0), ...(form.bankAccountId ? { bankAccountId: form.bankAccountId } : {}) }
           : { bankName: form.bankName.trim() }),
@@ -103,6 +109,20 @@ export default function BankGuarantees() {
       refresh();
     } catch (err) {
       setError(apiErrorMessage(err, t('bg.saveFailed', { defaultValue: 'Could not save the guarantee' })));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveCertificate() {
+    setSaving(true);
+    try {
+      await bankGuaranteeApi.update(cert.bg.id, { attachments: cert.files.map((f) => f.url) });
+      toast.success(t('bg.certSaved', { defaultValue: 'Certificate saved — also in Memo → Supporting Documents' }));
+      setCert(null);
+      refresh();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, t('bg.certFailed', { defaultValue: 'Could not save the certificate' })));
     } finally {
       setSaving(false);
     }
@@ -228,7 +248,20 @@ export default function BankGuarantees() {
               const soon = isActive && b.daysLeft >= 0 && b.daysLeft <= 30;
               return (
                 <tr key={b.id} className={late ? 'bg-red-50/60 dark:bg-red-950/20' : soon ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}>
-                  <td className="px-3 py-2 font-mono text-xs">{b.bgNumber}</td>
+                  <td className="px-3 py-2 font-mono text-xs">
+                    {b.bgNumber}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 font-sans">
+                      {(b.attachments || []).map((u, i) => (
+                        <a key={u} href={fileUrl(u)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-[11px] text-primary hover:underline">
+                          <Paperclip className="h-3 w-3" />{t('bg.certificate', { defaultValue: 'Certificate' })}{b.attachments.length > 1 ? ` ${i + 1}` : ''}
+                        </a>
+                      ))}
+                      <button type="button" className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                        onClick={() => setCert({ bg: b, files: (b.attachments || []).map((url) => ({ url, originalName: t('bg.certificate', { defaultValue: 'Certificate' }) })) })}>
+                        {b.attachments?.length ? t('bg.certChange', { defaultValue: 'Change' }) : t('bg.certAttach', { defaultValue: '+ Certificate' })}
+                      </button>
+                    </div>
+                  </td>
                   <td className="px-3 py-2 font-medium">{b.partyName}{b.purpose && <div className="text-[11px] font-normal text-muted-foreground">{b.purpose}</div>}</td>
                   <td className="px-3 py-2 text-xs">{kindLabel(b.kind)}</td>
                   <td className="px-3 py-2 text-xs">
@@ -338,6 +371,15 @@ export default function BankGuarantees() {
               <Label className="text-xs">{t('bg.purpose', { defaultValue: 'For (tender / contract)' })}</Label>
               <Input className="h-8 text-sm" value={form.purpose} onChange={(e) => setForm({ ...form, purpose: e.target.value })} />
             </div>
+            <div className="col-span-2">
+              <Label className="text-xs">{t('bg.certificateLabel', { defaultValue: 'Guarantee certificate' })}</Label>
+              <FileAttachmentZone
+                files={form.attachments}
+                onChange={(files) => setForm((f) => ({ ...f, attachments: files }))}
+                label={t('bg.certificateHint', { defaultValue: 'Photo or PDF of the certificate from the bank — also filed in Memo → Supporting Documents' })}
+                className="mt-1"
+              />
+            </div>
           </div>
           {given && Number(form.marginAmount) + Number(form.commission) > 0 && (
             <p className="text-xs text-muted-foreground">
@@ -349,6 +391,25 @@ export default function BankGuarantees() {
             <Button variant="outline" onClick={() => setAdding(false)}>{t('bg.cancel', { defaultValue: 'Cancel' })}</Button>
             <Button onClick={saveNew} disabled={saving}>{saving ? t('bg.saving', { defaultValue: 'Saving…' }) : t('bg.save', { defaultValue: 'Save' })}</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* The certificate: add, change or remove at any time */}
+      <Dialog open={!!cert} onOpenChange={(o) => { if (!o) setCert(null); }}>
+        <DialogContent className="max-w-md">
+          {cert && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t('bg.certificateLabel', { defaultValue: 'Guarantee certificate' })} — {cert.bg.bgNumber}</DialogTitle>
+                <DialogDescription>{t('bg.certDesc', { defaultValue: 'Photo or PDF of the certificate from the bank. It is also filed in Memo → Supporting Documents.' })}</DialogDescription>
+              </DialogHeader>
+              <FileAttachmentZone files={cert.files} onChange={(files) => setCert((c) => ({ ...c, files }))} label={t('bg.certificateHintShort', { defaultValue: 'Attach the certificate (photo or PDF)' })} />
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setCert(null)}>{t('bg.cancel', { defaultValue: 'Cancel' })}</Button>
+                <Button onClick={saveCertificate} disabled={saving}>{saving ? t('bg.saving', { defaultValue: 'Saving…' }) : t('bg.save', { defaultValue: 'Save' })}</Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

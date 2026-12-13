@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { memoParty, memoRef } from '@/lib/memoRefs';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { api } from '@/api/adapter';
@@ -234,8 +235,8 @@ export default function Memo() {
     if (d.category !== activeTab) return false;
     const hay = `${d.client_name} ${d.vendor_name} ${d.description}`.toLowerCase();
     if (!hay.includes(search.toLowerCase())) return false;
-    if (colFilters.client_name  && !(d.client_name || '').toLowerCase().includes(colFilters.client_name.toLowerCase())) return false;
-    if (colFilters.reference_id && !(d.reference_id || '').toLowerCase().includes(colFilters.reference_id.toLowerCase())) return false;
+    if (colFilters.client_name  && !memoParty(d).toLowerCase().includes(colFilters.client_name.toLowerCase())) return false;
+    if (colFilters.reference_id && !memoRef(d).toLowerCase().includes(colFilters.reference_id.toLowerCase())) return false;
     if (colFilters.status       && !(d.status || '').toLowerCase().includes(colFilters.status.toLowerCase())) return false;
     return true;
   });
@@ -250,13 +251,13 @@ export default function Memo() {
     )},
     { key: 'reference_id', label: t('memo.colReferenceNo', { defaultValue: 'Reference #' }),
       filterValue: colFilters.reference_id, onFilterChange: v => setCol('reference_id', v),
-      render: (row) => <span className="text-sm font-mono">{row.reference_id || '-'}</span> },
+      render: (row) => <span className="text-sm font-mono">{memoRef(row) || '-'}</span> },
     { key: 'client_name', label: t('memo.colClient', { defaultValue: 'Client' }),
       filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v),
       render: (row) => <span className="font-medium">{row.client_name}</span> },
     { key: 'client_contact', label: t('memo.colContact', { defaultValue: 'Contact' }) },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
-      render: (row) => <span className="font-mono">{row.amount ? `NPR ${row.amount.toLocaleString()}` : '-'}</span> },
+      render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
     { key: 'status', label: t('memo.colRemark', { defaultValue: 'Remark' }),
       filterValue: colFilters.status, onFilterChange: v => setCol('status', v),
       filterPlaceholder: t('memo.filterRemarkPlaceholder', { defaultValue: 'e.g. Quoted' }),
@@ -286,7 +287,7 @@ export default function Memo() {
     )},
     { key: 'reference_id', label: t('memo.colBillNo', { defaultValue: 'Bill #' }),
       filterValue: colFilters.reference_id, onFilterChange: v => setCol('reference_id', v),
-      render: (row) => <span className="text-sm font-mono">{row.reference_id || '-'}</span> },
+      render: (row) => <span className="text-sm font-mono">{memoRef(row) || '-'}</span> },
     { key: 'vendor_name', label: t('memo.colVendor', { defaultValue: 'Vendor' }),
       filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v),
       render: (row) => <span className="font-medium">{row.vendor_name || '-'}</span> },
@@ -295,7 +296,7 @@ export default function Memo() {
     { key: 'vendor_pan', label: t('memo.colPan', { defaultValue: 'PAN' }),
       render: (row) => <span className="font-mono">{row.vendor_pan || '-'}</span> },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
-      render: (row) => <span className="font-mono">{row.amount ? `NPR ${row.amount.toLocaleString()}` : '-'}</span> },
+      render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
     { key: 'document_url', label: t('memo.colDocument', { defaultValue: 'Document' }),
       render: (row) => row.document_url ? (
         <a href={fileUrl(row.document_url)} target="_blank" rel="noopener noreferrer"
@@ -311,13 +312,13 @@ export default function Memo() {
     )},
     { key: 'reference_id', label: t('memo.colInvoiceNo', { defaultValue: 'Invoice #' }),
       filterValue: colFilters.reference_id, onFilterChange: v => setCol('reference_id', v),
-      render: (row) => <span className="text-sm font-mono">{row.reference_id || '-'}</span> },
+      render: (row) => <span className="text-sm font-mono">{memoRef(row) || '-'}</span> },
     { key: 'client_name', label: t('memo.colClient', { defaultValue: 'Client' }),
       filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v),
       render: (row) => <span className="font-medium">{row.client_name}</span> },
     { key: 'client_contact', label: t('memo.colContact', { defaultValue: 'Contact' }) },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
-      render: (row) => <span className="font-mono">{row.amount ? `NPR ${row.amount.toLocaleString()}` : '-'}</span> },
+      render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
     { key: 'document_url', label: t('memo.colDocument', { defaultValue: 'Document' }),
       render: (row) => row.document_url ? (
         <a href={fileUrl(row.document_url)} target="_blank" rel="noopener noreferrer"
@@ -355,7 +356,7 @@ export default function Memo() {
     { key: 'description', label: t('memo.colDescription', { defaultValue: 'Description' }),
       render: (row) => <span className="text-sm truncate max-w-[200px] block">{row.description || '-'}</span> },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
-      render: (row) => <span className="font-mono">{row.amount ? `NPR ${row.amount.toLocaleString()}` : '-'}</span> },
+      render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
   ];
 
   const extraWorkColumns = [
@@ -370,7 +371,7 @@ export default function Memo() {
     { key: 'description', label: t('memo.colDescription', { defaultValue: 'Description' }),
       render: (row) => <span className="text-sm truncate max-w-[200px] block">{row.description || '-'}</span> },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
-      render: (row) => <span className="font-mono">{row.amount ? `NPR ${row.amount.toLocaleString()}` : '-'}</span> },
+      render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
   ];
 
   const supportingDocColumns = [
