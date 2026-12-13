@@ -12,7 +12,7 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
-import { binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
+import { billFilesById, binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
@@ -76,8 +76,9 @@ export class SalesServiceImpl {
     private readonly mail: MailService,
   ) {}
 
+  // Each bill with `billFiles`: the files filed in Memo (📎 on the list).
   async findAll(companyId: string, filters?: { status?: string; clientId?: string }) {
-    return this.prisma.salesOrder.findMany({
+    const bills = await this.prisma.salesOrder.findMany({
       where: {
         companyId,
         deletedAt: null,
@@ -87,6 +88,8 @@ export class SalesServiceImpl {
       include: { items: true, client: { select: { name: true, abbreviation: true, email: true, phone: true } } },
       orderBy: { createdAt: 'desc' },
     });
+    const files = await billFilesById(this.prisma, companyId, 'sales', bills.map((b) => b.id));
+    return bills.map((b) => ({ ...b, billFiles: files.get(b.id) ?? [] }));
   }
 
   async findOne(id: string, companyId: string) {

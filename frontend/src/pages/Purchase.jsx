@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { PaymentProofLinks } from '../components/shared/PaymentProof';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { getActiveCompanyId } from '@/lib/companyContext';
@@ -79,7 +80,15 @@ export default function Purchase() {
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [saving, setSaving] = useState(false);
   const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
-  const [paymentBillId, setPaymentBillId] = useState(null); // Record Payment / history dialog
+  const [paymentBillId, setPaymentBillId] = useState(null);
+  // ?open=<bill id> (from Memo): open that bill straight away.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const id = searchParams.get('open');
+    if (!id) return;
+    setPaymentBillId(id);
+    setSearchParams((p) => { p.delete('open'); return p; }, { replace: true });
+  }, [searchParams, setSearchParams]); // Record Payment / history dialog
   const UNITS = useCompanyUnits(); // this company's own unit list
   const workflowTasks = useWorkflowTasks();
   const saveKey = useIdempotencyKey(); // one key per purchase; reused if the save is retried
@@ -301,7 +310,7 @@ export default function Purchase() {
     )},
     { key: 'order_number', label: t('purchase.orderNumber', { defaultValue: 'Order #' }), filterValue: colFilters.order_number, onFilterChange: v => setCol('order_number', v), render: (row) => (
       <div>
-        <div>{row.order_number}</div>
+        <div className="flex items-center gap-1.5">{row.order_number}<PaymentProofLinks files={row.bill_files} title={t('purchase.viewVendorBill', { defaultValue: "View the vendor's bill" })} /></div>
         {row.vendor_bill_number && <div className="text-[11px] text-muted-foreground">{t('purchase.vendorBillShort', { no: row.vendor_bill_number, defaultValue: 'Invoice {{no}}' })}</div>}
       </div>
     )},

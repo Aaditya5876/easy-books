@@ -77,6 +77,21 @@ export async function fileGuaranteeMemoTx(tx: Tx, companyId: string, bg: {
   });
 }
 
+// The files filed for each bill (Purchase / Sales Bills in Memo), for the 📎
+// on the bill lists: bill id → file urls.
+export async function billFilesById(db: Pick<Prisma.TransactionClient, 'memoDocument'>, companyId: string, kind: 'purchase' | 'sales', billIds: string[]) {
+  const docs = billIds.length ? await db.memoDocument.findMany({
+    where: { companyId, category: kind === 'purchase' ? 'purchase_bill' : 'sales_bill', referenceId: { in: billIds }, deletedAt: null },
+    select: { referenceId: true, attachments: true, documentUrl: true },
+  }) : [];
+  const files = new Map<string, string[]>();
+  for (const d of docs) {
+    const urls = Array.isArray(d.attachments) ? (d.attachments as unknown[]).filter((u): u is string => typeof u === 'string') : d.documentUrl ? [d.documentUrl] : [];
+    files.set(d.referenceId!, [...(files.get(d.referenceId!) ?? []), ...urls]);
+  }
+  return files;
+}
+
 // The bill was deleted (to the Recycle Bin) or restored: its papers follow it.
 export function binBillMemosTx(tx: Tx, companyId: string, billId: string, deleted: boolean) {
   return tx.memoDocument.updateMany({
