@@ -2283,7 +2283,8 @@
     "vendorBillShort": "बीजक {{no}}",
     "sellPrice": "बिक्री मूल्य",
     "vendorBill": "विक्रेताको बिल / इन्भ्वाइस",
-    "vendorBillLabel": "विक्रेताको बिल / इन्भ्वाइस राख्नुहोस् (फोटो वा PDF)"
+    "vendorBillLabel": "विक्रेताको बिल / इन्भ्वाइस राख्नुहोस् (फोटो वा PDF)",
+    "viewVendorBill": "विक्रेताको बिल हेर्नुहोस्"
   },
   "sales": {
     "manualInvoice": "बीजक नम्बर आफैं राख्ने",
@@ -2399,7 +2400,8 @@
     "emailNotePlaceholder": "जस्तै: तपाईंको व्यापारका लागि धन्यवाद।",
     "emailHint": "बिल (सामान, भ्याट, जम्मा, प्राप्त र बाँकी) इमेलमै जान्छ। जवाफ तपाईंको कम्पनीको इमेलमा आउँछ।",
     "sending": "पठाउँदै…",
-    "send": "पठाउनुहोस्"
+    "send": "पठाउनुहोस्",
+    "viewAttached": "संलग्न फाइल हेर्नुहोस्"
   },
   "quotations": {
     "statusPending": "विचाराधीन",
@@ -2883,7 +2885,8 @@
     "optional": "(वैकल्पिक)",
     "viewAttachedFile": "संलग्न फाइल हेर्नुहोस्",
     "saveDocument": "कागजात सुरक्षित गर्नुहोस्",
-    "categoryLetters": "पत्रहरू"
+    "categoryLetters": "पत्रहरू",
+    "openBill": "बिल खोल्नुहोस् →"
   },
   "inventory": {
     "imagePreviewAlt": "पूर्वावलोकन",

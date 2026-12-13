@@ -9,6 +9,14 @@ export function memoRef(doc) {
   return UUID_RE.test(ref) ? '' : ref;
 }
 
+// A paper filed from a bill links back to it: the page that opens that bill.
+export function memoBillLink(doc) {
+  if (!UUID_RE.test(doc.reference_id || '')) return null;
+  if (doc.category === 'purchase_bill') return `/purchase?open=${doc.reference_id}`;
+  if (doc.category === 'sales_bill') return `/sales?open=${doc.reference_id}`;
+  return null;
+}
+
 // The name filter: the client on sales papers, the vendor on purchase papers.
 export function memoParty(doc) {
   return doc.client_name || doc.vendor_name || '';

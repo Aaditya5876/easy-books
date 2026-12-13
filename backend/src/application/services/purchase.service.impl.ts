@@ -9,7 +9,7 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
-import { binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
+import { billFilesById, binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
 import { Prisma } from '@prisma/client';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
@@ -78,8 +78,9 @@ export class PurchaseServiceImpl {
     private readonly notifications: NotificationServiceImpl,
   ) {}
 
+  // Each bill with `billFiles`: the vendor's bill filed in Memo (📎 on the list).
   async findAll(companyId: string, filters?: { status?: string; vendorId?: string }) {
-    return this.prisma.purchaseOrder.findMany({
+    const bills = await this.prisma.purchaseOrder.findMany({
       where: {
         companyId,
         deletedAt: null,
@@ -89,6 +90,8 @@ export class PurchaseServiceImpl {
       include: { items: true, vendor: { select: { name: true, abbreviation: true } } },
       orderBy: { createdAt: 'desc' },
     });
+    const files = await billFilesById(this.prisma, companyId, 'purchase', bills.map((b) => b.id));
+    return bills.map((b) => ({ ...b, billFiles: files.get(b.id) ?? [] }));
   }
 
   // Dashboard reminder: bills still to pay. Overdue (most overdue first),

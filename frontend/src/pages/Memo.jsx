@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { memoParty, memoRef } from '@/lib/memoRefs';
+import { memoBillLink, memoParty, memoRef } from '@/lib/memoRefs';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { api } from '@/api/adapter';
@@ -251,7 +252,16 @@ export default function Memo() {
     )},
     { key: 'reference_id', label: t('memo.colReferenceNo', { defaultValue: 'Reference #' }),
       filterValue: colFilters.reference_id, onFilterChange: v => setCol('reference_id', v),
-      render: (row) => <span className="text-sm font-mono">{memoRef(row) || '-'}</span> },
+      render: (row) => (
+        <div>
+          <span className="text-sm font-mono">{memoRef(row) || '-'}</span>
+          {memoBillLink(row) && (
+            <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline">
+              {t('memo.openBill', { defaultValue: 'Open the bill →' })}
+            </Link>
+          )}
+        </div>
+      ) },
     { key: 'client_name', label: t('memo.colClient', { defaultValue: 'Client' }),
       filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v),
       render: (row) => <span className="font-medium">{row.client_name}</span> },
@@ -287,7 +297,16 @@ export default function Memo() {
     )},
     { key: 'reference_id', label: t('memo.colBillNo', { defaultValue: 'Bill #' }),
       filterValue: colFilters.reference_id, onFilterChange: v => setCol('reference_id', v),
-      render: (row) => <span className="text-sm font-mono">{memoRef(row) || '-'}</span> },
+      render: (row) => (
+        <div>
+          <span className="text-sm font-mono">{memoRef(row) || '-'}</span>
+          {memoBillLink(row) && (
+            <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline">
+              {t('memo.openBill', { defaultValue: 'Open the bill →' })}
+            </Link>
+          )}
+        </div>
+      ) },
     { key: 'vendor_name', label: t('memo.colVendor', { defaultValue: 'Vendor' }),
       filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v),
       render: (row) => <span className="font-medium">{row.vendor_name || '-'}</span> },
@@ -312,7 +331,16 @@ export default function Memo() {
     )},
     { key: 'reference_id', label: t('memo.colInvoiceNo', { defaultValue: 'Invoice #' }),
       filterValue: colFilters.reference_id, onFilterChange: v => setCol('reference_id', v),
-      render: (row) => <span className="text-sm font-mono">{memoRef(row) || '-'}</span> },
+      render: (row) => (
+        <div>
+          <span className="text-sm font-mono">{memoRef(row) || '-'}</span>
+          {memoBillLink(row) && (
+            <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline">
+              {t('memo.openBill', { defaultValue: 'Open the bill →' })}
+            </Link>
+          )}
+        </div>
+      ) },
     { key: 'client_name', label: t('memo.colClient', { defaultValue: 'Client' }),
       filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v),
       render: (row) => <span className="font-medium">{row.client_name}</span> },

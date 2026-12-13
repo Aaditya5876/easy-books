@@ -36,6 +36,16 @@ describe('Memo filing', () => {
     expect(await memos(billId)).toHaveLength(0);
   });
 
+  it('the bill lists say which bills have their paper filed (📎)', async () => {
+    const withFile = await ok(admin.post('/api/v1/purchases', { dateAd: today, isVat: false, vendorName: 'Hari Traders', items: [{ description: 'Ink', quantity: 1, unitPrice: 300 }], attachments: [file(5)] }));
+    const without = await ok(admin.post('/api/v1/purchases', { dateAd: today, isVat: false, vendorName: 'Hari Traders', items: [{ description: 'Pen', quantity: 1, unitPrice: 100 }] }));
+    const sale = await ok(admin.post('/api/v1/sales', { dateAd: today, isVat: false, clientName: 'Gopal Store', items: [{ description: 'Pen', quantity: 1, unitPrice: 150 }], attachments: [file(6)] }));
+    const purchases = await ok(admin.get('/api/v1/purchases'));
+    expect(purchases.find((b: any) => b.id === withFile.id).billFiles).toEqual([file(5)]);
+    expect(purchases.find((b: any) => b.id === without.id).billFiles).toEqual([]);
+    expect((await ok(admin.get('/api/v1/sales'))).find((b: any) => b.id === sale.id).billFiles).toEqual([file(6)]);
+  });
+
   it('no file, no Memo entry', async () => {
     const asset = await ok(admin.post('/api/v1/fixed-assets', {
       assetName: 'Chair', purchaseDateAd: today, cost: 5000, isVat: false, usefulLifeYears: 5, vendorName: 'ITTI', payment: { type: 'CREDIT' },

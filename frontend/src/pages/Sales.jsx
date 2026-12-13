@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { PaymentProofLinks } from '../components/shared/PaymentProof';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { salesApi } from '@/api';
@@ -83,7 +84,15 @@ export default function Sales() {
   const [saving, setSaving] = useState(false);
   const [emailFor, setEmailFor] = useState(null); // { row, to, note, sending } — the Email bill dialog
   const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
-  const [paymentBillId, setPaymentBillId] = useState(null); // Receive Payment / history dialog
+  const [paymentBillId, setPaymentBillId] = useState(null);
+  // ?open=<bill id> (from Memo): open that bill straight away.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const id = searchParams.get('open');
+    if (!id) return;
+    setPaymentBillId(id);
+    setSearchParams((p) => { p.delete('open'); return p; }, { replace: true });
+  }, [searchParams, setSearchParams]); // Receive Payment / history dialog
   const UNITS = useCompanyUnits(); // this company's own unit list
   const workflowTasks = useWorkflowTasks();
   const saveKey = useIdempotencyKey(); // one key per bill; reused if the save is retried
@@ -374,7 +383,8 @@ export default function Sales() {
         </div>
       ),
     },
-    { key: 'invoice_number', label: t('sales.colInvoiceNumber', { defaultValue: 'Invoice #' }), filterValue: colFilters.invoice_number, onFilterChange: v => setCol('invoice_number', v) },
+    { key: 'invoice_number', label: t('sales.colInvoiceNumber', { defaultValue: 'Invoice #' }), filterValue: colFilters.invoice_number, onFilterChange: v => setCol('invoice_number', v),
+      render: (row) => <span className="inline-flex items-center gap-1.5">{row.invoice_number}<PaymentProofLinks files={row.bill_files} title={t('sales.viewAttached', { defaultValue: 'View the attached file' })} /></span> },
     { key: 'client_name', label: t('sales.colClient', { defaultValue: 'Client' }), filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v), render: (row) => <span className="font-medium">{row.client_name}</span> },
     { key: 'items', label: t('sales.colItems', { defaultValue: 'Items' }), render: (row) => <span>{t('sales.itemsCount', { defaultValue: `${row.items?.length || 0} items`, count: row.items?.length || 0 })}</span> },
     { key: 'is_vat', label: t('sales.colVat', { defaultValue: 'VAT' }), render: (row) => <Badge variant={row.is_vat ? 'default' : 'secondary'}>{row.is_vat ? t('sales.vatBadge', { defaultValue: 'VAT' }) : t('sales.nonVatBadge', { defaultValue: 'Non-VAT' })}</Badge> },
