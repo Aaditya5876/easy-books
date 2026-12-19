@@ -22,8 +22,12 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { Plus, Trash2, ArrowRight, ClipboardList, Printer, MessageCircle } from 'lucide-react';
-import { printQuotation, whatsappUrl } from '@/lib/printQuotation';
+import { Plus, Trash2, ArrowRight, ClipboardList, Printer, MessageCircle, Mail } from 'lucide-react';
+import { printQuotation, quotationHtml, whatsappUrl } from '@/lib/printQuotation';
+import { quotationLabels } from '@/lib/printLabels';
+import { documentPdfOrNull } from '@/lib/documentPdf';
+import { quotationEmailTo } from '@/lib/saleShare';
+import EmailDocumentDialog from '../components/shared/EmailDocumentDialog';
 import { useRole } from "@/lib/useRole";
 import { TaskLinkSelect, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
 import { QUOTATION_REMARKS, remarksFor, toQuotationPayload, quotationToForm, isQuotationExpired } from '@/lib/quotations';
@@ -72,6 +76,7 @@ export default function Quotations() {
   const companyId = getActiveCompanyId();
   const [quotations, setQuotations] = useState([]);
   const [clients, setClients] = useState([]);
+  const [emailRow, setEmailRow] = useState(null); // the quotation in the Email dialog
   // Stock items: a quotation line linked to one is deducted from stock when
   // the quotation is turned into a sale ("To Sale"). Unlinked lines never were.
   const [inventory, setInventory] = useState([]);
@@ -365,29 +370,27 @@ export default function Quotations() {
         if (win) win.location.href = url; else window.location.href = url;
         return;
       }
-      const ok = printQuotation(data, {
-        quotationTitle: t('quotations.printTitle', { defaultValue: 'QUOTATION' }),
-        quotationNumber: t('quotations.printNumber', { defaultValue: 'Quotation #' }),
-        date: t('quotations.printDate', { defaultValue: 'Date' }),
-        validUntil: t('quotations.validUntil', { defaultValue: 'Valid until' }),
-        to: t('quotations.printTo', { defaultValue: 'To' }),
-        description: t('quotations.printDescription', { defaultValue: 'Description' }),
-        qty: t('quotations.printQty', { defaultValue: 'Qty' }),
-        rate: t('quotations.printRate', { defaultValue: 'Rate' }),
-        discount: t('quotations.printDiscount', { defaultValue: 'Disc.' }),
-        amount: t('quotations.printAmount', { defaultValue: 'Amount' }),
-        labour: t('quotations.printLabour', { defaultValue: 'Labour' }),
-        subtotal: t('quotations.printSubtotal', { defaultValue: 'Subtotal' }),
-        discountTotal: t('quotations.printDiscountTotal', { defaultValue: 'Discount' }),
-        vat: t('quotations.printVat', { defaultValue: 'VAT (13%)' }),
-        total: t('quotations.printTotal', { defaultValue: 'Total' }),
-        notes: t('quotations.printNotes', { defaultValue: 'Notes' }),
-        quotationFooter: t('quotations.printFooter', { defaultValue: 'Prices are valid until the date above. This is a quotation, not a bill.' }),
-      });
+      const ok = printQuotation(data, quotationLabels(t));
       if (!ok) toast.error(t('quotations.popupBlocked', { defaultValue: 'Allow pop-ups for this site to print.' }));
     } catch (err) {
       win?.close();
       toast.error(err?.response?.data?.message || t('quotations.printFailed', { defaultValue: 'Could not open the quotation.' }));
+    }
+  }
+
+  // Email: the printed quotation as a PDF, made here, plus its lines in the email's text.
+  async function sendQuotationEmail({ to, note, setStage }) {
+    try {
+      const { data } = await quotationApi.print(emailRow.id);
+      const pdf = await documentPdfOrNull(quotationHtml(data, quotationLabels(t)));
+      setStage('send');
+      await quotationApi.email(emailRow.id, { to, note, ...(pdf ? { pdf } : {}) });
+      if (pdf) toast.success(t('quotations.emailSent', { defaultValue: 'Quotation emailed to {{to}} with the PDF', to }));
+      else toast.warning(t('email.sentNoPdf', { defaultValue: 'Emailed to {{to}}, but the PDF could not be made in this browser — the details are in the email text.', to }));
+      return true;
+    } catch (err) {
+      toast.error(err?.response?.data?.message || t('quotations.emailFailed', { defaultValue: 'Could not email the quotation' }));
+      return false;
     }
   }
 
@@ -502,6 +505,12 @@ export default function Quotations() {
             aria-label={t('quotations.shareWhatsapp', { defaultValue: 'Send on WhatsApp' })}
             onClick={e => { e.stopPropagation(); shareQuotation(row, 'whatsapp'); }}
           ><MessageCircle className="w-3.5 h-3.5" /></Button>
+          <Button
+            size="icon" variant="ghost" className="h-7 w-7 text-sky-700"
+            title={t('quotations.emailQuotation', { defaultValue: 'Email to client' })}
+            aria-label={t('quotations.emailQuotation', { defaultValue: 'Email to client' })}
+            onClick={e => { e.stopPropagation(); setEmailRow(row); }}
+          ><Mail className="w-3.5 h-3.5" /></Button>
           {canBill && row.status === 'ACTIVE' && row.remark !== 'CANCELLED' && (
         <Button
           size="sm"
@@ -891,6 +900,16 @@ export default function Quotations() {
           onConvert={(opts) => convertToSale(convertFor, opts)}
         />
       )}
+
+      {/* Email the quotation to the client, with the PDF */}
+      <EmailDocumentDialog
+        open={!!emailRow}
+        onClose={() => setEmailRow(null)}
+        title={t('quotations.emailTitle', { defaultValue: 'Email quotation {{n}}', n: emailRow?.quotation_number || '' })}
+        defaultTo={quotationEmailTo(emailRow, clients)}
+        hint={t('quotations.emailHint', { defaultValue: 'The quotation goes as a PDF attachment (as printed), and its items and total are in the email too. Replies come to your company email.' })}
+        onSend={sendQuotationEmail}
+      />
     </div>
   );
 }

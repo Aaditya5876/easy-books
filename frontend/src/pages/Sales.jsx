@@ -42,7 +42,9 @@ import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
-import { printInvoice } from '@/lib/printQuotation';
+import { printInvoice, invoiceHtml } from '@/lib/printQuotation';
+import { documentPdfOrNull } from '@/lib/documentPdf';
+import EmailDocumentDialog from '../components/shared/EmailDocumentDialog';
 import { invoiceLabels } from '@/lib/printLabels';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
@@ -82,7 +84,7 @@ export default function Sales() {
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
-  const [emailFor, setEmailFor] = useState(null); // { row, to, note, sending } — the Email bill dialog
+  const [emailRow, setEmailRow] = useState(null); // the bill in the Email dialog
   const [returnBillId, setReturnBillId] = useState(null); // Return / credit or debit note dialog
   const [paymentBillId, setPaymentBillId] = useState(null);
   // ?open=<bill id> (from Memo): open that bill straight away.
@@ -336,16 +338,19 @@ export default function Sales() {
     if (win) win.location.href = url; else window.location.href = url;
   }
 
-  async function sendBillEmail() {
-    if (!emailFor?.to?.trim()) return;
-    setEmailFor(f => ({ ...f, sending: true }));
+  // Email: the printed bill as a PDF, made here, plus the bill in the email's text.
+  async function sendBillEmail({ to, note, setStage }) {
     try {
-      await salesApi.email(emailFor.row.id, { to: emailFor.to.trim(), note: emailFor.note || undefined });
-      toast.success(t('sales.emailSent', { defaultValue: 'Bill emailed to {{to}}', to: emailFor.to.trim() }));
-      setEmailFor(null);
+      const { data } = await salesApi.print(emailRow.id);
+      const pdf = await documentPdfOrNull(invoiceHtml(data, invoiceLabels(t)));
+      setStage('send');
+      await salesApi.email(emailRow.id, { to, note, ...(pdf ? { pdf } : {}) });
+      if (pdf) toast.success(t('sales.emailSentPdf', { defaultValue: 'Bill emailed to {{to}} with the PDF', to }));
+      else toast.warning(t('email.sentNoPdf', { defaultValue: 'Emailed to {{to}}, but the PDF could not be made in this browser — the details are in the email text.', to }));
+      return true;
     } catch (err) {
       toast.error(apiErrorMessage(err, t('sales.emailFailed', { defaultValue: 'Could not email the bill' })));
-      setEmailFor(f => (f ? { ...f, sending: false } : f));
+      return false;
     }
   }
 
@@ -414,7 +419,7 @@ export default function Sales() {
             size="icon" variant="ghost" className="h-7 w-7"
             title={t('sales.sendEmail', { defaultValue: 'Email the bill' })}
             aria-label={t('sales.sendEmail', { defaultValue: 'Email the bill' })}
-            onClick={(e) => { e.stopPropagation(); setEmailFor({ row, to: saleEmail(row), note: '', sending: false }); }}
+            onClick={(e) => { e.stopPropagation(); setEmailRow(row); }}
           ><Mail className="w-3.5 h-3.5" /></Button>
         </>)}
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
@@ -467,33 +472,15 @@ export default function Sales() {
         canEdit={canReturn}
       />
 
-      {/* Email a saved bill to the customer */}
-      <Dialog open={!!emailFor} onOpenChange={(o) => { if (!o && !emailFor?.sending) setEmailFor(null); }}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Mail className="w-4 h-4" />{t('sales.emailBillTitle', { defaultValue: 'Email bill {{n}}', n: emailFor?.row?.invoice_number || '' })}</DialogTitle>
-          </DialogHeader>
-          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); sendBillEmail(); }}>
-            <div>
-              <Label>{t('sales.emailTo', { defaultValue: 'Send to' })} *</Label>
-              <Input type="email" name="bill-email-to" autoComplete="off" value={emailFor?.to || ''} placeholder="client@example.com"
-                onChange={e => setEmailFor(f => ({ ...f, to: e.target.value }))} autoFocus />
-              {!saleEmail(emailFor?.row) && <p className="text-xs text-muted-foreground mt-1">{t('sales.emailNoSaved', { defaultValue: 'No email saved for this client. Add it in Clients to fill it in next time.' })}</p>}
-            </div>
-            <div>
-              <Label>{t('sales.emailNote', { defaultValue: 'Message' })} <span className="text-xs text-muted-foreground">{t('sales.optional', { defaultValue: '(optional)' })}</span></Label>
-              <textarea className="w-full min-h-[70px] rounded-md border border-input bg-transparent px-3 py-2 text-sm" maxLength={1000}
-                value={emailFor?.note || ''} onChange={e => setEmailFor(f => ({ ...f, note: e.target.value }))}
-                placeholder={t('sales.emailNotePlaceholder', { defaultValue: 'e.g. Thank you for your business.' })} />
-            </div>
-            <p className="text-xs text-muted-foreground">{t('sales.emailHint', { defaultValue: 'The bill (items, VAT, total, received and due) goes in the email. Replies come to your company email.' })}</p>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setEmailFor(null)} disabled={emailFor?.sending}>{t('sales.cancel', { defaultValue: 'Cancel' })}</Button>
-              <Button type="submit" disabled={emailFor?.sending || !emailFor?.to?.trim()} className="gap-2"><Mail className="w-4 h-4" />{emailFor?.sending ? t('sales.sending', { defaultValue: 'Sending…' }) : t('sales.send', { defaultValue: 'Send' })}</Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {/* Email a saved bill to the customer, with the PDF */}
+      <EmailDocumentDialog
+        open={!!emailRow}
+        onClose={() => setEmailRow(null)}
+        title={t('sales.emailBillTitle', { defaultValue: 'Email bill {{n}}', n: emailRow?.invoice_number || '' })}
+        defaultTo={saleEmail(emailRow)}
+        hint={t('sales.emailHintPdf', { defaultValue: 'The bill goes as a PDF attachment (as printed), and its items, total, received and due are in the email too. Replies come to your company email.' })}
+        onSend={sendBillEmail}
+      />
 
       <BillPaymentDialog
         kind="sales"

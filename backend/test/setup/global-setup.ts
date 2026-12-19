@@ -5,11 +5,11 @@ import * as path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { prismaPgAdapter } from '../../core/db/psql/prisma.client';
 import { TEST_DATABASE_URL } from './env';
+import { assertSafeTestDatabase } from './safe-db';
 
 export default async function globalSetup() {
-  const url = new URL(TEST_DATABASE_URL);
-  const dbName = url.pathname.slice(1);
-  if (!/_test$/.test(dbName)) throw new Error(`Refusing to run tests against non-test database "${dbName}"`);
+  assertSafeTestDatabase(TEST_DATABASE_URL);
+  const dbName = new URL(TEST_DATABASE_URL).pathname.slice(1);
 
   const admin = new URL(TEST_DATABASE_URL);
   admin.pathname = '/postgres';

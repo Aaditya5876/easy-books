@@ -56,10 +56,14 @@ export class MailService {
 
   // A bill emailed to the customer. Replies go to the company's own email.
   // Never throws; returns whether it went out.
-  async sendInvoice(to: string, subject: string, html: string, replyTo?: string | null): Promise<boolean> {
+  // A bill or quotation to a customer; `attachments`: its PDF (see pdfAttachment).
+  async sendInvoice(
+    to: string, subject: string, html: string, replyTo?: string | null,
+    attachments: { filename: string; content: Buffer; contentType: string }[] = [],
+  ): Promise<boolean> {
     const from = this.config.get<string>('SMTP_FROM', 'OneBook Nepal <noreply@easybooks.com.np>');
     try {
-      await this.transporter.sendMail({ from, to, subject, html, ...(replyTo ? { replyTo } : {}) });
+      await this.transporter.sendMail({ from, to, subject, html, ...(replyTo ? { replyTo } : {}), ...(attachments.length ? { attachments } : {}) });
       return true;
     } catch (err) {
       this.logger.error(`Failed to send invoice to ${to}: ${err.message}`);

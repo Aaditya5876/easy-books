@@ -35,6 +35,14 @@ export class QuotationController {
     return this.service.printable(id, companyId);
   }
 
+  // Email the quotation to the customer — anyone who can see quotations (like WhatsApp).
+  @Post(':id/email')
+  @ApiOperation({ summary: 'Email a quotation to the customer ({ to, note?, pdf? }; pdf: base64 of the printed quotation)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  emailQuotation(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: { to?: string; note?: string; pdf?: string }) {
+    return this.service.emailQuotation(id, companyId, body ?? {});
+  }
+
   // Counter staff (SALES tag) quote too; turning a quote into a bill stays with accountants.
   @Post()
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')

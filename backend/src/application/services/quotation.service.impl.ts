@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
@@ -6,6 +6,9 @@ import { resolveClientTx } from '../../../core/utils/bill-party';
 import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
+import { MailService } from './mail.service';
+import { EMAIL_RE, quotationEmail } from '../../../core/utils/invoice-email';
+import { pdfAttachment } from '../../../core/utils/pdf-attachment';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds, printDesignOf } from '@easy-books/shared';
 import { parseDueDate } from '../../../core/utils/bill-details';
@@ -21,6 +24,7 @@ export class QuotationServiceImpl {
     private readonly prisma: PrismaService,
     private readonly ledgerPosting: LedgerPostingService,
     private readonly notifications: NotificationServiceImpl,
+    private readonly mail: MailService,
   ) {}
 
   // Each quotation with `files`: those filed with it in Memo → Quotations (📎 on the list).
@@ -46,6 +50,24 @@ export class QuotationServiceImpl {
     });
     const { printDesign, ...letterhead } = company ?? ({} as any);
     return { ...quotation, company: letterhead, design: printDesignOf(printDesign) };
+  }
+
+  // Email the quotation to the customer, with its PDF (made in the browser
+  // from the printed copy) when the app sends one. Replies go to the company.
+  async emailQuotation(id: string, companyId: string, body: { to?: unknown; note?: unknown; pdf?: unknown }) {
+    const to = String(body?.to ?? '').trim();
+    if (!EMAIL_RE.test(to) || to.length > 254) throw new BadRequestException('Enter a valid email address');
+    const note = body?.note == null ? '' : String(body.note).trim().slice(0, 1000);
+    const quotation = await this.findOne(id, companyId);
+    const attachments = pdfAttachment(body?.pdf, quotation.quotationNumber);
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      select: { name: true, address: true, phone: true, email: true, panVat: true },
+    });
+    const { subject, html } = quotationEmail(quotation, company, note);
+    const sent = await this.mail.sendInvoice(to, subject, html, company?.email, attachments);
+    if (!sent) throw new ServiceUnavailableException('The email could not be sent. Check the mail settings and try again.');
+    return { sent: true, to };
   }
 
   // Valid until can't be before the quotation's own date.

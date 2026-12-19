@@ -1,3 +1,4 @@
+import { JSON_BODY_LIMIT } from '../../core/utils/pdf-attachment';
 import { INestApplication } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -7,6 +8,7 @@ import { AppModule } from '../../src/modules/app.module';
 import { PrismaService } from '../../core/db/psql/prisma.client';
 import { MailService } from '../../src/application/services/mail.service';
 import { SmsService } from '../../src/application/services/sms.service';
+import { assertSafeTestDatabase } from '../setup/safe-db';
 import { AiService } from '../../src/application/services/ai.service';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -50,12 +52,15 @@ export async function createTestApp(): Promise<TestContext> {
     .compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   app.set('query parser', 'extended'); // same as main.ts
+  app.useBodyParser('json', { limit: JSON_BODY_LIMIT }); // same as main.ts
   app.use(cookieParser());
   await app.init();
   return { app, prisma: app.get(PrismaService) };
 }
 
 export async function resetDb(prisma: PrismaService) {
+  // Checked again right before the wipe: the app's own connection must be the test database.
+  assertSafeTestDatabase(process.env.DATABASE_URL ?? '');
   const rows = await prisma.$queryRawUnsafe<{ tablename: string }[]>(
     `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`,
   );

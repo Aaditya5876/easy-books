@@ -43,7 +43,8 @@ export const salesApi = {
   toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
   // Email a saved bill to the customer: { to, note? }.
-  email: (id: string, data: { to: string; note?: string }) => apiClient.post(`/api/v1/sales/${id}/email`, data, { params: { companyId: companyId() } }),
+  // pdf: base64 of the printed bill (lib/documentPdf), attached to the email.
+  email: (id: string, data: { to: string; note?: string; pdf?: string }) => apiClient.post(`/api/v1/sales/${id}/email`, data, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/sales', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/sales/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
@@ -245,6 +246,8 @@ export const quotationApi = {
   convert: (id: string, body: object = {}) => apiClient.post(`/api/v1/quotations/${id}/convert`, body, { params: { companyId: companyId() } }),
   // The quotation with the company letterhead, for print / PDF / WhatsApp.
   print: (id: string) => apiClient.get(`/api/v1/quotations/${id}/print`, { params: { companyId: companyId() } }),
+  // Email to the client; pdf: base64 of the printed quotation (lib/documentPdf).
+  email: (id: string, data: { to: string; note?: string; pdf?: string }) => apiClient.post(`/api/v1/quotations/${id}/email`, data, { params: { companyId: companyId() } }),
 };
 
 // Memos

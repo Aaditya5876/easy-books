@@ -8,6 +8,7 @@ import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { MailService } from './mail.service';
 import { EMAIL_RE, invoiceEmail } from '../../../core/utils/invoice-email';
+import { pdfAttachment } from '../../../core/utils/pdf-attachment';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
@@ -120,7 +121,7 @@ export class SalesServiceImpl {
 
   // Email a saved bill to the customer (to the address typed, which the page
   // fills from the client's record). Cancelled bills aren't sent.
-  async emailInvoice(id: string, companyId: string, body: { to?: unknown; note?: unknown }) {
+  async emailInvoice(id: string, companyId: string, body: { to?: unknown; note?: unknown; pdf?: unknown }) {
     const to = String(body?.to ?? '').trim();
     if (!EMAIL_RE.test(to) || to.length > 254) throw new BadRequestException('Enter a valid email address');
     const note = body?.note == null ? '' : String(body.note).trim().slice(0, 1000);
@@ -134,8 +135,9 @@ export class SalesServiceImpl {
       where: { id: companyId },
       select: { name: true, address: true, phone: true, email: true, panVat: true },
     });
+    const attachments = pdfAttachment(body?.pdf, bill.invoiceNumber);
     const { subject, html } = invoiceEmail(bill, company, note);
-    const sent = await this.mail.sendInvoice(to, subject, html, company?.email);
+    const sent = await this.mail.sendInvoice(to, subject, html, company?.email, attachments);
     if (!sent) throw new ServiceUnavailableException('The email could not be sent. Check the mail settings and try again.');
     return { sent: true, to };
   }

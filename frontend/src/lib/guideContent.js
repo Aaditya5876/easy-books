@@ -377,11 +377,12 @@ export const GUIDE_SECTIONS = [
       { list: [
         'Clients: your customers. "Owes us" shows what each still owes; "Statement" shows every bill and payment with a running balance. Attach their papers (PAN/VAT certificate, agreement) in the client form: they are kept in Memo → Supporting Documents and show as 📎 next to the name.',
         'Quotations: a price offer you give when a client asks. If they agree, click "To Sale" on the quotation: the sales bill is created for you (see Sales). A quotation never touches the ledger or stock — only the sale does.',
+        'Send a quotation from its row: Print / PDF, WhatsApp, or Email — the email carries the quotation as a PDF (as printed, with your letterhead) and replies come to your company email. The client\'s email fills in from the quotation or the saved client.',
         'Every quotation is also listed in Memo → Quotations, and its status there (Quoted, Revised, Billed…) follows the quotation. Attach files (the client\'s request, drawings, a signed copy) in the quotation form; on "To Sale" they are also kept with the new sales bill.',
         'Sales: the sales bill is your invoice, with VAT and automatic numbering. Stock is reduced for you.',
         'Under the Total choose Receivable, Received in full or Part received. The status (Unpaid / Partially paid / Paid) follows from what was received. Attach payment proof (QR screenshot, cheque photo) if you have it.',
         'When the client pays later, click "Receive in Transactions" on the sale (or Receive on the bill in Transactions). Tick the bills they are paying for, then choose Full, or Part and type the amount. The ledger is updated for you.',
-        'Send the bill to the client: the WhatsApp button opens WhatsApp with the bill details to the client\'s number; the Email button emails the full bill (replies come back to your company email).',
+        'Send the bill to the client: the WhatsApp button opens WhatsApp with the bill details to the client\'s number; the Email button emails the bill as a PDF attachment, exactly as printed, with its details in the email too (replies come back to your company email).',
         'Customer returned goods or was overcharged? Click "Return" on the sale to make a credit note: what they owe and the VAT go down, and stock comes back. If they already paid, give the money back or keep it as credit.',
       ] },
     ],

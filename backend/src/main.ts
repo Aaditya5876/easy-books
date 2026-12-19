@@ -88,6 +88,7 @@ import { AppModule } from './modules/app.module';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { Logger } from 'nestjs-pino';
 import * as cookieParserModule from 'cookie-parser';
+import { JSON_BODY_LIMIT } from '../core/utils/pdf-attachment';
 import helmet from 'helmet';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { allowedOrigins } from '../core/utils/allowed-origins';
@@ -104,6 +105,8 @@ async function createApp() {
   // Express 5 parses query strings "simple" by default (no a[b]=c or ids[]=1
   // nesting); keep the qs behaviour every endpoint was written against.
   app.set('query parser', 'extended');
+  // Room for an emailed bill/quotation PDF (base64); see pdfAttachment.
+  app.useBodyParser('json', { limit: JSON_BODY_LIMIT });
   app.use(cookieParser());
   
   // Security headers (CSP disabled so Swagger UI can load inline assets)
