@@ -5,6 +5,8 @@ import { CreateVendorDTO, UpdateVendorDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 import { PartyStatementService, StatementPeriod } from './party-statement.service';
 import { assertOpeningCoversPaid } from '../../../core/utils/opening-paid';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { binBillMemosTx, filesByReference, memoFiles, syncPartyPapersMemoTx } from '../../../core/utils/memo-filing';
 
 @Injectable()
 export class VendorServiceImpl {
@@ -20,7 +22,9 @@ export class VendorServiceImpl {
       this.prisma.vendor.findMany({ where: { companyId, deletedAt: null }, orderBy: { createdAt: 'desc' } }),
       this.statements.vendorBalances(companyId),
     ]);
-    return vendors.map((v) => ({ ...v, balance: balances.get(v.id) }));
+    // `files`: the vendor's papers in Memo → Supporting Documents (📎 on the list).
+    const files = await filesByReference(this.prisma, companyId, { category: 'supporting_doc', docType: 'party' }, vendors.map((x) => x.id));
+    return vendors.map((v) => ({ ...v, balance: balances.get(v.id), files: files.get(v.id) ?? [] }));
   }
 
   async findOne(id: string, companyId: string) {
@@ -37,12 +41,16 @@ export class VendorServiceImpl {
   // CR Accounts Payable), in the same transaction.
   async create(dto: CreateVendorDTO) {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
+    const { attachments, ...data } = dto;
+    const files = billAttachmentUrls(dto.companyId, attachments);
     return this.prisma.$transaction(async (tx) => {
-      const vendor = await tx.vendor.create({ data: dto as any });
+      const vendor = await tx.vendor.create({ data: data as any });
+      // PAN/VAT certificate, agreement…: Memo → Supporting Documents.
+      await syncPartyPapersMemoTx(tx, dto.companyId, 'vendor', vendor, files);
       await this.ledgerPosting.postOpeningBalanceTx(tx, dto.companyId, {
         party: 'VENDOR', partyId: vendor.id, partyName: vendor.name, amount: Number(vendor.openingBalance), date: vendor.createdAt,
       });
-      return vendor;
+      return { ...vendor, files };
     });
   }
 
@@ -51,14 +59,18 @@ export class VendorServiceImpl {
     if (!vendor) throw new NotFoundException('Vendor not found');
     await assertTaskLink(this.prisma, companyId, dto.taskId);
     if (dto.openingBalance !== undefined) await assertOpeningCoversPaid(this.prisma, companyId, 'VENDOR', id, dto.openingBalance);
+    // Files sent = the new set ([] = none); not sent = unchanged.
+    const { attachments, ...data } = dto;
+    const files = attachments === undefined ? undefined : billAttachmentUrls(companyId, attachments);
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.vendor.update({ where: { id }, data: dto as any });
+      const updated = await tx.vendor.update({ where: { id }, data: data as any });
+      const memo = await syncPartyPapersMemoTx(tx, companyId, 'vendor', updated, files);
       if (dto.openingBalance !== undefined && Number(updated.openingBalance) !== Number(vendor.openingBalance)) {
         await this.ledgerPosting.postOpeningBalanceTx(tx, companyId, {
           party: 'VENDOR', partyId: id, partyName: updated.name, amount: Number(updated.openingBalance), date: vendor.createdAt,
         });
       }
-      return updated;
+      return { ...updated, files: memo ? memoFiles(memo) : [] };
     });
   }
 
@@ -71,6 +83,10 @@ export class VendorServiceImpl {
     if (Math.abs(due) > 0.005) {
       throw new BadRequestException(`Can't delete: we still owe ${vendor.name} NPR ${due.toLocaleString('en-IN')} — pay it (Transactions → Purchase Account) before deleting`);
     }
-    return this.prisma.vendor.update({ where: { id }, data: { deletedAt: new Date() } });
+    // Its papers go to the Recycle Bin with it (and come back when it's restored).
+    return this.prisma.$transaction(async (tx) => {
+      await binBillMemosTx(tx, companyId, id, true);
+      return tx.vendor.update({ where: { id }, data: { deletedAt: new Date() } });
+    });
   }
 }

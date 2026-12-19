@@ -38,7 +38,7 @@ export class LeaveController {
   createSelfRequest(
     @Request() req: any,
     @Query('companyId') companyId: string,
-    @Body() body: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean },
+    @Body() body: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean; attachments?: unknown },
   ) {
     return this.service.createSelfRequest(companyId, req.user.email, body);
   }
@@ -206,7 +206,7 @@ export class LeaveController {
   @ApiQuery({ name: 'companyId', required: true })
   createRequest(
     @Query('companyId') companyId: string,
-    @Body() body: { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean },
+    @Body() body: { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean; attachments?: unknown },
   ) {
     return this.service.createRequest(companyId, body);
   }

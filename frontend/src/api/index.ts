@@ -142,7 +142,8 @@ export const leaveApi = {
   // Self-service — open to every role.
   selfContext: () => apiClient.get('/api/v1/leave/self/context', { params: { companyId: companyId() } }),
   selfRequests: () => apiClient.get('/api/v1/leave/self/requests', { params: { companyId: companyId() } }),
-  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean }) =>
+  // attachments: medical certificate / proof (this company's upload urls), kept on the request only.
+  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean; attachments?: string[] }) =>
     apiClient.post('/api/v1/leave/self/requests', data, { params: { companyId: companyId() } }),
   // Working days, paid and unpaid days of a leave before asking for it.
   previewSelf: (data: { leaveTypeId: string; startDate: string; endDate: string; halfDay?: boolean }) =>
@@ -292,6 +293,9 @@ export const chequeApi = {
   // status: DEPOSITED | CLEARED | BOUNCED | CANCELLED; bankAccountId for deposit / clear.
   setStatus: (id: string, data: { status: string; bankAccountId?: string; notes?: string }) =>
     apiClient.patch(`/api/v1/cheques/${id}/status`, data, { params: { companyId: companyId() } }),
+  // The cheque's photo (urls of this company's uploads); [] removes it. Filed in Memo → Supporting Documents.
+  setAttachments: (id: string, attachments: string[]) =>
+    apiClient.patch(`/api/v1/cheques/${id}/attachments`, { attachments }, { params: { companyId: companyId() } }),
 };
 
 export const bankAccountApi = {

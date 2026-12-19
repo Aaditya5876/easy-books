@@ -375,8 +375,9 @@ export const GUIDE_SECTIONS = [
     summary: 'Selling to your customers.',
     blocks: [
       { list: [
-        'Clients: your customers. "Owes us" shows what each still owes; "Statement" shows every bill and payment with a running balance.',
+        'Clients: your customers. "Owes us" shows what each still owes; "Statement" shows every bill and payment with a running balance. Attach their papers (PAN/VAT certificate, agreement) in the client form: they are kept in Memo → Supporting Documents and show as 📎 next to the name.',
         'Quotations: a price offer you give when a client asks. If they agree, click "To Sale" on the quotation: the sales bill is created for you (see Sales). A quotation never touches the ledger or stock — only the sale does.',
+        'Every quotation is also listed in Memo → Quotations, and its status there (Quoted, Revised, Billed…) follows the quotation. Attach files (the client\'s request, drawings, a signed copy) in the quotation form; on "To Sale" they are also kept with the new sales bill.',
         'Sales: the sales bill is your invoice, with VAT and automatic numbering. Stock is reduced for you.',
         'Under the Total choose Receivable, Received in full or Part received. The status (Unpaid / Partially paid / Paid) follows from what was received. Attach payment proof (QR screenshot, cheque photo) if you have it.',
         'When the client pays later, click "Receive in Transactions" on the sale (or Receive on the bill in Transactions). Tick the bills they are paying for, then choose Full, or Part and type the amount. The ledger is updated for you.',
@@ -391,7 +392,7 @@ export const GUIDE_SECTIONS = [
     summary: 'Buying and keeping stock.',
     blocks: [
       { list: [
-        'Vendors: your suppliers. "We owe" shows what you still owe each one; "Statement" shows every bill and payment with a running balance.',
+        'Vendors: your suppliers. "We owe" shows what you still owe each one; "Statement" shows every bill and payment with a running balance. Their papers (PAN/VAT certificate, agreement) attach in the vendor form and are kept in Memo → Supporting Documents.',
         'Purchase: record bills from vendors. Stock goes up for you, and each line\'s price becomes the item\'s price in Inventory. Attach the vendor\'s bill / invoice (photo or PDF) to keep it with the purchase.',
         'Under the Total choose Payable, Paid in full or Part paid. The status (Unpaid / Partially paid / Paid) follows from what was paid.',
         'When you pay the vendor later, click "Pay in Transactions" on the purchase (or Pay on the bill in Transactions). Tick the bills you are paying, then choose Full, or Part and type the amount. The amount shown is the cash to pay — any TDS is kept back for IRD. Attach payment proof (QR screenshot, cheque photo).',
@@ -406,10 +407,20 @@ export const GUIDE_SECTIONS = [
     summary: 'Paperwork and team tasks.',
     blocks: [
       { list: [
-        'Memo: internal notes and filed documents.',
+        'Memo: every paper in one place, in tabs. You can attach several files (photo, PDF, Word, Excel) to any record, in every tab; use "Add" / "Change" in the Files column to change them later.',
         'Templates: reusable document layouts.',
         'Workflow: a task board to move work from "to do" to "done".',
       ] },
+      { p: 'What lands in each Memo tab by itself:' },
+      { table: [
+        ['Quotations', 'Every quotation from Business → Quotations, with its files. Its status follows the quotation.'],
+        ['Purchase Bills', "The vendor's bill attached to a purchase or a fixed asset."],
+        ['Sales Bills', 'Files attached to a sales bill, and a quotation\'s files when it becomes a sale.'],
+        ['Job Cards, Order Slips, Extra Work', 'Scans attached to a Workflow task (you choose the tab), or added here.'],
+        ['Supporting Documents', 'Payment proof (Receipt), bank guarantee certificates, client and vendor papers, cheque photos.'],
+        ['Letters', 'Letters written on your letterhead; attach a scan of the signed or received copy.'],
+      ] },
+      { tip: 'Deleting a bill, quotation, client or vendor sends its Memo papers to the Recycle Bin too; restoring it brings them back. Employee papers and medical certificates are private, so they never go to Memo.' },
     ],
   },
   {
@@ -429,15 +440,16 @@ export const GUIDE_SECTIONS = [
   {
     id: 'cheques', group: 'money', for: ['school', 'business'], icon: 'FileCheck',
     title: 'Cheques',
-    summary: 'Every cheque you received or gave, and where it is now.',
+    summary: 'Every cheque you received or gave, and where it is now (Transactions → Cheques).',
     roles: ['ADMIN', 'ACCOUNTANT'],
     blocks: [
-      { p: 'A cheque appears here when a payment is made or received "by Cheque" (on a bill, or in Transactions).' },
+      { p: 'Open Transactions → Cheques (the tab next to Bank accounts). A cheque appears there when a payment is made or received "by Cheque" (on a bill, or in Transactions).' },
       { table: [
         ['Received', 'In hand → Deposit (choose the bank) → Cleared: the money is in the bank. If it Bounced, the bill is owed again.'],
         ['Issued', 'Issued → Cleared: the money left your bank. If it Bounced or you cancel it, you owe the vendor again.'],
         ['Post-dated', 'Before the date on the cheque the bank will not pay it, so only Returned or Cancel is offered.'],
       ] },
+      { p: 'In the Cheques tab, 📎 next to the cheque number opens the cheque photo and the payment proof given with the payment. Click "Add photo" to keep a photo of the cheque (front and back); it is also kept in Memo → Supporting Documents.' },
     ],
   },
   {
@@ -478,6 +490,7 @@ export const GUIDE_SECTIONS = [
         'To let someone log in, go to Settings → Users → "Invite User" and choose their role.',
       ] },
       { tip: 'Not every employee needs a login: drivers, guards and cleaners can exist as employees only, for attendance and payroll.' },
+      { p: 'Documents (at the bottom of the employee form): choose the paper (Citizenship, PAN card, CV, Appointment letter, Contract, Certificate, Other) and upload it. These are private: only admins, accountants and HR staff see them, and they are not put in Memo. 🔒 and a number next to a name show how many papers are kept.' },
       { p: 'Staff tags give a Staff login extra duties: HR (employees and staff attendance), Library, Hostel, Transport, or Front Office (setting up student and parent portal access).' },
     ],
   },
@@ -488,7 +501,7 @@ export const GUIDE_SECTIONS = [
     blocks: [
       { list: [
         'My Attendance: tap "Check In" when you arrive and "Check Out" when you leave.',
-        'My Leave: request leave. An admin or accountant approves it. Approved days show as Leave in staff attendance; unpaid leave is deducted from salary.',
+        'My Leave: request leave. An admin or accountant approves it. Approved days show as Leave in staff attendance; unpaid leave is deducted from salary. Attach a medical certificate or other proof if you have one: only the person approving sees it (📎 on the request).',
         "Leave balances: each leave type's days per year is everyone's allowance. Admins can change one person's allowance in My Leave → Leave Balances.",
         'Staff Attendance (HR): see and correct everyone\'s attendance, or mark it for staff without a login.',
         'You can also mark attendance from the login screen ("Quick Attendance") without signing in fully.',
@@ -603,6 +616,7 @@ export const GUIDE_SECTIONS = [
         ['How do parents pay online?', 'In the student portal, with eSewa or Khalti. You confirm screenshot payments under Fees → Pending Proofs.'],
         ['Can I see the tour again?', 'Yes: Help & Guide → "Replay the tour".'],
         ['Quotation or sales bill: which first?', 'A quotation is only a price offer. When the client agrees, click "To Sale" and the sales bill (your invoice) is made. You can also make a sales bill directly without a quotation.'],
+        ['Where do my attached files go?', 'To Memo, next to their record: quotations to Quotations, bills to Purchase / Sales Bills, payment proof, certificates, client / vendor papers and cheque photos to Supporting Documents. Employee papers and leave certificates stay private on the employee or the leave request.'],
         ['Where do I pay or receive money for a bill?', 'In Transactions. Click Pay / Receive on the bill there, or "Pay in Transactions" / "Receive in Transactions" on the purchase or sale. Part payments work too.'],
         ['Why is the balance in Ledger different from the bill?', 'The balance adds the opening balance and all bills, and takes off every payment and return. Click the name to see the statement line by line.'],
       ] },

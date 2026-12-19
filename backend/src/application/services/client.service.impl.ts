@@ -5,6 +5,8 @@ import { CreateClientDTO, UpdateClientDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 import { PartyStatementService, StatementPeriod } from './party-statement.service';
 import { assertOpeningCoversPaid } from '../../../core/utils/opening-paid';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { binBillMemosTx, filesByReference, memoFiles, syncPartyPapersMemoTx } from '../../../core/utils/memo-filing';
 
 @Injectable()
 export class ClientServiceImpl {
@@ -20,7 +22,9 @@ export class ClientServiceImpl {
       this.prisma.client.findMany({ where: { companyId, deletedAt: null }, orderBy: { createdAt: 'desc' } }),
       this.statements.clientBalances(companyId),
     ]);
-    return clients.map((c) => ({ ...c, balance: balances.get(c.id) }));
+    // `files`: the client's papers in Memo → Supporting Documents (📎 on the list).
+    const files = await filesByReference(this.prisma, companyId, { category: 'supporting_doc', docType: 'party' }, clients.map((x) => x.id));
+    return clients.map((c) => ({ ...c, balance: balances.get(c.id), files: files.get(c.id) ?? [] }));
   }
 
   async findOne(id: string, companyId: string) {
@@ -37,12 +41,16 @@ export class ClientServiceImpl {
   // CR Opening Balance Equity), in the same transaction.
   async create(dto: CreateClientDTO) {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
+    const { attachments, ...data } = dto;
+    const files = billAttachmentUrls(dto.companyId, attachments);
     return this.prisma.$transaction(async (tx) => {
-      const client = await tx.client.create({ data: dto as any });
+      const client = await tx.client.create({ data: data as any });
+      // PAN/VAT certificate, agreement…: Memo → Supporting Documents.
+      await syncPartyPapersMemoTx(tx, dto.companyId, 'client', client, files);
       await this.ledgerPosting.postOpeningBalanceTx(tx, dto.companyId, {
         party: 'CLIENT', partyId: client.id, partyName: client.name, amount: Number(client.openingBalance), date: client.createdAt,
       });
-      return client;
+      return { ...client, files };
     });
   }
 
@@ -51,14 +59,18 @@ export class ClientServiceImpl {
     if (!client) throw new NotFoundException('Client not found');
     await assertTaskLink(this.prisma, companyId, dto.taskId);
     if (dto.openingBalance !== undefined) await assertOpeningCoversPaid(this.prisma, companyId, 'CLIENT', id, dto.openingBalance);
+    // Files sent = the new set ([] = none); not sent = unchanged.
+    const { attachments, ...data } = dto;
+    const files = attachments === undefined ? undefined : billAttachmentUrls(companyId, attachments);
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.client.update({ where: { id }, data: dto as any });
+      const updated = await tx.client.update({ where: { id }, data: data as any });
+      const memo = await syncPartyPapersMemoTx(tx, companyId, 'client', updated, files);
       if (dto.openingBalance !== undefined && Number(updated.openingBalance) !== Number(client.openingBalance)) {
         await this.ledgerPosting.postOpeningBalanceTx(tx, companyId, {
           party: 'CLIENT', partyId: id, partyName: updated.name, amount: Number(updated.openingBalance), date: client.createdAt,
         });
       }
-      return updated;
+      return { ...updated, files: memo ? memoFiles(memo) : [] };
     });
   }
 
@@ -71,6 +83,10 @@ export class ClientServiceImpl {
     if (Math.abs(due) > 0.005) {
       throw new BadRequestException(`Can't delete: ${client.name} still owes NPR ${due.toLocaleString('en-IN')} — receive it (Transactions → Sales Account) before deleting`);
     }
-    return this.prisma.client.update({ where: { id }, data: { deletedAt: new Date() } });
+    // Its papers go to the Recycle Bin with it (and come back when it's restored).
+    return this.prisma.$transaction(async (tx) => {
+      await binBillMemosTx(tx, companyId, id, true);
+      return tx.client.update({ where: { id }, data: { deletedAt: new Date() } });
+    });
   }
 }

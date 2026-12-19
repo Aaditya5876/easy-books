@@ -509,6 +509,9 @@ model Employee {
   // their own expected hours/day, used instead of the company's standard hours
   // when computing attendance-based salary deduction.
   contractedHoursPerDay Decimal?       @db.Decimal(4, 2)
+  // Private papers (citizenship, PAN, CV, appointment letter, contract…):
+  // [{ url, type, name }], this company's /uploads/ paths. Never filed in Memo.
+  documents             Json?
   deletedAt             DateTime?
   createdAt             DateTime       @default(now())
   updatedAt             DateTime       @updatedAt
@@ -593,6 +596,8 @@ model LeaveRequest {
   // Days beyond the balance — taken without pay (the last days of the leave).
   unpaidDays  Decimal     @default(0) @db.Decimal(5, 1)
   reason      String?
+  // Medical certificate or other proof: this company's /uploads/ paths (private, not in Memo).
+  attachments Json?
   status      LeaveStatus @default(PENDING)
   approvedBy  String?
   approvedAt  DateTime?
@@ -1396,7 +1401,8 @@ model MemoDocument {
   id              String    @id @default(uuid())
   companyId       String
   company         Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  category        String? // quotation | purchase_bill | sales_bill | job_card | order_slip | extra_work | supporting_doc
+  category        String? // quotation | purchase_bill | sales_bill | job_card | order_slip | extra_work | supporting_doc | letter
+  // supporting_doc kinds: contract | receipt | certificate | cheque | party (client/vendor papers) | other
   title           String?
   content         String?
   dateAd          DateTime

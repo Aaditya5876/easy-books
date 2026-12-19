@@ -16,6 +16,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Plus, CalendarDays, Check, X, Trash2, AlertTriangle, PartyPopper } from 'lucide-react';
 import { adToBs } from '@/lib/nepaliDate';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
+import { PaymentProofLinks } from '@/components/shared/PaymentProof';
+import { attachmentUrls } from '@/lib/attachments';
 
 const STATUS_COLORS = {
   PENDING: 'bg-amber-100 text-amber-700',
@@ -24,7 +27,8 @@ const STATUS_COLORS = {
   CANCELLED: 'bg-slate-100 text-slate-600',
 };
 
-const EMPTY_APPLY = { leaveTypeId: '', startDate: '', endDate: '', reason: '', halfDay: false };
+// attachments: medical certificate or other proof — kept on the request only (private).
+const EMPTY_APPLY = { leaveTypeId: '', startDate: '', endDate: '', reason: '', halfDay: false, attachments: [] };
 const EMPTY_HOLIDAY = { date: '', name: '' };
 const nepalToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
 
@@ -121,6 +125,7 @@ export default function MyLeave() {
       endDate: applyForm.endDate,
       reason: applyForm.reason || undefined,
       halfDay: applyForm.halfDay || undefined,
+      ...(applyForm.attachments.length ? { attachments: attachmentUrls(applyForm.attachments) } : {}),
     }),
     onSuccess: () => {
       toast.success(t('myLeave.requestSubmitted', { defaultValue: 'Leave request submitted' }));
@@ -273,7 +278,10 @@ export default function MyLeave() {
               <tbody className="divide-y divide-border">
                 {myRequests.map(r => (
                   <tr key={r.id} className="hover:bg-muted/20">
-                    <td className="px-5 py-3">{r.leaveType?.name}</td>
+                    <td className="px-5 py-3">
+                      <div className="flex items-center gap-1.5">{r.leaveType?.name}<PaymentProofLinks files={r.attachments} title={t('myLeave.viewProof', { defaultValue: 'Medical certificate / proof' })} /></div>
+                      {r.reason && <div className="text-xs text-muted-foreground max-w-[220px] truncate" title={r.reason}>{r.reason}</div>}
+                    </td>
                     <td className="px-5 py-3 text-muted-foreground">{fmtDate(r.startDate)}{r.halfDay ? ` (${t('myLeave.halfDay', { defaultValue: 'half day' })})` : ` – ${fmtDate(r.endDate)}`}</td>
                     <td className="px-5 py-3 text-right tabular-nums whitespace-nowrap">{daysCell(r)}</td>
                     <td className="px-5 py-3">
@@ -320,7 +328,10 @@ export default function MyLeave() {
                   {pendingApprovals.map(r => (
                     <tr key={r.id} className="hover:bg-muted/20">
                       <td className="px-5 py-3 font-medium">{r.employee?.name}</td>
-                      <td className="px-5 py-3">{r.leaveType?.name}</td>
+                      <td className="px-5 py-3">
+                      <div className="flex items-center gap-1.5">{r.leaveType?.name}<PaymentProofLinks files={r.attachments} title={t('myLeave.viewProof', { defaultValue: 'Medical certificate / proof' })} /></div>
+                      {r.reason && <div className="text-xs text-muted-foreground max-w-[220px] truncate" title={r.reason}>{r.reason}</div>}
+                    </td>
                       <td className="px-5 py-3 text-muted-foreground">{fmtDate(r.startDate)}{r.halfDay ? ` (${t('myLeave.halfDay', { defaultValue: 'half day' })})` : ` – ${fmtDate(r.endDate)}`}</td>
                       <td className="px-5 py-3 text-right tabular-nums whitespace-nowrap">{daysCell(r)}</td>
                       <td className="px-5 py-3">
@@ -460,6 +471,16 @@ export default function MyLeave() {
             <div className="space-y-1.5">
               <Label>{t('myLeave.reason', { defaultValue: 'Reason' })} <span className="text-muted-foreground">{t('myLeave.optional', { defaultValue: '(optional)' })}</span></Label>
               <Textarea rows={3} value={applyForm.reason} onChange={e => setApplyForm(f => ({ ...f, reason: e.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('myLeave.proof', { defaultValue: 'Medical certificate / proof' })} <span className="text-muted-foreground">{t('myLeave.optional', { defaultValue: '(optional)' })}</span></Label>
+              <FileAttachmentZone
+                files={applyForm.attachments}
+                onChange={(files) => setApplyForm(f => ({ ...f, attachments: files }))}
+                maxFiles={5}
+                label={t('myLeave.proofHint', { defaultValue: "Doctor's note, prescription…" })}
+              />
+              <p className="text-[11px] text-muted-foreground">{t('myLeave.proofPrivate', { defaultValue: 'Only the person approving your leave sees this.' })}</p>
             </div>
           </div>
           <DialogFooter>

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SalesOrderItemSchema, PaymentMethodEnum } from './sales.schema';
 import { withoutDefaults } from './update-schema';
+import { AttachmentsField } from './attachments.schema';
 
 export const QuotationRemarkEnum = z.enum(['QUOTED', 'WORK_DONE', 'CANCELLED', 'REVISED', 'BILLED']);
 export const QuotationStatusEnum = z.enum(['ACTIVE', 'CONVERTED', 'EXPIRED']);
@@ -30,6 +31,8 @@ export const CreateQuotationSchema = z.object({
   laborCharges: z.number().nonnegative().optional(),
   remark: QuotationRemarkEnum.default('QUOTED'),
   status: QuotationStatusEnum.default('ACTIVE'),
+  // Files filed with it in Memo → Quotations. On edit: missing = unchanged, [] = remove all.
+  attachments: AttachmentsField.optional(),
 });
 
 // Without defaults: an edit must not flip a converted quotation back to ACTIVE

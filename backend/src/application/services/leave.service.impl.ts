@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { NotificationServiceImpl } from './notification.service.impl';
@@ -29,7 +30,8 @@ function parseDay(value: unknown, label: string): Date {
   return d;
 }
 
-type RequestInput = { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean };
+// attachments: medical certificate or other proof — this company's uploads, kept on the request only (private).
+type RequestInput = { employeeId: string; leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean; attachments?: unknown };
 
 @Injectable()
 export class LeaveServiceImpl {
@@ -398,6 +400,7 @@ export class LeaveServiceImpl {
   }
 
   async createRequest(companyId: string, data: RequestInput) {
+    const files = billAttachmentUrls(companyId, data.attachments);
     const p = await this.plan(this.prisma, companyId, data);
 
     const overlap = await this.prisma.leaveRequest.findFirst({
@@ -421,6 +424,7 @@ export class LeaveServiceImpl {
         halfDay: p.halfDay,
         unpaidDays: p.type.isPaid ? p.unpaidDays : 0,
         reason: data.reason,
+        ...(files.length ? { attachments: files } : {}),
         status: 'PENDING',
       },
     });

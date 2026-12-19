@@ -2,6 +2,8 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { CreateMemoDocumentDTO, UpdateMemoDocumentDTO } from '@easy-books/shared';
 import { assertTaskLink } from '../../../core/utils/task-link';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { Prisma } from '@prisma/client';
 
 // The Memo form sends plain YYYY-MM-DD dates ('' for blank ones); the
 // columns are DateTime, which rejected them — no document could be saved.
@@ -13,6 +15,22 @@ function withDates<T extends object>(dto: T): T {
     out[k] = out[k] === '' || out[k] === null ? null : new Date(out[k]);
   }
   return out;
+}
+
+// The files of a document: only this company's uploads. `attachments` is the
+// full set (the first is the main document; [] removes them all); a lone
+// documentUrl (older forms) becomes a one-file set.
+function withFiles(companyId: string, dto: { attachments?: unknown; documentUrl?: string | null }) {
+  const { attachments, documentUrl, ...rest } = dto as any;
+  if (attachments !== undefined) {
+    const files = billAttachmentUrls(companyId, attachments);
+    return { ...rest, attachments: files.length ? files : Prisma.DbNull, documentUrl: files[0] ?? null };
+  }
+  if (documentUrl !== undefined) {
+    const files = documentUrl ? billAttachmentUrls(companyId, [documentUrl]) : [];
+    return { ...rest, attachments: files.length ? files : Prisma.DbNull, documentUrl: files[0] ?? null };
+  }
+  return rest;
 }
 
 @Injectable()
@@ -36,14 +54,14 @@ export class MemoServiceImpl {
     // meaningful to display, without requiring the frontend to invent a "title" concept.
     const title = dto.title || (dto as any).clientName || (dto as any).vendorName || dto.category || 'Document';
     await assertTaskLink(this.prisma, dto.companyId, (dto as any).referenceId);
-    return this.prisma.memoDocument.create({ data: { ...withDates(dto), title } as any });
+    return this.prisma.memoDocument.create({ data: { ...withFiles(dto.companyId, withDates(dto)), title } as any });
   }
 
   async update(id: string, companyId: string, dto: UpdateMemoDocumentDTO) {
     const existing = await this.prisma.memoDocument.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!existing) throw new NotFoundException('Document not found');
     await assertTaskLink(this.prisma, existing.companyId, (dto as any).referenceId);
-    return this.prisma.memoDocument.update({ where: { id }, data: withDates(dto) as any });
+    return this.prisma.memoDocument.update({ where: { id }, data: withFiles(companyId, withDates(dto)) as any });
   }
 
   async remove(id: string, companyId: string) {

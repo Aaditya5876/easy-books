@@ -16,8 +16,10 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 export class UploadController {
   constructor(@Inject(FILE_STORAGE) private readonly storage: FileStorage) {}
 
+  // Teachers too: a medical certificate with a leave request (My Leave).
+  // The file is stored under the company it was uploaded for.
   @Post()
-  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN', 'TEACHER')
   @ApiOperation({ summary: 'Upload a file (image or PDF) — returns permanent URL' })
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(FileInterceptor('file', {

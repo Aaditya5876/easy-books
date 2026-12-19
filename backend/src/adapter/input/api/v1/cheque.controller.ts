@@ -45,6 +45,14 @@ export class ChequeController {
     return this.service.create();
   }
 
+  // A photo of the cheque: replaces the old one ([] removes it); filed in Memo → Supporting Documents.
+  @Patch(':id/attachments')
+  @ApiOperation({ summary: 'Attach a photo of the cheque' })
+  @ApiQuery({ name: 'companyId', required: true })
+  setAttachments(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: { attachments?: unknown }) {
+    return this.service.setAttachments(id, companyId, body?.attachments);
+  }
+
   @Patch(':id/status')
   @ApiOperation({ summary: 'Update cheque status (deposit, clear, bounce, cancel)' })
   @ApiQuery({ name: 'companyId', required: true })

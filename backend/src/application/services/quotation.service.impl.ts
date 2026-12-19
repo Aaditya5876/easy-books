@@ -12,6 +12,8 @@ import { parseDueDate } from '../../../core/utils/bill-details';
 import { parseTdsRate } from '../../../core/utils/tax-input';
 import { nepalToday } from '../../../core/utils/bills-due';
 import { VAT_RATE } from '../../domain/vo';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { binBillMemosTx, fileBillMemoTx, filesByReference, memoFiles as memoFilesOf, resyncQuotationMemosTx, syncQuotationMemoTx } from '../../../core/utils/memo-filing';
 
 @Injectable()
 export class QuotationServiceImpl {
@@ -21,14 +23,18 @@ export class QuotationServiceImpl {
     private readonly notifications: NotificationServiceImpl,
   ) {}
 
+  // Each quotation with `files`: those filed with it in Memo → Quotations (📎 on the list).
   async findAll(companyId: string) {
-    return this.prisma.quotation.findMany({ where: { companyId }, orderBy: { createdAt: 'desc' } });
+    const quotes = await this.prisma.quotation.findMany({ where: { companyId }, orderBy: { createdAt: 'desc' } });
+    const files = await filesByReference(this.prisma, companyId, { category: 'quotation' }, quotes.map((q) => q.id));
+    return quotes.map((q) => ({ ...q, files: files.get(q.id) ?? [] }));
   }
 
   async findOne(id: string, companyId: string) {
     const q = await this.prisma.quotation.findFirst({ where: { id, companyId } });
     if (!q) throw new NotFoundException('Quotation not found');
-    return q;
+    const files = await filesByReference(this.prisma, companyId, { category: 'quotation' }, [id]);
+    return { ...q, files: files.get(id) ?? [] };
   }
 
   // The quotation with the company's letterhead details, for print / PDF / share.
@@ -96,12 +102,16 @@ export class QuotationServiceImpl {
     const dates = this.dates(dto);
     this.assertValidity(dates.dateAd, dates.validUntil);
     // The number is the server's — whatever the form typed is ignored.
-    const { totalAmount: _clientTotal, quotationNumber: _typed, ...rest } = dto;
+    const { totalAmount: _clientTotal, quotationNumber: _typed, attachments, ...rest } = dto;
+    const files = billAttachmentUrls(dto.companyId, attachments);
     return this.prisma.$transaction(async (tx) => {
       const quotationNumber = await this.nextQuotationNumberTx(tx, dto.companyId, dates.dateAd!);
-      return tx.quotation.create({
+      const quotation = await tx.quotation.create({
         data: { ...rest, ...totals, ...dates, dateBs: adToBs(dates.dateAd!), quotationNumber, status: 'ACTIVE' } as any,
       });
+      // Listed in Memo → Quotations, with its files.
+      await syncQuotationMemoTx(tx, quotation, files);
+      return { ...quotation, files };
     });
   }
 
@@ -130,7 +140,7 @@ export class QuotationServiceImpl {
     const changesMoney = moneyKeys.some((k) => dto[k] !== undefined);
     // A billed quotation matches its bill: only its notes can change.
     if (existing.status === 'CONVERTED') {
-      const changed = Object.entries(dto).filter(([k, v]) => v !== undefined && k !== 'description' && k !== 'taskId'
+      const changed = Object.entries(dto).filter(([k, v]) => v !== undefined && k !== 'description' && k !== 'taskId' && k !== 'attachments'
         && JSON.stringify(v) !== JSON.stringify(k === 'dateAd' || k === 'validUntil' ? (existing as any)[k]?.toISOString().slice(0, 10) ?? null : (existing as any)[k]));
       if (changed.length) {
         throw new BadRequestException('This quotation is already billed — only its notes can change. Change the sales bill instead.');
@@ -144,7 +154,9 @@ export class QuotationServiceImpl {
       throw new BadRequestException('"Billed" is set when the quotation is turned into a sale');
     }
 
-    const { totalAmount: _t, quotationNumber: _n, ...rest } = dto as UpdateQuotationDTO & { quotationNumber?: unknown };
+    const { totalAmount: _t, quotationNumber: _n, attachments, ...rest } = dto as UpdateQuotationDTO & { quotationNumber?: unknown };
+    // Files sent = the new set (none = removed); not sent = unchanged.
+    const files = attachments === undefined ? undefined : billAttachmentUrls(companyId, attachments);
     const dates = this.dates(dto);
     this.assertValidity(dates.dateAd ?? existing.dateAd, dates.validUntil !== undefined ? dates.validUntil : existing.validUntil);
     const data: Record<string, unknown> = { ...rest, ...dates, ...(dates.dateAd ? { dateBs: adToBs(dates.dateAd) } : {}) };
@@ -153,7 +165,11 @@ export class QuotationServiceImpl {
       const labor = this.laborFrom(dto, Number(existing.laborCharges));
       Object.assign(data, this.computeTotals(items, labor, dto.isVat ?? existing.isVat));
     }
-    return this.prisma.quotation.update({ where: { id }, data: data as any });
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.quotation.update({ where: { id }, data: data as any });
+      const memo = await syncQuotationMemoTx(tx, updated, files);
+      return { ...updated, files: memo ? memoFilesOf(memo) : [] };
+    });
   }
 
   async remove(id: string, companyId: string) {
@@ -162,7 +178,11 @@ export class QuotationServiceImpl {
     if (existing.status === 'CONVERTED') {
       throw new BadRequestException('This quotation is already billed — delete the sales bill first, then the quotation.');
     }
-    return this.prisma.quotation.delete({ where: { id } });
+    // Its Memo entry goes to the Recycle Bin.
+    return this.prisma.$transaction(async (tx) => {
+      await binBillMemosTx(tx, companyId, id, true);
+      return tx.quotation.delete({ where: { id } });
+    });
   }
 
   // To Sale: an udharo sales bill at the quoted prices. Optional:
@@ -283,6 +303,14 @@ export class QuotationServiceImpl {
         data: { status: 'CONVERTED', remark: 'BILLED', salesOrderId: order.id },
       });
       if (claimed.count === 0) throw new BadRequestException('Quotation already converted');
+
+      // Memo: the quotation shows Billed, and its files go with the bill (Sales Bills).
+      await resyncQuotationMemosTx(tx, companyId, [id]);
+      const files = (await filesByReference(tx, companyId, { category: 'quotation' }, [id])).get(id) ?? [];
+      await fileBillMemoTx(tx, companyId, 'sales', {
+        id: order.id, number: invoiceNumber, partyName: client.name, partyContact: quotation.clientContact,
+        amount: Number(order.totalAmount), dateAd, dateBs,
+      }, files);
 
       // Deduct stock (never below zero), logged on each item.
       for (const item of computedItems) {

@@ -22,13 +22,14 @@ describe('quotation payload', () => {
       items: [{ description: 'Brake pad', quantity: 2, unit: 'Piece', unitPrice: 500 }],
       laborItems: [{ description: 'Fitting', amount: 300 }],
       totalAmount: 1469,
+      attachments: [], // no files picked
     });
   });
 
-  it('on edit sends the job link (or null) and, once billed, only the notes', () => {
+  it('on edit sends the job link (or null) and, once billed, only the notes and files', () => {
     expect(toQuotationPayload({ ...form, task_id: '' }, { isEdit: true }).taskId).toBeNull();
     expect(toQuotationPayload({ ...form, task_id: 't1', remark: 'BILLED' }, { isEdit: true, converted: true }))
-      .toEqual({ description: 'Valid 30 days', taskId: 't1' });
+      .toEqual({ description: 'Valid 30 days', taskId: 't1', attachments: [] });
   });
 
   it('an unknown remark falls back to Quoted', () => {

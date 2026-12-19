@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { api } from '@/api/adapter';
@@ -30,6 +31,8 @@ import { QUOTATION_REMARKS, remarksFor, toQuotationPayload, quotationToForm, isQ
 import { useCompanyUnits, unitOptions } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import ConvertQuotationDialog from '../components/shared/ConvertQuotationDialog';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
+import { PaymentProofLinks } from '@/components/shared/PaymentProof';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 import { nepalToday } from '@/lib/nepalToday';
@@ -57,6 +60,7 @@ const EMPTY_FORM = {
   valid_until: '', remark: 'QUOTED', notes: '',
   items: [{ description: '', quantity: 1, unit: '', unit_price: 0, total: 0 }],
   labor_items: [{ description: '', amount: 0 }],
+  attachments: [], // filed with it in Memo → Quotations
 };
 
 export default function Quotations() {
@@ -198,6 +202,17 @@ export default function Quotations() {
     loadClients();
     setEditQuotation(quotationToForm(quotation));
   }
+
+  // ?open=<quotation id> (from Memo → Quotations): open that quotation.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const id = searchParams.get('open');
+    if (!id || loading) return;
+    const q = quotations.find((x) => x.id === id);
+    if (q) openEdit(q);
+    else toast.error(t('quotations.notFound', { defaultValue: 'That quotation was not found — it may have been deleted.' }));
+    setSearchParams((p) => { p.delete('open'); return p; }, { replace: true });
+  }, [searchParams, loading, quotations]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Form helpers (Add dialog) ────────────────────────────────────────────────
   function selectClientForForm(clientId) {
@@ -420,7 +435,15 @@ export default function Quotations() {
         </div>
       ),
     },
-    { key: 'quotation_number', label: t('quotations.quoteNumber', { defaultValue: 'Quote #' }), filterValue: colFilters.quotation_number, onFilterChange: v => setCol('quotation_number', v) },
+    {
+      key: 'quotation_number', label: t('quotations.quoteNumber', { defaultValue: 'Quote #' }), filterValue: colFilters.quotation_number, onFilterChange: v => setCol('quotation_number', v),
+      render: (row) => (
+        <span className="inline-flex items-center gap-1.5">
+          {row.quotation_number}
+          <PaymentProofLinks files={row.files} title={t('quotations.viewFiles', { defaultValue: 'Attached files' })} />
+        </span>
+      ),
+    },
     { key: 'client_name', label: t('quotations.client', { defaultValue: 'Client' }), filterValue: colFilters.client_name, onFilterChange: v => setCol('client_name', v), render: (row) => <span className="font-medium">{row.client_name}</span> },
     {
       key: 'valid_until', label: t('quotations.validUntil', { defaultValue: 'Valid Until' }), render: (row) => row.valid_until
@@ -580,7 +603,7 @@ export default function Quotations() {
               </div>
               {data.status === 'CONVERTED' && (
                 <p className="rounded-md bg-green-50 px-2 py-1.5 text-[11px] text-green-800 dark:bg-green-950/40 dark:text-green-300">
-                  {t('quotations.billedLockedNotes', { defaultValue: 'Already turned into a bill — only the notes can change. To change anything else, change the sales bill.' })}
+                  {t('quotations.billedLockedNotes', { defaultValue: 'Already turned into a bill — only the notes and attachments can change. To change anything else, change the sales bill.' })}
                 </p>
               )}
             </div>
@@ -730,6 +753,19 @@ export default function Quotations() {
               onChange={e => setData(d => ({ ...d, notes: e.target.value }))}
               placeholder={t('quotations.notesTermsPlaceholder', { defaultValue: 'Payment terms, validity conditions, special notes...' })}
             />
+          </div>
+
+          {/* Files: filed with the quotation in Memo → Quotations */}
+          <div>
+            <Label className="text-xs">{t('quotations.attachments', { defaultValue: 'Attachments' })} <span className="text-muted-foreground">({t('quotations.optional', { defaultValue: 'optional' })})</span></Label>
+            <FileAttachmentZone
+              files={data.attachments || []}
+              onChange={(files) => setData(d => ({ ...d, attachments: files }))}
+              maxFiles={10}
+              label={t('quotations.attachmentsHint', { defaultValue: "Client's request, drawings, signed copy…" })}
+              className="mt-1"
+            />
+            <p className="text-[11px] text-muted-foreground mt-1">{t('quotations.attachmentsMemoNote', { defaultValue: 'Saved in Memo → Quotations with this quotation.' })}</p>
           </div>
         </div>
       </div>

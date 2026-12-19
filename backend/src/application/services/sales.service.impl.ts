@@ -12,7 +12,7 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
-import { billFilesById, binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
+import { billFilesById, binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx, resyncQuotationMemosTx } from '../../../core/utils/memo-filing';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
@@ -467,10 +467,11 @@ export class SalesServiceImpl {
       // A bill made from a quotation: the quotation is open again, to bill anew.
       // (Older ones are found by the "Converted from Quotation #…" note.)
       const fromQuote = order.notes?.match(/^Converted from Quotation #(.+)$/)?.[1];
-      await tx.quotation.updateMany({
-        where: { companyId, status: 'CONVERTED', OR: [{ salesOrderId: id }, ...(fromQuote ? [{ quotationNumber: fromQuote, salesOrderId: null }] : [])] },
-        data: { status: 'ACTIVE', remark: 'QUOTED', salesOrderId: null },
-      });
+      const reopen = { companyId, status: 'CONVERTED' as const, OR: [{ salesOrderId: id }, ...(fromQuote ? [{ quotationNumber: fromQuote, salesOrderId: null }] : [])] };
+      const reopened = await tx.quotation.findMany({ where: reopen, select: { id: true } });
+      await tx.quotation.updateMany({ where: reopen, data: { status: 'ACTIVE', remark: 'QUOTED', salesOrderId: null } });
+      // Memo → Quotations shows it Quoted again.
+      await resyncQuotationMemosTx(tx, companyId, reopened.map((q) => q.id));
     });
   }
 

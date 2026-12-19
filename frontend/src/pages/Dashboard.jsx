@@ -555,7 +555,7 @@ function Overview() {
                           </button>
                         )}
                         {c.source === 'cheque' && (
-                          <Link to="/cheques" className="rounded-md border border-border px-2 py-1 text-[10px] font-medium hover:bg-muted">
+                          <Link to="/transactions?tab=cheques" className="rounded-md border border-border px-2 py-1 text-[10px] font-medium hover:bg-muted">
                             {t('bizDashboard.openCheques', { defaultValue: 'Open' })}
                           </Link>
                         )}
