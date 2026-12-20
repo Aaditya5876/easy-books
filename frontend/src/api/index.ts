@@ -43,7 +43,8 @@ export const salesApi = {
   toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
   // Email a saved bill to the customer: { to, note? }.
-  email: (id: string, data: { to: string; note?: string }) => apiClient.post(`/api/v1/sales/${id}/email`, data, { params: { companyId: companyId() } }),
+  // pdf: base64 of the printed bill (lib/documentPdf), attached to the email.
+  email: (id: string, data: { to: string; note?: string; pdf?: string }) => apiClient.post(`/api/v1/sales/${id}/email`, data, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/sales', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/sales/${id}`, data, { params: { companyId: companyId() } }),
   remove: (id: string) => apiClient.delete(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
@@ -142,7 +143,8 @@ export const leaveApi = {
   // Self-service — open to every role.
   selfContext: () => apiClient.get('/api/v1/leave/self/context', { params: { companyId: companyId() } }),
   selfRequests: () => apiClient.get('/api/v1/leave/self/requests', { params: { companyId: companyId() } }),
-  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean }) =>
+  // attachments: medical certificate / proof (this company's upload urls), kept on the request only.
+  applySelf: (data: { leaveTypeId: string; startDate: string; endDate: string; reason?: string; halfDay?: boolean; attachments?: string[] }) =>
     apiClient.post('/api/v1/leave/self/requests', data, { params: { companyId: companyId() } }),
   // Working days, paid and unpaid days of a leave before asking for it.
   previewSelf: (data: { leaveTypeId: string; startDate: string; endDate: string; halfDay?: boolean }) =>
@@ -244,6 +246,8 @@ export const quotationApi = {
   convert: (id: string, body: object = {}) => apiClient.post(`/api/v1/quotations/${id}/convert`, body, { params: { companyId: companyId() } }),
   // The quotation with the company letterhead, for print / PDF / WhatsApp.
   print: (id: string) => apiClient.get(`/api/v1/quotations/${id}/print`, { params: { companyId: companyId() } }),
+  // Email to the client; pdf: base64 of the printed quotation (lib/documentPdf).
+  email: (id: string, data: { to: string; note?: string; pdf?: string }) => apiClient.post(`/api/v1/quotations/${id}/email`, data, { params: { companyId: companyId() } }),
 };
 
 // Memos
@@ -292,6 +296,9 @@ export const chequeApi = {
   // status: DEPOSITED | CLEARED | BOUNCED | CANCELLED; bankAccountId for deposit / clear.
   setStatus: (id: string, data: { status: string; bankAccountId?: string; notes?: string }) =>
     apiClient.patch(`/api/v1/cheques/${id}/status`, data, { params: { companyId: companyId() } }),
+  // The cheque's photo (urls of this company's uploads); [] removes it. Filed in Memo → Supporting Documents.
+  setAttachments: (id: string, attachments: string[]) =>
+    apiClient.patch(`/api/v1/cheques/${id}/attachments`, { attachments }, { params: { companyId: companyId() } }),
 };
 
 export const bankAccountApi = {
@@ -803,4 +810,20 @@ export const fiscalYearApi = {
     apiClient.post('/api/v1/fiscal-year/close', { companyId: companyId(), fiscalYear, password }),
   reopen: (fiscalYear: string, password: string) =>
     apiClient.post('/api/v1/fiscal-year/reopen', { companyId: companyId(), fiscalYear, password }),
+};
+
+// Client data is private: GeoInfosys support access (Settings → Security for
+// the client; support sessions for GeoInfosys). See lib/supportAccess.js.
+export const supportApi = {
+  getAccess: () => apiClient.get('/api/v1/support/access', { params: { companyId: companyId() } }),
+  // access: OFF | VIEW | FULL; duration: 24h | 7d | untilOff
+  setAccess: (access: string, duration?: string) =>
+    apiClient.put('/api/v1/support/access', { access, duration }, { params: { companyId: companyId() } }),
+  history: () => apiClient.get('/api/v1/support/history', { params: { companyId: companyId() } }),
+  activity: (sessionId: string) => apiClient.get(`/api/v1/support/sessions/${sessionId}/activity`, { params: { companyId: companyId() } }),
+  // GeoInfosys: the company is given explicitly (not the active one yet).
+  start: (data: { companyId: string; reason: string; emergency?: boolean; confirmName?: string }) =>
+    apiClient.post('/api/v1/support/sessions', data),
+  current: (cid: string) => apiClient.get('/api/v1/support/sessions/current', { params: { companyId: cid } }),
+  end: (sessionId: string) => apiClient.post(`/api/v1/support/sessions/${sessionId}/end`, {}),
 };

@@ -10,6 +10,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { BankAccountSelect, useBankAccounts } from '../components/shared/BankAccountSelect';
 import { apiErrorMessage, round2 } from '@/lib/bills';
 import { cn } from '@/lib/utils';
+import { Paperclip } from 'lucide-react';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
+import { PaymentProofLinks } from '@/components/shared/PaymentProof';
+import { attachmentUrls } from '@/lib/attachments';
 
 const npr = (n) => `NPR ${round2(n).toLocaleString('en-IN')}`;
 const day = (d) => (d ? String(d).slice(0, 10) : '');
@@ -30,7 +34,8 @@ const STATUS_STYLE = {
 //   Issued:   Issued → Cleared (money out of the bank) · Bounced / Cancelled: we owe the vendor again
 // Before the date on the cheque only Returned / Cancel is offered (the bank
 // won't pay it yet); a customer's cheque can only bounce once deposited.
-export default function Cheques() {
+// embedded: shown as the Cheques tab of Transactions (no page header of its own).
+export default function Cheques({ embedded = false }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [tab, setTab] = useState('received');
@@ -40,6 +45,22 @@ export default function Cheques() {
   const [bank, setBank] = useState('');
   const [saving, setSaving] = useState(false);
   const banks = useBankAccounts();
+  // The photo of one cheque: { cheque, files }.
+  const [photoFor, setPhotoFor] = useState(null);
+  const [savingPhoto, setSavingPhoto] = useState(false);
+
+  async function savePhoto() {
+    setSavingPhoto(true);
+    try {
+      await chequeApi.setAttachments(photoFor.cheque.id, attachmentUrls(photoFor.files));
+      await qc.invalidateQueries({ queryKey: ['cheques'] });
+      setPhotoFor(null);
+    } catch (e) {
+      toast.error(apiErrorMessage(e, t('cheques.photoSaveFailed', { defaultValue: 'Could not save the photo.' })));
+    } finally {
+      setSavingPhoto(false);
+    }
+  }
 
   const { data: cheques = [], isLoading } = useQuery({
     queryKey: ['cheques'],
@@ -115,10 +136,14 @@ export default function Cheques() {
 
   return (
     <div className="space-y-5 animate-fade-in">
-      <PageHeader
-        title={t('cheques.title', { defaultValue: 'Cheques' })}
-        subtitle={t('cheques.subtitle', { defaultValue: 'Cheques received from customers and given to vendors, until they clear' })}
-      />
+      {embedded ? (
+        <p className="text-sm text-muted-foreground">{t('cheques.subtitle', { defaultValue: 'Cheques received from customers and given to vendors, until they clear' })}</p>
+      ) : (
+        <PageHeader
+          title={t('cheques.title', { defaultValue: 'Cheques' })}
+          subtitle={t('cheques.subtitle', { defaultValue: 'Cheques received from customers and given to vendors, until they clear' })}
+        />
+      )}
 
       <div className="grid grid-cols-2 gap-3 max-w-xl">
         <div className="rounded-lg border p-3">
@@ -192,7 +217,16 @@ export default function Cheques() {
                     {notYet && <span className="rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">{t('cheques.postDated', { defaultValue: 'Post-dated' })}</span>}
                     {due && <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">{t('cheques.canDeposit', { defaultValue: c.isReceivable ? 'Can be deposited' : 'Can be cashed' })}</span>}
                   </td>
-                  <td className="px-3 py-2 font-mono text-xs">{c.chequeNumber || '—'}</td>
+                  <td className="px-3 py-2 font-mono text-xs">
+                    <div className="flex items-center gap-1.5">
+                      {c.chequeNumber || '—'}
+                      <PaymentProofLinks files={c.files} title={t('cheques.viewFiles', { defaultValue: 'Cheque photo / payment proof' })} />
+                    </div>
+                    <button type="button" className="mt-0.5 inline-flex items-center gap-0.5 font-sans text-[11px] text-primary hover:underline"
+                      onClick={() => setPhotoFor({ cheque: c, files: c.chequeFiles || [] })}>
+                      <Paperclip className="h-3 w-3" />{(c.chequeFiles || []).length ? t('cheques.changePhoto', { defaultValue: 'Change photo' }) : t('cheques.addPhoto', { defaultValue: 'Add photo' })}
+                    </button>
+                  </td>
                   <td className="px-3 py-2 font-medium">{c.partyName}</td>
                   <td className="px-3 py-2 text-xs text-muted-foreground">{c.notes || '—'}</td>
                   <td className="px-3 py-2 text-xs">{c.bankAccount ? `${c.bankAccount.bankName} · ${c.bankAccount.accountNumber}` : <span className="text-muted-foreground">—</span>}</td>
@@ -218,6 +252,26 @@ export default function Cheques() {
           </tbody>
         </table>
       </div>
+
+      <Dialog open={!!photoFor} onOpenChange={(o) => { if (!o && !savingPhoto) setPhotoFor(null); }}>
+        <DialogContent className="max-w-md">
+          {photoFor && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t('cheques.photoTitle', { defaultValue: 'Cheque photo' })} — {photoFor.cheque.chequeNumber}</DialogTitle>
+                <DialogDescription>{photoFor.cheque.partyName} · {npr(photoFor.cheque.amount)}</DialogDescription>
+              </DialogHeader>
+              <FileAttachmentZone files={photoFor.files} onChange={(files) => setPhotoFor((p) => ({ ...p, files }))} maxFiles={4}
+                label={t('cheques.photoHint', { defaultValue: 'Front and back of the cheque' })} />
+              <p className="text-[11px] text-muted-foreground">{t('cheques.photoMemoNote', { defaultValue: "Saved in Memo → Supporting Documents. Proof given with the payment stays with the payment." })}</p>
+              <DialogFooter>
+                <Button variant="outline" disabled={savingPhoto} onClick={() => setPhotoFor(null)}>{t('cheques.back', { defaultValue: 'Back' })}</Button>
+                <Button disabled={savingPhoto} onClick={savePhoto}>{savingPhoto ? t('cheques.saving', { defaultValue: 'Saving…' }) : t('cheques.savePhoto', { defaultValue: 'Save' })}</Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!action} onOpenChange={(o) => { if (!o) setAction(null); }}>
         <DialogContent className="max-w-md">

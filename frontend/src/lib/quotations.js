@@ -6,6 +6,8 @@
 //            except "mark expired / reactivate".
 //   remark — where the work stands: Quoted, Work done, Revised, Billed, Cancelled.
 
+import { attachmentUrls } from './attachments';
+
 export const QUOTATION_STATUSES = ['ACTIVE', 'CONVERTED', 'EXPIRED'];
 export const QUOTATION_REMARKS = ['QUOTED', 'WORK_DONE', 'REVISED', 'BILLED', 'CANCELLED'];
 
@@ -51,7 +53,9 @@ export function remarksFor(q) {
 // link) may change; everything else matches the bill.
 export function toQuotationPayload(form, { isEdit = false, converted = false } = {}) {
   const job = isEdit ? { taskId: form.task_id || null } : form.task_id ? { taskId: form.task_id } : {};
-  if (converted) return { description: text(form.notes), ...job };
+  // Files filed with it in Memo → Quotations (a billed one can still change them).
+  const attachments = attachmentUrls(form.attachments);
+  if (converted) return { description: text(form.notes), ...job, attachments };
   return {
     remark: QUOTATION_REMARKS.includes(form.remark) && form.remark !== 'BILLED' ? form.remark : 'QUOTED',
     description: text(form.notes),
@@ -68,6 +72,7 @@ export function toQuotationPayload(form, { isEdit = false, converted = false } =
     items: quotationItems(form.items),
     laborItems: quotationLabor(form.labor_items),
     totalAmount: quotationTotal(form),
+    attachments,
   };
 }
 
@@ -94,6 +99,7 @@ export function quotationToForm(q) {
     remark: q.remark || 'QUOTED',
     items: items.length ? items : [{ description: '', quantity: 1, unit: 'Piece', unit_price: 0, total: 0 }],
     labor_items: labor,
+    attachments: Array.isArray(q.files) ? q.files : [],
   };
 }
 

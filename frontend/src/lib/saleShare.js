@@ -31,3 +31,12 @@ export function saleWhatsappText(row, companyName = '', L = {}) {
 
 export const saleWhatsappUrl = (row, companyName, L) =>
   `https://wa.me/${whatsappNumber(salePhone(row))}?text=${encodeURIComponent(saleWhatsappText(row, companyName, L))}`;
+
+// Where to email a quotation: an email typed on it, else the saved client's.
+export function quotationEmailTo(q, clients) {
+  const typed = String(q?.clientContact ?? q?.client_contact ?? '').trim();
+  if (typed.includes('@')) return typed;
+  const id = q?.clientId ?? q?.client_id;
+  const c = id && Array.isArray(clients) ? clients.find((x) => x.id === id) : null;
+  return c?.email || '';
+}

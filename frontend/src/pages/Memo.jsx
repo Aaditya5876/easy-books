@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { memoBillLink, memoParty, memoRef } from '@/lib/memoRefs';
+import { memoBillLink, memoLinkLabel, memoParty, memoRef, memoFiles } from '@/lib/memoRefs';
+import { attachmentUrls } from '@/lib/attachments';
+import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
+import { PaymentProofLinks } from '@/components/shared/PaymentProof';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { api } from '@/api/adapter';
-import { uploadApi } from '@/api';
-import { fileUrl } from '@/lib/fileUrl';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { adToBs } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
@@ -22,7 +23,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
-import { ExternalLink, FileText, Calendar, Hash, User, Phone, Building2, Layers, Tag, Link2, Plus, Printer } from 'lucide-react';
+import { FileText, Calendar, Hash, User, Phone, Building2, Layers, Tag, Link2, Plus, Printer, Paperclip } from 'lucide-react';
 import LetterDialog, { useLetterhead, letterLabels, letterFromMemo } from '@/components/templates/LetterDialog';
 import { printLetter } from '@/lib/printQuotation';
 import { motion } from 'framer-motion';
@@ -113,7 +114,7 @@ const EMPTY_FORM = {
   // quotation
   valid_until: '', status: '',
   // common
-  description: '', amount: '', document_url: '',
+  description: '', amount: '', attachments: [],
 };
 
 // ─── Remark colour map ────────────────────────────────────────────────────────
@@ -146,6 +147,9 @@ export default function Memo() {
   const [form, setForm]                   = useState(EMPTY_FORM);
   const [selectedDoc, setSelectedDoc]     = useState(null);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  // "Files" on a row: add, change or remove that document's files.
+  const [filesFor, setFilesFor]           = useState(null); // { doc, files }
+  const [savingFiles, setSavingFiles]     = useState(false);
 
   // keep form.category in sync when tab changes so Add opens on the right category
   useEffect(() => {
@@ -211,7 +215,7 @@ export default function Memo() {
         // common
         description:     form.description,
         amount:          form.amount ? parseFloat(form.amount) : null,
-        document_url:    form.document_url,
+        attachments:     attachmentUrls(form.attachments),
         status:          form.status || null,
         company_id:      companyId,
       });
@@ -222,6 +226,20 @@ export default function Memo() {
     } catch (error) {
       console.error('Error creating document:', error);
       toast.error(t('memo.errorSavingDocument', { defaultValue: 'Error saving document: ' }) + error.message);
+    }
+  }
+
+  async function saveFiles() {
+    if (!filesFor) return;
+    setSavingFiles(true);
+    try {
+      const updated = await api.Memo.update(filesFor.doc.id, { attachments: attachmentUrls(filesFor.files) });
+      setDocuments(prev => prev.map(d => d.id === filesFor.doc.id ? { ...d, ...updated } : d));
+      setFilesFor(null);
+    } catch (e) {
+      toast.error(e?.response?.data?.message || t('memo.filesSaveFailed', { defaultValue: 'Could not save the files.' }));
+    } finally {
+      setSavingFiles(false);
     }
   }
 
@@ -243,6 +261,56 @@ export default function Memo() {
   });
 
   // ── Column definitions ──────────────────────────────────────────────────────
+  // Every tab: the document's files (📎 each), and "Files" to add or change them.
+  const filesColumn = {
+    key: 'files', label: t('memo.colFiles', { defaultValue: 'Files' }),
+    render: (row) => {
+      const files = memoFiles(row);
+      return (
+        <span className="inline-flex items-center gap-2">
+          {files.length ? <PaymentProofLinks files={files} title={t('memo.viewFile', { defaultValue: 'View file' })} /> : <span className="text-muted-foreground">-</span>}
+          {canCreate && (
+            <button type="button" className="text-[11px] text-primary hover:underline inline-flex items-center gap-0.5"
+              onClick={(e) => { e.stopPropagation(); setFilesFor({ doc: row, files }); }}>
+              <Paperclip className="w-3 h-3" />{files.length ? t('memo.changeFiles', { defaultValue: 'Change' }) : t('memo.addFiles', { defaultValue: 'Add' })}
+            </button>
+          )}
+        </span>
+      );
+    },
+  };
+  // "Open the bill / quotation / client… →" under a paper filed from a record.
+  const openLink = (row) => memoBillLink(row) && (
+    <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline" onClick={(e) => e.stopPropagation()}>
+      {{
+        bill: t('memo.openBill', { defaultValue: 'Open the bill →' }),
+        quotation: t('memo.openQuotation', { defaultValue: 'Open the quotation →' }),
+        cheque: t('memo.openCheques', { defaultValue: 'Open Cheques →' }),
+        client: t('memo.openClient', { defaultValue: 'Open the client →' }),
+        vendor: t('memo.openVendor', { defaultValue: 'Open the vendor →' }),
+      }[memoLinkLabel(row)]}
+    </Link>
+  );
+  // What people usually attach, per tab.
+  const fileHint = (category) => ({
+    quotation: t('memo.fileHintQuotation', { defaultValue: "Client's request, signed quotation…" }),
+    purchase_bill: t('memo.fileHintPurchaseBill', { defaultValue: "The vendor's bill (photo or PDF)" }),
+    sales_bill: t('memo.fileHintSalesBill', { defaultValue: 'The bill, delivery note…' }),
+    job_card: t('memo.fileHintJobCard', { defaultValue: 'Scanned job card, site photos…' }),
+    order_slip: t('memo.fileHintOrderSlip', { defaultValue: "The customer's order slip" }),
+    extra_work: t('memo.fileHintExtraWork', { defaultValue: 'Site photo, approval…' }),
+    supporting_doc: t('memo.fileHintSupportingDoc', { defaultValue: 'Contract, receipt, certificate…' }),
+    letter: t('memo.fileHintLetter', { defaultValue: 'Scan of the signed or received letter' }),
+  }[category] || t('files.attach', { defaultValue: 'Attach files' }));
+  const DOC_TYPE_LABELS = {
+    contract: t('memo.docTypeContract', { defaultValue: 'Contract' }),
+    receipt: t('memo.docTypeReceipt', { defaultValue: 'Receipt' }),
+    certificate: t('memo.docTypeCertificate', { defaultValue: 'Certificate' }),
+    cheque: t('memo.docTypeCheque', { defaultValue: 'Cheque' }),
+    party: t('memo.docTypeParty', { defaultValue: 'Client / Vendor papers' }),
+    other: t('memo.docTypeOther', { defaultValue: 'Other' }),
+  };
+
   const quotationColumns = [
     { key: 'date_ad', label: t('memo.colDate', { defaultValue: 'Date' }), render: (row) => (
       <div className="text-xs">
@@ -255,11 +323,7 @@ export default function Memo() {
       render: (row) => (
         <div>
           <span className="text-sm font-mono">{memoRef(row) || '-'}</span>
-          {memoBillLink(row) && (
-            <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline">
-              {t('memo.openBill', { defaultValue: 'Open the bill →' })}
-            </Link>
-          )}
+          {openLink(row)}
         </div>
       ) },
     { key: 'client_name', label: t('memo.colClient', { defaultValue: 'Client' }),
@@ -271,7 +335,13 @@ export default function Memo() {
     { key: 'status', label: t('memo.colRemark', { defaultValue: 'Remark' }),
       filterValue: colFilters.status, onFilterChange: v => setCol('status', v),
       filterPlaceholder: t('memo.filterRemarkPlaceholder', { defaultValue: 'e.g. Quoted' }),
-      render: (row) => (
+      render: (row) => memoBillLink(row) ? (
+        // Filed from Business → Quotations: its status follows the quotation.
+        <span title={t('memo.remarkFromQuotation', { defaultValue: 'Change it on the quotation' })}
+          className={`text-xs px-2 py-0.5 rounded-full font-medium ${remarkColors[row.status] || 'bg-gray-100 text-gray-600'}`}>
+          {row.status ? remarkLabel(row.status) : '-'}
+        </span>
+      ) : (
         <select
           value={row.status || ''}
           onChange={e => { e.stopPropagation(); updateRemark(row.id, e.target.value); }}
@@ -282,13 +352,7 @@ export default function Memo() {
           {REMARKS.map(r => <option key={r} value={r}>{remarkLabel(r)}</option>)}
         </select>
       )},
-    { key: 'document_url', label: t('memo.colDoc', { defaultValue: 'Doc' }),
-      render: (row) => row.document_url ? (
-        <a href={fileUrl(row.document_url)} target="_blank" rel="noopener noreferrer"
-           className="text-primary hover:underline flex items-center gap-1">
-          <ExternalLink className="w-3 h-3" />{t('memo.view', { defaultValue: 'View' })}
-        </a>
-      ) : '-' },
+    filesColumn,
   ];
 
   const purchaseBillColumns = [
@@ -300,11 +364,7 @@ export default function Memo() {
       render: (row) => (
         <div>
           <span className="text-sm font-mono">{memoRef(row) || '-'}</span>
-          {memoBillLink(row) && (
-            <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline">
-              {t('memo.openBill', { defaultValue: 'Open the bill →' })}
-            </Link>
-          )}
+          {openLink(row)}
         </div>
       ) },
     { key: 'vendor_name', label: t('memo.colVendor', { defaultValue: 'Vendor' }),
@@ -316,13 +376,7 @@ export default function Memo() {
       render: (row) => <span className="font-mono">{row.vendor_pan || '-'}</span> },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
       render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
-    { key: 'document_url', label: t('memo.colDocument', { defaultValue: 'Document' }),
-      render: (row) => row.document_url ? (
-        <a href={fileUrl(row.document_url)} target="_blank" rel="noopener noreferrer"
-           className="text-primary hover:underline flex items-center gap-1">
-          <ExternalLink className="w-3 h-3" />{t('memo.view', { defaultValue: 'View' })}
-        </a>
-      ) : '-' },
+    filesColumn,
   ];
 
   const salesBillColumns = [
@@ -334,11 +388,7 @@ export default function Memo() {
       render: (row) => (
         <div>
           <span className="text-sm font-mono">{memoRef(row) || '-'}</span>
-          {memoBillLink(row) && (
-            <Link to={memoBillLink(row)} className="block text-[11px] text-primary hover:underline">
-              {t('memo.openBill', { defaultValue: 'Open the bill →' })}
-            </Link>
-          )}
+          {openLink(row)}
         </div>
       ) },
     { key: 'client_name', label: t('memo.colClient', { defaultValue: 'Client' }),
@@ -347,13 +397,7 @@ export default function Memo() {
     { key: 'client_contact', label: t('memo.colContact', { defaultValue: 'Contact' }) },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
       render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
-    { key: 'document_url', label: t('memo.colDocument', { defaultValue: 'Document' }),
-      render: (row) => row.document_url ? (
-        <a href={fileUrl(row.document_url)} target="_blank" rel="noopener noreferrer"
-           className="text-primary hover:underline flex items-center gap-1">
-          <ExternalLink className="w-3 h-3" />{t('memo.view', { defaultValue: 'View' })}
-        </a>
-      ) : '-' },
+    filesColumn,
   ];
 
   const jobCardColumns = [
@@ -370,6 +414,7 @@ export default function Memo() {
     { key: 'end_date',   label: t('memo.colEnd', { defaultValue: 'End' }),   render: (row) => row.end_date   ? formatDate(row.end_date)   : '-' },
     { key: 'description', label: t('memo.colDescription', { defaultValue: 'Description' }),
       render: (row) => <span className="text-sm truncate max-w-[200px] block">{row.description || '-'}</span> },
+    filesColumn,
   ];
 
   const orderSlipColumns = [
@@ -385,6 +430,7 @@ export default function Memo() {
       render: (row) => <span className="text-sm truncate max-w-[200px] block">{row.description || '-'}</span> },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
       render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
+    filesColumn,
   ];
 
   const extraWorkColumns = [
@@ -400,6 +446,7 @@ export default function Memo() {
       render: (row) => <span className="text-sm truncate max-w-[200px] block">{row.description || '-'}</span> },
     { key: 'amount', label: t('memo.colAmount', { defaultValue: 'Amount' }),
       render: (row) => <span className="font-mono">{Number(row.amount) ? `NPR ${Number(row.amount).toLocaleString()}` : '-'}</span> },
+    filesColumn,
   ];
 
   const supportingDocColumns = [
@@ -407,18 +454,17 @@ export default function Memo() {
       <div className="text-xs"><div>{formatDate(row.date_ad)}</div><div className="text-muted-foreground">{row.date_bs}</div></div>
     )},
     { key: 'doc_type', label: t('memo.colType', { defaultValue: 'Type' }),
-      render: (row) => row.doc_type ? <span className="capitalize">{row.doc_type}</span> : '-' },
+      render: (row) => row.doc_type ? <span>{DOC_TYPE_LABELS[row.doc_type] || row.doc_type}</span> : '-' },
     { key: 'linked_reference', label: t('memo.colLinkedRef', { defaultValue: 'Linked Ref' }),
-      render: (row) => <span className="font-mono">{row.linked_reference || '-'}</span> },
+      render: (row) => (
+        <div>
+          <span className="font-mono">{row.linked_reference || '-'}</span>
+          {openLink(row)}
+        </div>
+      ) },
     { key: 'description', label: t('memo.colDescription', { defaultValue: 'Description' }),
       render: (row) => <span className="text-sm truncate max-w-[200px] block">{row.description || '-'}</span> },
-    { key: 'document_url', label: t('memo.colFile', { defaultValue: 'File' }),
-      render: (row) => row.document_url ? (
-        <a href={fileUrl(row.document_url)} target="_blank" rel="noopener noreferrer"
-           className="text-primary hover:underline flex items-center gap-1">
-          <ExternalLink className="w-3 h-3" />{t('memo.view', { defaultValue: 'View' })}
-        </a>
-      ) : '-' },
+    filesColumn,
   ];
 
   // Letters: reprinted on today's letterhead and design.
@@ -429,6 +475,8 @@ export default function Memo() {
     { key: 'linked_reference', label: t('letters.refNo', { defaultValue: 'Ref. No.' }), render: (row) => <span className="text-sm font-mono">{row.linked_reference || '-'}</span> },
     { key: 'client_name', label: t('letters.to', { defaultValue: 'To' }), render: (row) => <span className="font-medium">{row.client_name || '-'}</span> },
     { key: 'title', label: t('letters.subject', { defaultValue: 'Subject' }) },
+    // A scan of the signed (or received) letter.
+    filesColumn,
     { key: 'actions', label: '', render: (row) => (
       <Button size="sm" variant="outline" className="h-7 text-xs" onClick={(e) => { e.stopPropagation(); printLetter({ ...letterFromMemo(row), ...letterhead }, letterLabels(t)); }}>
         <Printer className="w-3.5 h-3.5 mr-1" />{t('letters.print', { defaultValue: 'Print' })}
@@ -766,6 +814,8 @@ export default function Memo() {
                           <SelectItem value="contract">{t('memo.docTypeContract', { defaultValue: 'Contract' })}</SelectItem>
                           <SelectItem value="receipt">{t('memo.docTypeReceipt', { defaultValue: 'Receipt' })}</SelectItem>
                           <SelectItem value="certificate">{t('memo.docTypeCertificate', { defaultValue: 'Certificate' })}</SelectItem>
+                          <SelectItem value="cheque">{t('memo.docTypeCheque', { defaultValue: 'Cheque' })}</SelectItem>
+                          <SelectItem value="party">{t('memo.docTypeParty', { defaultValue: 'Client / Vendor papers' })}</SelectItem>
                           <SelectItem value="other">{t('memo.docTypeOther', { defaultValue: 'Other' })}</SelectItem>
                         </SelectContent>
                       </Select>
@@ -795,44 +845,52 @@ export default function Memo() {
                 </div>
               )}
 
-              {/* File upload */}
-              {['purchase_bill', 'sales_bill', 'supporting_doc'].includes(form.category) && (
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">
-                    {t('memo.attachFile', { defaultValue: 'Attach File' })} <span className="text-muted-foreground font-normal">{t('memo.optional', { defaultValue: '(optional)' })}</span>
-                  </Label>
-                  <Input
-                    type="file"
-                    accept="image/*,.pdf"
-                    className="h-9 text-sm"
-                    onChange={async e => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      // Upload it for real — this used to keep a browser-only blob: URL,
-                      // which was saved to the record and never opened again.
-                      try {
-                        const res = await uploadApi.upload(file);
-                        setForm(prev => ({ ...prev, document_url: res.data.url }));
-                      } catch (err) {
-                        e.target.value = '';
-                        toast.error(err?.response?.data?.message || t('memo.uploadFailed', { defaultValue: 'Could not upload the file. Please try again.' }));
-                      }
-                    }}
-                  />
-                  {form.document_url && (
-                    <a href={fileUrl(form.document_url)} target="_blank" rel="noopener noreferrer"
-                       className="text-xs text-primary underline flex items-center gap-1">
-                      <ExternalLink className="w-3 h-3" />{t('memo.viewAttachedFile', { defaultValue: 'View attached file' })}
-                    </a>
-                  )}
-                </div>
-              )}
+              {/* Files: every category; the first one is the main document */}
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium">
+                  {t('memo.attachFiles', { defaultValue: 'Attach Files' })} <span className="text-muted-foreground font-normal">{t('memo.optional', { defaultValue: '(optional)' })}</span>
+                </Label>
+                <FileAttachmentZone
+                  files={form.attachments}
+                  onChange={(files) => setForm(prev => ({ ...prev, attachments: files }))}
+                  maxFiles={10}
+                  label={fileHint(form.category)}
+                />
+              </div>
             </motion.div>
           </div>
 
           <DialogFooter className="pt-3 mt-2 border-t border-border/50">
             <Button variant="outline" size="sm" onClick={() => setShowAdd(false)}>{t('memo.cancel', { defaultValue: 'Cancel' })}</Button>
             <Button size="sm" onClick={addDocument}>{t('memo.saveDocument', { defaultValue: 'Save Document' })}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Files of one document ──────────────────────────────────────────── */}
+      <Dialog open={!!filesFor} onOpenChange={open => { if (!open && !savingFiles) setFilesFor(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Paperclip className="w-4 h-4 text-primary" />
+              {t('memo.filesTitle', { defaultValue: 'Files' })}
+              {filesFor && <span className="text-muted-foreground font-normal truncate">— {filesFor.doc.title || memoParty(filesFor.doc) || memoRef(filesFor.doc)}</span>}
+            </DialogTitle>
+          </DialogHeader>
+          {filesFor && (
+            <FileAttachmentZone
+              files={filesFor.files}
+              onChange={(files) => setFilesFor(f => ({ ...f, files }))}
+              maxFiles={10}
+              label={fileHint(filesFor.doc.category)}
+            />
+          )}
+          {filesFor && memoBillLink(filesFor.doc) && filesFor.doc.category !== 'supporting_doc' && (
+            <p className="text-[11px] text-muted-foreground">{t('memo.filesFollowRecord', { defaultValue: 'These are the same files shown on the bill or quotation.' })}</p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" size="sm" disabled={savingFiles} onClick={() => setFilesFor(null)}>{t('memo.cancel', { defaultValue: 'Cancel' })}</Button>
+            <Button size="sm" disabled={savingFiles} onClick={saveFiles}>{t('memo.saveFiles', { defaultValue: 'Save Files' })}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

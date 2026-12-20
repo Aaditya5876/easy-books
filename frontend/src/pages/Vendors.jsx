@@ -1,4 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { PartyPapersField } from '../components/shared/PartyPapers';
+import { PaymentProofLinks } from '@/components/shared/PaymentProof';
+import { attachmentUrls } from '@/lib/attachments';
 import { useRequiredFields, RequiredNote } from '@/lib/useRequiredFields';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
@@ -31,7 +35,7 @@ import { apiErrorMessage } from '@/lib/bills';
 
 const PAYMENT_TERMS = ['Immediate', 'NET-15', 'NET-30', 'NET-45', 'NET-60'];
 const PAYMENT_TERM_KEYS = { 'Immediate': 'immediate', 'NET-15': 'net15', 'NET-30': 'net30', 'NET-45': 'net45', 'NET-60': 'net60' };
-const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', notes: '' };
+const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', notes: '', attachments: [] };
 
 export default function Vendors() {
   const { t } = useTranslation();
@@ -56,6 +60,18 @@ export default function Vendors() {
     if (companyId) loadData();
   }, [companyId]);
 
+  // Editing starts with the papers already filed.
+  const openEdit = (row) => setEditVendor({ ...row, attachments: row.files || [] });
+  // ?open=<id> (from Memo → Supporting Documents): open that vendor.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const id = searchParams.get('open');
+    if (!id || loading) return;
+    const row = vendors.find((x) => x.id === id);
+    if (row && canEdit) openEdit(row);
+    setSearchParams((p) => { p.delete('open'); return p; }, { replace: true });
+  }, [searchParams, loading, vendors]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function loadData() {
     setLoading(true);
     const data = await api.Vendor.filter({ company_id: companyId });
@@ -70,6 +86,7 @@ export default function Vendors() {
     try {
       await api.Vendor.create({
         ...form,
+        attachments: attachmentUrls(form.attachments), // Memo → Supporting Documents
         company_id: companyId,
         opening_balance: form.opening_balance ? parseFloat(form.opening_balance) : 0,
         credit_limit: form.credit_limit ? parseFloat(form.credit_limit) : null,
@@ -85,9 +102,10 @@ export default function Vendors() {
   async function updateVendor() {
     if (!req.check({ name: !editVendor?.name?.trim() })) return;
     try {
-      const { balance: _balance, ...vendor } = editVendor;
+      const { balance: _balance, files: _files, ...vendor } = editVendor;
       await api.Vendor.update(editVendor.id, {
         ...vendor,
+        attachments: attachmentUrls(editVendor.attachments),
         opening_balance: parseFloat(editVendor.opening_balance) || 0,
         credit_limit: editVendor.credit_limit ? parseFloat(editVendor.credit_limit) : null,
       });
@@ -108,7 +126,12 @@ export default function Vendors() {
   );
 
   const columns = [
-    { key: 'name', label: t('vendors.vendorName', { defaultValue: 'Vendor Name' }), filterValue: colFilters.name, onFilterChange: v => setCol('name', v), render: (row) => <span className="font-medium">{row.name}</span> },
+    { key: 'name', label: t('vendors.vendorName', { defaultValue: 'Vendor Name' }), filterValue: colFilters.name, onFilterChange: v => setCol('name', v), render: (row) => (
+      <span className="inline-flex items-center gap-1.5 font-medium">
+        {row.name}
+        <PaymentProofLinks files={row.files} title={t('parties.viewPapers', { defaultValue: 'Papers' })} />
+      </span>
+    ) },
     { key: 'contact_person', label: t('vendors.contactPerson', { defaultValue: 'Contact Person' }), filterValue: colFilters.contact_person, onFilterChange: v => setCol('contact_person', v) },
     { key: 'phone', label: t('vendors.phone', { defaultValue: 'Phone' }), filterValue: colFilters.phone, onFilterChange: v => setCol('phone', v) },
     { key: 'email', label: t('vendors.email', { defaultValue: 'Email' }) },
@@ -152,7 +175,7 @@ export default function Vendors() {
       {vendors.length === 0 ? (
         <EmptyState icon={Users} title={t('vendors.noVendorsYet', { defaultValue: 'No vendors yet' })} description={t('vendors.noVendorsYetHint', { defaultValue: 'Add your first vendor to start tracking purchases.' })} action={canCreate ? <Button onClick={() => setShowAdd(true)}>{t('vendors.addVendor', { defaultValue: 'Add Vendor' })}</Button> : null} />
       ) : (
-        <DataTable columns={columns} data={filtered} emptyMessage={t('vendors.noVendorsMatch', { defaultValue: 'No vendors match your search.' })} onRowClick={canEdit ? (row) => setEditVendor({ ...row }) : undefined} />
+        <DataTable columns={columns} data={filtered} emptyMessage={t('vendors.noVendorsMatch', { defaultValue: 'No vendors match your search.' })} onRowClick={canEdit ? openEdit : undefined} />
       )}
 
       <PartyStatementDialog kind="vendor" party={statementFor} open={!!statementFor} onOpenChange={(open) => { if (!open) setStatementFor(null); }} />
@@ -213,6 +236,8 @@ export default function Vendors() {
                   <Textarea className="pl-8 text-sm" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} rows={3} />
                 </div>
               </div>
+
+              <PartyPapersField files={form.attachments} onChange={(files) => setForm(f => ({ ...f, attachments: files }))} />
             </motion.div>
 
             {/* RIGHT COLUMN */}
@@ -340,6 +365,8 @@ export default function Vendors() {
                     <Textarea className="pl-8 text-sm" value={editVendor.notes || ''} onChange={e => setEditVendor({ ...editVendor, notes: e.target.value })} rows={3} />
                   </div>
                 </div>
+
+                <PartyPapersField files={editVendor.attachments} onChange={(files) => setEditVendor(c => ({ ...c, attachments: files }))} />
               </motion.div>
 
               {/* RIGHT COLUMN */}

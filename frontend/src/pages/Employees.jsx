@@ -26,6 +26,8 @@ import { toast } from 'sonner';
 import { useRole } from "@/lib/useRole";
 import BulkImportDialog from '../components/shared/BulkImportDialog';
 import { EMPLOYEE_FIELDS } from '../components/shared/bulkImportFields';
+import { EmployeeDocumentsSection } from '../components/shared/EmployeeDocuments';
+import { employeeDocsPayload } from '@/lib/attachments';
 
 // Backend enum (EmployeeStatus in schema.prisma) is uppercase — these keys must
 // match exactly or the status badge silently fails to color (and, more importantly,
@@ -52,6 +54,7 @@ const EMPTY_FORM = {
   pan_number: '',
   ssf_enrolled: '', // '' = company setting, 'yes' / 'no'
   last_working_date: '',
+  documents: [], // private papers (citizenship, CV…): on the employee only
 };
 
 // Form value of "In SSF" ↔ the API's true / false / null (company setting).
@@ -63,6 +66,7 @@ const employeeExtras = (f) => ({
   ssf_enrolled: ssfFromForm(f.ssf_enrolled),
   last_working_date: f.last_working_date || null,
   date_of_joining: f.date_of_joining || null,
+  documents: employeeDocsPayload(f.documents),
 });
 
 const ROLE_LABELS = { ADMIN: 'Admin', ACCOUNTANT: 'Accountant', STAFF: 'Staff', TEACHER: 'Teacher' };
@@ -542,7 +546,16 @@ export default function Employees() {
       label: t('employees.name', { defaultValue: 'Name' }),
       filterValue: colFilters.name,
       onFilterChange: v => setCol('name', v),
-      render: r => <span className="font-medium">{r.name}</span>,
+      render: r => (
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          {r.name}
+          {Array.isArray(r.documents) && r.documents.length > 0 && (
+            <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground font-normal" title={t('employees.documentsCount', { defaultValue: '{{count}} private papers', count: r.documents.length })}>
+              <Lock className="w-3 h-3" />{r.documents.length}
+            </span>
+          )}
+        </span>
+      ),
     },
     { key: 'department', label: t('employees.department', { defaultValue: 'Department' }), filterValue: colFilters.department, onFilterChange: v => setCol('department', v) },
     { key: 'designation', label: t('employees.designation', { defaultValue: 'Designation' }), filterValue: colFilters.designation, onFilterChange: v => setCol('designation', v) },
@@ -638,6 +651,7 @@ export default function Employees() {
             date_of_joining: row.date_of_joining ? String(row.date_of_joining).slice(0, 10) : '',
             last_working_date: row.last_working_date ? String(row.last_working_date).slice(0, 10) : '',
             pan_number: row.pan_number || '', ssf_enrolled: ssfToForm(row.ssf_enrolled),
+            documents: Array.isArray(row.documents) ? row.documents : [],
           }) : undefined}
         />
       )}
@@ -657,6 +671,7 @@ export default function Employees() {
             errors={formErrors}
             designations={designations}
           />
+          <EmployeeDocumentsSection docs={form.documents} onChange={(docs) => setForm(f => ({ ...f, documents: docs }))} />
           <DialogFooter className="mt-4">
             <Button variant="outline" onClick={() => { setShowForm(false); setForm(EMPTY_FORM); setFormErrors({}); }}>{t('employees.cancel', { defaultValue: 'Cancel' })}</Button>
             <Button onClick={save}>{t('employees.save', { defaultValue: 'Save' })}</Button>
@@ -695,6 +710,9 @@ export default function Employees() {
                 />
               )}
             />
+          )}
+          {editEmployee && (
+            <EmployeeDocumentsSection docs={editEmployee.documents} onChange={(docs) => setEditEmployee(e => ({ ...e, documents: docs }))} />
           )}
           <DialogFooter className="mt-4">
             <Button variant="outline" onClick={() => { setEditEmployee(null); setEditErrors({}); }}>{t('employees.cancel', { defaultValue: 'Cancel' })}</Button>

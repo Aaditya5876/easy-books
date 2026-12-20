@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AttachmentsField } from './attachments.schema';
 
 export const LeaveStatusEnum = z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED']);
 
@@ -15,6 +16,8 @@ export const CreateLeaveRequestSchema = z.object({
   startDate: z.string(),
   endDate: z.string(),
   reason: z.string().optional(),
+  // Medical certificate or other proof: kept on the request only (private).
+  attachments: AttachmentsField.optional(),
 });
 
 export const AllocateLeaveSchema = z.object({

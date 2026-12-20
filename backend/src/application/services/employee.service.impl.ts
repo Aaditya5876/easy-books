@@ -3,6 +3,18 @@ import { BadRequestException, Injectable, NotFoundException, ConflictException }
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { CreateEmployeeDTO, UpdateEmployeeDTO } from '@easy-books/shared';
+import { Prisma } from '@prisma/client';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+
+// An employee's private papers ([{ url, type, name }]): only this company's
+// uploads. Kept on the employee only — never in Memo (every staff can open it).
+function employeeDocuments(companyId: string, docs: unknown): { documents?: unknown } {
+  if (docs === undefined) return {};
+  const list = (Array.isArray(docs) ? docs : []) as { url: string; type: string; name?: string | null }[];
+  const urls = billAttachmentUrls(companyId, list.map((d) => d.url));
+  const documents = list.map((d, i) => ({ url: urls[i], type: d.type, name: d.name?.trim() || null }));
+  return { documents: documents.length ? documents : Prisma.DbNull };
+}
 
 @Injectable()
 export class EmployeeServiceImpl {
@@ -68,13 +80,14 @@ export class EmployeeServiceImpl {
     const typed = dto.employeeId?.trim();
     const dates = employeeDates(dto);
     const panNumber = dto.panNumber?.trim() || null;
+    const papers = employeeDocuments(dto.companyId, dto.documents);
     if (typed) {
       await this.assertEmployeeIdFree(dto.companyId, typed);
-      return this.prisma.employee.create({ data: { ...dto, name, employeeId: typed, panNumber, ...dates } as any });
+      return this.prisma.employee.create({ data: { ...dto, name, employeeId: typed, panNumber, ...dates, ...papers } as any });
     }
     // No ID typed: the next free EMP-number (shared with auto-created records).
     return createWithEmployeeId(this.prisma, dto.companyId, (employeeId) =>
-      this.prisma.employee.create({ data: { ...dto, name, employeeId, panNumber, ...dates } as any }));
+      this.prisma.employee.create({ data: { ...dto, name, employeeId, panNumber, ...dates, ...papers } as any }));
   }
 
   async update(id: string, companyId: string, dto: UpdateEmployeeDTO) {
@@ -95,7 +108,7 @@ export class EmployeeServiceImpl {
     return this.prisma.employee.update({
       where: { id },
       data: {
-        ...rest, ...dates,
+        ...rest, ...dates, ...employeeDocuments(companyId, dto.documents),
         ...(dto.panNumber !== undefined ? { panNumber: dto.panNumber?.trim() || null } : {}),
         ...(name !== undefined ? { name } : {}), ...(employeeId !== undefined ? { employeeId } : {}),
       } as any,

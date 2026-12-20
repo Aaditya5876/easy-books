@@ -12,11 +12,11 @@ import { PreferencesProvider } from '@/lib/PreferencesContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import Login from './pages/Login';
 import Terms from './pages/Terms';
+import Privacy from './pages/Privacy';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import Ledger from './pages/Ledger';
 import TdsReport from './pages/TdsReport';
-import Cheques from './pages/Cheques';
 import BankGuarantees from './pages/BankGuarantees';
 import FixedAssets from './pages/FixedAssets';
 import FinancialStatements from './pages/FinancialStatements';
@@ -105,7 +105,8 @@ const schoolRoutes = [
   { path: '/payroll', page: Payroll },
   { path: '/ledger', page: Ledger },
   { path: '/tds', page: TdsReport },
-  { path: '/cheques', page: Cheques },
+  // Cheques is a tab of Transactions now; old links land on it.
+  { path: '/cheques', page: () => <Navigate to="/transactions?tab=cheques" replace /> },
   { path: '/bank-guarantees', page: BankGuarantees },
   { path: '/fixed-assets', page: FixedAssets },
   { path: '/financial-statements', page: FinancialStatements },
@@ -177,7 +178,7 @@ const AuthenticatedApp = () => {
             <Route path="/my-leave" element={<MyLeave />} />
             <Route path="/ledger" element={<Ledger />} />
             <Route path="/tds" element={<Navigate to="/reports?tab=tds" replace />} />
-            <Route path="/cheques" element={<Cheques />} />
+            <Route path="/cheques" element={<Navigate to="/transactions?tab=cheques" replace />} />
             <Route path="/bank-guarantees" element={<BankGuarantees />} />
             <Route path="/fixed-assets" element={<FixedAssets />} />
             <Route path="/financial-statements" element={<Navigate to="/reports?tab=statements" replace />} />
@@ -226,6 +227,7 @@ function App() {
               <Routes>
                 <Route path="/login" element={<Login />} />
                 <Route path="/terms" element={<Terms />} />
+                <Route path="/privacy" element={<Privacy />} />
                 {/* Portal — completely separate auth from admin */}
                 <Route path="/portal/login" element={<PortalLogin />} />
                 <Route path="/portal/change-password" element={<PortalChangePassword />} />

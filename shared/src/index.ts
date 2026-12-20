@@ -16,6 +16,7 @@ export * from './schemas/credit-note.schema';
 export * from './schemas/cheque.schema';
 export * from './schemas/quotation.schema';
 export * from './schemas/memo.schema';
+export * from './schemas/attachments.schema';
 export * from './schemas/task.schema';
 export * from './types/common';
 export * from './utils/nepali-date';

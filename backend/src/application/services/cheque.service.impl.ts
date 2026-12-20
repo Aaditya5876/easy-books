@@ -5,6 +5,8 @@ import { TransactionServiceImpl } from './transaction.service.impl';
 import { undoChequePaymentsTx, assertChequeDue } from '../../../core/utils/cheques';
 import { nepalDateKey } from '../../../core/utils/nepal-time';
 import { nepalDay } from '../../../core/utils/bills-due';
+import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
+import { filesByReference, memoFiles, syncChequeMemoTx } from '../../../core/utils/memo-filing';
 
 // Cheques come from money that moved by cheque — a bill payment ("Receive /
 // Record Payment" or "Paid now" by Cheque) or a Transaction. Received ones go
@@ -20,17 +22,39 @@ export class ChequeServiceImpl {
     private readonly transactionService: TransactionServiceImpl,
   ) {}
 
+  // Each cheque with its files (📎): `chequeFiles` = the cheque's own photo
+  // (Memo → Supporting Documents), `files` = those plus the proof given with
+  // the payment it came from.
   async findAll(companyId: string, filters?: { status?: string; isReceivable?: boolean; bankAccountId?: string }) {
-    return this.prisma.cheque.findMany({
+    const cheques = await this.prisma.cheque.findMany({
       where: {
         companyId,
         ...(filters?.status ? { status: filters.status as any } : {}),
         ...(filters?.isReceivable !== undefined ? { isReceivable: filters.isReceivable } : {}),
         ...(filters?.bankAccountId ? { bankAccountId: filters.bankAccountId } : {}),
       },
-      include: { bankAccount: { select: { id: true, bankName: true, accountNumber: true } } },
+      include: {
+        bankAccount: { select: { id: true, bankName: true, accountNumber: true } },
+        payment: { select: { attachments: true } },
+      },
       orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }],
     });
+    const photos = await filesByReference(this.prisma, companyId, { category: 'supporting_doc', docType: 'cheque' }, cheques.map((c) => c.id));
+    return cheques.map(({ payment, ...c }) => {
+      const chequeFiles = photos.get(c.id) ?? [];
+      const proof = payment ? memoFiles({ attachments: payment.attachments }) : [];
+      return { ...c, chequeFiles, files: [...chequeFiles, ...proof.filter((f) => !chequeFiles.includes(f))] };
+    });
+  }
+
+  // The cheque's photo (front / back): the set sent replaces the old one; [] removes it.
+  // Filed in Memo → Supporting Documents (Cheque).
+  async setAttachments(id: string, companyId: string, attachments: unknown) {
+    const cheque = await this.prisma.cheque.findFirst({ where: { id, companyId } });
+    if (!cheque) throw new NotFoundException('Cheque not found');
+    const files = billAttachmentUrls(companyId, attachments ?? []);
+    await this.prisma.$transaction((tx) => syncChequeMemoTx(tx, companyId, cheque, files));
+    return { ...cheque, chequeFiles: files };
   }
 
   async findById(id: string, companyId: string) {

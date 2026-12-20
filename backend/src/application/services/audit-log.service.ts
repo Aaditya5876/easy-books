@@ -12,6 +12,7 @@ export interface AuditLogEntry {
   method: string;
   path: string;
   changes?: unknown;
+  supportSessionId?: string | null;
 }
 
 @Injectable()

@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { confirmPassword } from '../../../core/utils/password-confirm';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
-import { binBillMemosTx } from '../../../core/utils/memo-filing';
+import { binBillMemosTx, resyncQuotationMemosTx } from '../../../core/utils/memo-filing';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { LedgerPostingService } from './ledger-posting.service';
 import { NotificationServiceImpl } from './notification.service.impl';
@@ -45,8 +45,9 @@ export class RecycleBinServiceImpl {
     await this.verifyDeletedOwnership(id, type, companyId);
     const data = { deletedAt: null };
     switch (type) {
-      case 'client':    return this.prisma.client.update({ where: { id }, data });
-      case 'vendor':    return this.prisma.vendor.update({ where: { id }, data });
+      // A client / vendor comes back with its papers (Memo → Supporting Documents).
+      case 'client':    return this.prisma.$transaction(async (tx) => { await binBillMemosTx(tx, companyId, id, false); return tx.client.update({ where: { id }, data }); });
+      case 'vendor':    return this.prisma.$transaction(async (tx) => { await binBillMemosTx(tx, companyId, id, false); return tx.vendor.update({ where: { id }, data }); });
       case 'employee':  return this.prisma.employee.update({ where: { id }, data });
       case 'inventory': return this.prisma.inventoryItem.update({ where: { id }, data });
       // A bill comes back whole: its ledger entries, its stock and its Memo papers.
@@ -197,6 +198,7 @@ export class RecycleBinServiceImpl {
       await binBillMemosTx(tx, companyId, id, false);
       if (quote && quote.status === 'ACTIVE') {
         await tx.quotation.update({ where: { id: quote.id }, data: { status: 'CONVERTED', remark: 'BILLED', salesOrderId: id } });
+        await resyncQuotationMemosTx(tx, companyId, [quote.id]);
       }
       return updated;
     }, { timeout: 15000 });

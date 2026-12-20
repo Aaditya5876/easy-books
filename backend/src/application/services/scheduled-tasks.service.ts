@@ -346,7 +346,8 @@ export class ScheduledTasksService {
       if (updates.length > 0) {
         const totalItems = updates.reduce((sum, u) => sum + u.items.length, 0);
         try {
-          await this.notifications.notifyRole(company.id, ['ADMIN', 'SUPER_ADMIN'], {
+          // The client's own admins only: the details are client data.
+          await this.notifications.notifyRole(company.id, ['ADMIN'], {
             type: 'SYSTEM_AUTOMATION',
             title: 'Nightly automation completed',
             message: `${totalItems} update(s) made automatically — ${updates.map((u) => u.label).join(', ')}.`,

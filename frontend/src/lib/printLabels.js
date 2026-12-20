@@ -26,3 +26,26 @@ export function invoiceLabels(t) {
     bank: t('print.bank', { defaultValue: 'Payment details' }),
   };
 }
+
+// Translated words for a printed quotation (Quotations → Print / PDF, Email).
+export function quotationLabels(t) {
+  return {
+    quotationTitle: t('quotations.printTitle', { defaultValue: 'QUOTATION' }),
+    quotationNumber: t('quotations.printNumber', { defaultValue: 'Quotation #' }),
+    date: t('quotations.printDate', { defaultValue: 'Date' }),
+    validUntil: t('quotations.validUntil', { defaultValue: 'Valid until' }),
+    to: t('quotations.printTo', { defaultValue: 'To' }),
+    description: t('quotations.printDescription', { defaultValue: 'Description' }),
+    qty: t('quotations.printQty', { defaultValue: 'Qty' }),
+    rate: t('quotations.printRate', { defaultValue: 'Rate' }),
+    discount: t('quotations.printDiscount', { defaultValue: 'Disc.' }),
+    amount: t('quotations.printAmount', { defaultValue: 'Amount' }),
+    labour: t('quotations.printLabour', { defaultValue: 'Labour' }),
+    subtotal: t('quotations.printSubtotal', { defaultValue: 'Subtotal' }),
+    discountTotal: t('quotations.printDiscountTotal', { defaultValue: 'Discount' }),
+    vat: t('quotations.printVat', { defaultValue: 'VAT (13%)' }),
+    total: t('quotations.printTotal', { defaultValue: 'Total' }),
+    notes: t('quotations.printNotes', { defaultValue: 'Notes' }),
+    quotationFooter: t('quotations.printFooter', { defaultValue: 'Prices are valid until the date above. This is a quotation, not a bill.' }),
+  };
+}

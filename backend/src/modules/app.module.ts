@@ -12,6 +12,7 @@ import { CompanyModule } from './identity-admin/company.module';
 import { SubscriptionModule } from './identity-admin/subscription.module';
 import { UserModule } from './identity-admin/user.module';
 import { AuditLogModule } from './identity-admin/audit-log.module';
+import { SupportAccessModule } from './identity-admin/support-access.module';
 import { RecycleBinModule } from './identity-admin/recycle-bin.module';
 import { EmployeeModule } from './hrms/employee.module';
 import { AttendanceModule } from './hrms/attendance.module';
@@ -98,6 +99,7 @@ import { PrismaService } from '../../core/db/psql/prisma.client';
     AiModule,
     BulkImportModule,
     AuditLogModule,
+    SupportAccessModule,
     ReportsModule,
     FixedAssetModule,
     ScheduledTasksModule,

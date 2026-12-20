@@ -5,6 +5,10 @@ import { NO_COMPANY_SCOPE_KEY } from '../decorators/no-company-scope.decorator';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { isCompanyAccessible } from '../../../core/modules/company-access';
 import { NotificationServiceImpl } from '../../application/services/notification.service.impl';
+import { ROLES_KEY } from '../decorators/roles.decorator';
+import { PLATFORM_ACCESS_KEY } from '../decorators/platform-access.decorator';
+import { COMPANY_PARAM_KEY } from '../decorators/company-param.decorator';
+import { ActiveSupportSession, activeSupportSession, isReadMethod, supportSessionRequired, supportViewOnly } from '../../../core/utils/support-session';
 
 // Global, runs on every staff-authenticated request. Neither RolesGuard (only
 // checks the user's global role string) nor ModuleAccessGuard (only checks
@@ -15,8 +19,10 @@ import { NotificationServiceImpl } from '../../application/services/notification
 // data by swapping the companyId parameter. This guard closes that hole at
 // a single point instead of patching every controller individually.
 //
-// SUPER_ADMIN bypasses (matches RolesGuard's existing convention — it's the
-// platform-operator role, legitimately cross-company).
+// SUPER_ADMIN (GeoInfosys) is not a member of the client in any real sense:
+// client data is private. Platform routes are open to them; every other
+// company route needs an open support session for that company
+// (core/utils/support-session.ts), and a VIEW session allows reads only.
 @Injectable()
 export class CompanyAccessGuard implements CanActivate {
   constructor(
@@ -47,7 +53,7 @@ export class CompanyAccessGuard implements CanActivate {
       [req.query?.companyId, req.params?.companyId, req.body?.companyId]
         .filter((v): v is string => typeof v === 'string' && v.length > 0),
     )];
-    if (user.role === 'SUPER_ADMIN') return true;
+    if (user.role === 'SUPER_ADMIN') return this.superAdminMayEnter(context, req, companyIds);
 
     if (companyIds.length === 0) {
       const noCompanyScope = this.reflector.getAllAndOverride<boolean>(NO_COMPANY_SCOPE_KEY, [
@@ -91,6 +97,30 @@ export class CompanyAccessGuard implements CanActivate {
         throw new ForbiddenException(message);
       }
     }
+    return true;
+  }
+
+  private async superAdminMayEnter(context: ExecutionContext, req: any, companyIds: string[]): Promise<boolean> {
+    const handlers = [context.getHandler(), context.getClass()];
+    const roles = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, handlers);
+    if (roles?.includes('SUPER_ADMIN') || this.reflector.getAllAndOverride<boolean>(PLATFORM_ACCESS_KEY, handlers)) return true;
+
+    const param = this.reflector.getAllAndOverride<string>(COMPANY_PARAM_KEY, handlers);
+    const fromParam = param ? req.params?.[param] : undefined;
+    const targets = [...new Set([...companyIds, ...(typeof fromParam === 'string' && fromParam ? [fromParam] : [])])];
+    if (targets.length === 0) {
+      // Their own things (profile, notifications, own company links) only.
+      if (this.reflector.getAllAndOverride<boolean>(NO_COMPANY_SCOPE_KEY, handlers)) return true;
+      throw new BadRequestException('companyId is required');
+    }
+    let session: ActiveSupportSession | null = null;
+    for (const companyId of targets) {
+      session = await activeSupportSession(this.prisma, req.user.sub, companyId);
+      if (!session) throw supportSessionRequired();
+      if (session.level !== 'FULL' && !isReadMethod(req.method)) throw supportViewOnly();
+    }
+    // Read by AuditLogInterceptor: every request in a session is recorded.
+    req.supportSession = session;
     return true;
   }
 

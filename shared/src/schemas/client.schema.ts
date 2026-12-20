@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AttachmentsField } from './attachments.schema';
 import { PAYMENT_TERMS } from '../payment-terms';
 import { withoutDefaults, optionalEmail } from './update-schema';
 
@@ -23,6 +24,9 @@ export const CreateClientSchema = z.object({
   // Most that may be owed at once (warning on udharo sales; credit left with a vendor).
   creditLimit: z.coerce.number().finite().min(0).nullable().optional(),
   notes: z.string().optional(),
+  // PAN/VAT certificate, agreement…: filed in Memo → Supporting Documents.
+  // On edit: missing = unchanged, [] = remove all.
+  attachments: AttachmentsField.optional(),
 });
 
 export const UpdateClientSchema = z.object(withoutDefaults(CreateClientSchema.shape)).omit({ companyId: true }).partial();

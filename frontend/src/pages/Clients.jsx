@@ -1,4 +1,8 @@
 import { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { PartyPapersField } from '../components/shared/PartyPapers';
+import { PaymentProofLinks } from '@/components/shared/PaymentProof';
+import { attachmentUrls } from '@/lib/attachments';
 import { useRequiredFields, RequiredNote } from '@/lib/useRequiredFields';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
@@ -33,7 +37,7 @@ import { apiErrorMessage } from '@/lib/bills';
 const CRM_STATUSES = ['prospect', 'active', 'inactive'];
 const toServerStatus = (s) => String(s || 'active').toUpperCase();
 const PAYMENT_TERMS = ['Immediate', 'NET-15', 'NET-30', 'NET-45', 'NET-60'];
-const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', crm_status: 'active', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', notes: '' };
+const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', crm_status: 'active', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', notes: '', attachments: [] };
 
 export default function Clients() {
   const { t } = useTranslation();
@@ -58,6 +62,18 @@ export default function Clients() {
     if (companyId) loadData();
   }, [companyId]);
 
+  // Editing starts with the papers already filed.
+  const openEdit = (row) => setEditClient({ ...row, attachments: row.files || [] });
+  // ?open=<id> (from Memo → Supporting Documents): open that client.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const id = searchParams.get('open');
+    if (!id || loading) return;
+    const row = clients.find((x) => x.id === id);
+    if (row && canEdit) openEdit(row);
+    setSearchParams((p) => { p.delete('open'); return p; }, { replace: true });
+  }, [searchParams, loading, clients]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function loadData() {
     setLoading(true);
     const data = await api.Client.filter({ company_id: companyId });
@@ -73,6 +89,7 @@ export default function Clients() {
     try {
       await api.Client.create({
         ...form,
+        attachments: attachmentUrls(form.attachments), // Memo → Supporting Documents
         company_id: companyId,
         crm_status: toServerStatus(form.crm_status),
         opening_balance: form.opening_balance ? parseFloat(form.opening_balance) : 0,
@@ -89,9 +106,10 @@ export default function Clients() {
   async function updateClient() {
     if (!req.check({ name: !editClient?.name?.trim() })) return;
     try {
-      const { balance: _balance, ...client } = editClient;
+      const { balance: _balance, files: _files, ...client } = editClient;
       await api.Client.update(editClient.id, {
         ...client,
+        attachments: attachmentUrls(editClient.attachments),
         crm_status: toServerStatus(editClient.crm_status),
         opening_balance: parseFloat(editClient.opening_balance) || 0,
         credit_limit: editClient.credit_limit ? parseFloat(editClient.credit_limit) : null,
@@ -133,7 +151,12 @@ export default function Clients() {
   );
 
   const columns = [
-    { key: 'name', label: t('clients.clientName', { defaultValue: 'Client Name' }), filterValue: colFilters.name, onFilterChange: v => setCol('name', v), render: (row) => <span className="font-medium">{row.name}</span> },
+    { key: 'name', label: t('clients.clientName', { defaultValue: 'Client Name' }), filterValue: colFilters.name, onFilterChange: v => setCol('name', v), render: (row) => (
+      <span className="inline-flex items-center gap-1.5 font-medium">
+        {row.name}
+        <PaymentProofLinks files={row.files} title={t('parties.viewPapers', { defaultValue: 'Papers' })} />
+      </span>
+    ) },
     { key: 'contact_person', label: t('clients.contact', { defaultValue: 'Contact' }), filterValue: colFilters.contact_person, onFilterChange: v => setCol('contact_person', v) },
     { key: 'phone', label: t('clients.phone', { defaultValue: 'Phone' }) },
     { key: 'email', label: t('clients.email', { defaultValue: 'Email' }) },
@@ -191,7 +214,7 @@ export default function Clients() {
       {clients.length === 0 ? (
         <EmptyState icon={UserCheck} title={t('clients.noClientsYet', { defaultValue: 'No clients yet' })} description={t('clients.noClientsYetHint', { defaultValue: 'Add your first client to start managing your sales relationships.' })} action={canCreate ? <Button onClick={() => setShowAdd(true)}>{t('clients.addClient', { defaultValue: 'Add Client' })}</Button> : null} />
       ) : (
-        <DataTable columns={columns} data={filtered} emptyMessage={t('clients.noClientsMatchSearch', { defaultValue: 'No clients match your search.' })} onRowClick={canEdit ? (row) => setEditClient({ ...row }) : undefined} />
+        <DataTable columns={columns} data={filtered} emptyMessage={t('clients.noClientsMatchSearch', { defaultValue: 'No clients match your search.' })} onRowClick={canEdit ? openEdit : undefined} />
       )}
 
       <PartyStatementDialog kind="client" party={statementFor} open={!!statementFor} onOpenChange={(open) => { if (!open) setStatementFor(null); }} />
@@ -326,6 +349,8 @@ export default function Clients() {
                   <Textarea className="pl-8 text-sm" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} rows={3} />
                 </div>
               </div>
+
+              <PartyPapersField files={form.attachments} onChange={(files) => setForm(f => ({ ...f, attachments: files }))} />
             </motion.div>
           </div>
 
@@ -467,6 +492,8 @@ export default function Clients() {
                     <Textarea className="pl-8 text-sm" value={editClient.notes || ''} onChange={e => setEditClient({ ...editClient, notes: e.target.value })} rows={3} />
                   </div>
                 </div>
+
+                <PartyPapersField files={editClient.attachments} onChange={(files) => setEditClient(c => ({ ...c, attachments: files }))} />
               </motion.div>
             </div>
           )}

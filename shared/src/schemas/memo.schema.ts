@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AttachmentsField } from './attachments.schema';
 
 export const CreateMemoDocumentSchema = z.object({
   companyId: z.string().uuid(),
@@ -8,7 +9,8 @@ export const CreateMemoDocumentSchema = z.object({
   dateAd: z.string(),
   dateBs: z.string().optional(),
   documentType: z.string().optional(),
-  attachments: z.array(z.string()).optional(),
+  // This company's uploads only (checked by the server); the first is the main document.
+  attachments: AttachmentsField.optional(),
   referenceId: z.string().optional(),
   clientName: z.string().optional(),
   clientContact: z.string().optional(),
@@ -26,7 +28,7 @@ export const CreateMemoDocumentSchema = z.object({
   linkedReference: z.string().optional(),
   description: z.string().optional(),
   amount: z.number().optional(),
-  documentUrl: z.string().optional(),
+  documentUrl: z.string().optional().nullable(),
   status: z.string().optional(),
 });
 

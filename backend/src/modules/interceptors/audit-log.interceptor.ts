@@ -36,18 +36,21 @@ export class AuditLogInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
     const req = context.switchToHttp().getRequest();
     const { method, originalUrl, params, query, body, user } = req;
+    // GeoInfosys working in a client's data (support session): every request
+    // is recorded, reads too, so the client sees each page opened.
+    const support = req.supportSession as { id: string; companyId: string } | undefined;
 
-    if (!MUTATING_METHODS.has(method)) {
+    if (!MUTATING_METHODS.has(method) && !support) {
       return next.handle();
     }
 
-    const action = method === 'DELETE' ? 'DELETE' : method === 'POST' ? 'CREATE' : 'UPDATE';
+    const action = !MUTATING_METHODS.has(method) ? 'VIEW' : method === 'DELETE' ? 'DELETE' : method === 'POST' ? 'CREATE' : 'UPDATE';
     const pathSegments = (originalUrl.split('?')[0] as string).split('/').filter(Boolean);
     // Drop the "api"/"v1" prefix, then drop any trailing uuid-looking segments
     // (e.g. /api/v1/ledger/accounts/:id -> module "ledger/accounts").
     const moduleSegments = pathSegments.slice(2).filter((seg: string) => !UUID_PATTERN.test(seg));
     const module = moduleSegments.join('/') || 'unknown';
-    const companyId = query?.companyId || body?.companyId || params?.companyId || null;
+    const companyId = query?.companyId || body?.companyId || params?.companyId || support?.companyId || null;
     const redactWholeBody = WHOLE_BODY_REDACT_MODULES.some((pattern) => pattern.test(module));
 
     return next.handle().pipe(
@@ -64,7 +67,8 @@ export class AuditLogInterceptor implements NestInterceptor {
             entityId,
             method,
             path: pathSegments.join('/'),
-            changes: redactWholeBody ? '[REDACTED]' : redact(body),
+            changes: action === 'VIEW' ? undefined : redactWholeBody ? '[REDACTED]' : redact(body),
+            supportSessionId: support?.id ?? null,
           })
           .catch(() => {
             // AuditLogService.record already swallows/logs its own errors —

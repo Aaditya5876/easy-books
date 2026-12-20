@@ -1,0 +1,38 @@
+// Client data is private: GeoInfosys support opens a client only with the
+// client's permission (Settings → Security) or as a logged emergency.
+// Helpers shared by the client's Security tab and the super admin screens.
+
+export const SUPPORT_REQUIRED_EVENT = 'support-session-required';
+export const MIN_REASON = 10;
+export const DURATIONS = ['24h', '7d', 'untilOff'];
+
+const pick = (o, ...keys) => {
+  for (const k of keys) if (o && o[k] !== undefined) return o[k];
+  return undefined;
+};
+
+// From the API ({ access, until }) or a company row (supportAccess…).
+export function accessState(src, now = new Date()) {
+  const level = pick(src, 'access', 'supportAccess', 'support_access') || 'OFF';
+  const until = pick(src, 'until', 'supportAccessUntil', 'support_access_until') ?? null;
+  const on = (level === 'VIEW' || level === 'FULL') && (!until || new Date(until).getTime() > now.getTime());
+  return on ? { on, level, until } : { on: false, level: 'OFF', until: null };
+}
+
+export function sessionState(s, now = new Date()) {
+  if (s?.endedAt) return 'ended';
+  return new Date(s?.expiresAt).getTime() > now.getTime() ? 'open' : 'expired';
+}
+
+export const reasonOk = (reason) => String(reason || '').trim().length >= MIN_REASON;
+
+export function confirmNameMatches(typed, name) {
+  const a = String(typed || '').trim().toLowerCase();
+  return !!a && a === String(name || '').trim().toLowerCase();
+}
+
+export const isSupportRequiredError = (err) =>
+  err?.response?.status === 403 && err?.response?.data?.code === 'SUPPORT_SESSION_REQUIRED';
+
+// "20 Dec, 15:30" in the viewer's locale.
+export const shortTime = (d) => (d ? new Date(d).toLocaleString('en-NP', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');

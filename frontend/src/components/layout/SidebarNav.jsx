@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, BookOpen, ArrowLeftRight, Users, UserCheck, Layers,
   Package, ShoppingCart, Receipt, FileText,
-  FileSpreadsheet, CalendarCheck, Banknote, FileCheck, ShieldCheck, Monitor,
+  FileSpreadsheet, CalendarCheck, Banknote, ShieldCheck, Monitor,
   ChevronLeft, ChevronRight, ChevronDown, ClipboardList, BarChart2,
   Kanban, BedDouble, UserCircle, Settings, Shield,
   GraduationCap, School, BookMarked, DollarSign, Trophy,
@@ -43,7 +43,6 @@ const navSections = [
     items: [
       { icon: BookOpen, label: 'Ledger', path: '/ledger', module: 'FINANCE_LEDGER' },
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', module: 'FINANCE_TRANSACTIONS' },
-      { icon: FileCheck, label: 'Cheques', path: '/cheques', module: 'FINANCE_TRANSACTIONS' },
       { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', module: 'FINANCE_ADVANCED' },
       { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', module: 'FINANCE_ADVANCED' },
     ]
@@ -177,7 +176,6 @@ const schoolNavSections = [
       { icon: ArrowLeftRight, label: 'Transactions', path: '/transactions', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
       { icon: FileSpreadsheet, label: 'Financial Statements', path: '/financial-statements', minRole: 'accountant', module: 'FINANCE_LEDGER' },
       { icon: Percent, label: 'TDS & Tax', path: '/tds', minRole: 'accountant', module: 'FINANCE_LEDGER' },
-      { icon: FileCheck, label: 'Cheques', path: '/cheques', minRole: 'accountant', module: 'FINANCE_TRANSACTIONS' },
       { icon: ShieldCheck, label: 'Bank Guarantees', path: '/bank-guarantees', minRole: 'accountant', module: 'FINANCE_ADVANCED' },
       { icon: Monitor, label: 'Fixed Assets', path: '/fixed-assets', minRole: 'accountant', module: 'FINANCE_ADVANCED' },
     ]

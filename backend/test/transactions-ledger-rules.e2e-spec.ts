@@ -184,11 +184,11 @@ describe('Transactions and Ledger rules', () => {
       expect((await ok(admin.get(`/api/v1/ledger/accounts/${secret.id}`))).accountName).toBe('Private Fund');
     });
 
-    it('GeoInfosys support (super admin) can\'t hide, find or open it', async () => {
+    it('GeoInfosys support (super admin) can\'t hide, find or open it (no support session: client data is private)', async () => {
       const sup = (await loginAs(ctx, companyId, 'SUPER_ADMIN')).api;
       expect((await sup.post('/api/v1/ledger/accounts/hidden/search', { accountName: 'Private', password: PASSWORD })).status).toBe(403);
       expect((await sup.post(`/api/v1/ledger/accounts/${secret.id}/toggle-hidden`, { password: PASSWORD })).status).toBe(403);
-      expect((await sup.get(`/api/v1/ledger/accounts/${secret.id}`)).status).toBe(404);
+      expect((await sup.get(`/api/v1/ledger/accounts/${secret.id}`)).status).toBe(403);
     });
 
     it('a hidden account with entries can\'t be deleted; still counts in the reports', async () => {

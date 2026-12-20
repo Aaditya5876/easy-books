@@ -18,6 +18,9 @@ import PageHeader from '../components/shared/PageHeader';
 import UnitListEditor from '../components/shared/UnitListEditor';
 import CompanyUnitsCard from '../components/settings/CompanyUnitsCard';
 import ItemFieldsCard from '../components/settings/ItemFieldsCard';
+import SupportAccessPanel from '../components/settings/SupportAccessPanel';
+import OpenClientDialog from '../components/settings/OpenClientDialog';
+import { accessState, shortTime } from '@/lib/supportAccess';
 import SubscriptionPanel from '../components/subscription/SubscriptionPanel';
 import ClientPlanDialog from '../components/subscription/ClientPlanDialog';
 import PriceListEditor from '../components/subscription/PriceListEditor';
@@ -34,7 +37,7 @@ import {
 import {
   Building2, Plus, Trash2, Save, ImagePlus, X, UserPlus, Copy, Check, Shield,
   Phone, Mail, MapPin, Hash, User, Palette, Type, Bell, RotateCcw, Upload,
-  Recycle, RotateCw, Lock, AlertTriangle, Clock, Zap, QrCode, Power, PowerOff, Layers, KeyRound, ExternalLink,
+  Recycle, RotateCw, Lock, AlertTriangle, Clock, Zap, QrCode, Power, PowerOff, Layers, KeyRound, ExternalLink, ShieldCheck,
   Search, ChevronRight, ChevronDown, UserCircle, CreditCard, Tags
 } from 'lucide-react';
 
@@ -223,12 +226,21 @@ export default function Settings() {
   // SUPER_ADMIN never owns a company of their own — Preferences (company
   // branding/fiscal year/etc.) is meaningless for them, so land on Clients
   // instead whenever they open Settings with no explicit tab requested.
-  const [activeTab, setActiveTab] = useState(location.state?.tab || (isSuperAdmin ? 'clients' : 'companies'));
+  // ?tab=security comes from notification links (they carry no router state).
+  const queryTab = new URLSearchParams(location.search).get('tab');
+  const [activeTab, setActiveTab] = useState(location.state?.tab || queryTab || (isSuperAdmin ? 'clients' : 'companies'));
+  // GeoInfosys: the client being opened in support mode (OpenClientDialog).
+  const [openClient, setOpenClient] = useState(null);
+  const [openClientReason, setOpenClientReason] = useState('');
 
   // TopBar links here with e.g. navigate('/settings', { state: { tab: 'clients',
   // openAddCompany: true } }) — a useEffect (not just the lazy initial state
   // above) so it still takes effect on an in-place navigation to a route
   // that's already mounted (state change without a remount).
+  useEffect(() => {
+    if (queryTab) setActiveTab(queryTab);
+  }, [queryTab]);
+
   useEffect(() => {
     if (!location.state) return;
     if (location.state?.tab) setActiveTab(location.state.tab);
@@ -1094,9 +1106,12 @@ export default function Settings() {
         setTempPassword(res.data.tempPassword);
       }
       setProvisionForm({ companyName: '', product: 'SCHOOL', businessType: '', otherBusinessDesc: '', adminName: '', adminEmail: '', units: [], startPlan: 'TRIAL', paymentMethod: 'CASH' });
-      // Step straight into the new client (no "Switch To" click needed): the
-      // header dropdown and sidebar follow via notifyCompaniesChanged().
-      if (res.data?.company?.id) setActiveCompanyId(res.data.company.id);
+      // Client data is private: setting up the new client is a support
+      // session too (it starts with 7 days of setup access), with a reason.
+      if (res.data?.company?.id) {
+        setOpenClientReason(t('support.setupReason', { defaultValue: 'Initial setup of the new account' }));
+        setOpenClient(res.data.company);
+      }
       loadCompanies();
       loadAllClients();
       notifyCompaniesChanged();
@@ -1260,6 +1275,11 @@ export default function Settings() {
               <Tags className="w-3.5 h-3.5" />{t('subscription.pricingTab', { defaultValue: 'Pricing' })}
             </TabsTrigger>
           )}
+          {user?.role === 'ADMIN' && (
+            <TabsTrigger value="security" className="gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5" />{t('support.tab', { defaultValue: 'Security' })}
+            </TabsTrigger>
+          )}
           {isAdmin && (
             <TabsTrigger value="recycle-bin" className="gap-1.5">
               <Recycle className="w-3.5 h-3.5" />{t('settings.tabRecycleBin', { defaultValue: 'Recycle Bin' })}
@@ -1398,6 +1418,18 @@ export default function Settings() {
                                     {t('settings.deactivated', { defaultValue: 'Deactivated' })}
                                   </span>
                                 )}
+                                {(() => {
+                                  // What the client allows GeoInfosys support (client data is private).
+                                  const sa = accessState(c);
+                                  return (
+                                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${sa.on ? 'bg-violet-50 text-violet-700' : 'bg-secondary text-muted-foreground'}`}
+                                      title={t('support.badgeTitle', { defaultValue: 'GeoInfosys support access allowed by the client' })}>
+                                      {sa.on
+                                        ? `${t('support.badgeOn', { defaultValue: 'Support: {{level}}', level: sa.level === 'FULL' ? t('support.levelFull', { defaultValue: 'View and fix' }) : t('support.levelView', { defaultValue: 'View only' }) })}${sa.until ? ` · ${shortTime(sa.until)}` : ''}`
+                                        : t('support.badgeOff', { defaultValue: 'Support: off' })}
+                                    </span>
+                                  );
+                                })()}
                                 {c.isActive !== false && extensionStatusText && (
                                   <span className="text-[10px] bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded-full font-medium shrink-0" title={t('settings.subscriptionExtendedHint', { defaultValue: 'Used the one-time 3-day extension' })}>
                                     {t('settings.subscriptionExtended', { defaultValue: 'Extended' })}
@@ -1432,9 +1464,12 @@ export default function Settings() {
                                         header resolves this correctly even when SUPER_ADMIN
                                         isn't personally linked to the company — see TopBar.jsx
                                         loadData() and AuthContext.jsx's resolveActiveCompanyOverride. */}
+                                    {/* Client data is private: opening it is a support
+                                        session (the client's permission, or an emergency),
+                                        recorded and shown to the client. */}
                                     {c.isActive !== false && (
-                                      <Button size="sm" variant="outline" onClick={() => { setActiveCompanyId(c.id); window.location.href = '/'; }}>
-                                        <ExternalLink className="w-3.5 h-3.5 mr-1.5" />{t('settings.switchToCompany', { defaultValue: 'Switch To' })}
+                                      <Button size="sm" variant="outline" onClick={() => { setOpenClientReason(''); setOpenClient(c); }}>
+                                        <ExternalLink className="w-3.5 h-3.5 mr-1.5" />{t('support.openClient', { defaultValue: 'Open client' })}
                                       </Button>
                                     )}
                                     {admin && (
@@ -2497,6 +2532,12 @@ export default function Settings() {
         </TabsContent>
 
         {/* ── Recycle Bin Tab ────────────────────────────────────────────── */}
+        {user?.role === 'ADMIN' && (
+          <TabsContent value="security" className="mt-4">
+            <SupportAccessPanel />
+          </TabsContent>
+        )}
+
         <TabsContent value="recycle-bin" className="mt-4 space-y-4">
           {!binAccessGranted ? (
             /* Password Gate */
@@ -2689,6 +2730,9 @@ export default function Settings() {
         </TabsContent>
       </Tabs>
 
+      {isSuperAdmin && (
+        <OpenClientDialog company={openClient} defaultReason={openClientReason} onClose={() => setOpenClient(null)} />
+      )}
       {isSuperAdmin && planDialogCompany && (
         <ClientPlanDialog
           company={planDialogCompany}

@@ -3,6 +3,7 @@ import { useLocation, useOutlet } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import SidebarNav from './layout/SidebarNav';
 import TopBar from './layout/TopBar';
+import SupportModeBanner from './layout/SupportModeBanner';
 import FloatingToolWindow from './layout/FloatingToolWindow';
 import OnboardingTour from './guide/OnboardingTour';
 import { cn } from "@/lib/utils";
@@ -56,6 +57,7 @@ export default function Layout() {
         isMobile ? "ml-0" : sidebarCollapsed ? "ml-[68px]" : "ml-[240px]"
       )}>
         <TopBar onToolOpen={setActiveTool} onMobileMenuToggle={() => setMobileMenuOpen((v) => !v)} />
+        <SupportModeBanner />
         <main className="p-4 xl:p-6 max-w-[1600px] mx-auto">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div

@@ -536,6 +536,16 @@ export default function Login() {
                         onClick={e => e.stopPropagation()}
                       >
                         {t('auth.termsAndAgreement', { defaultValue: 'Terms and Agreement' })}
+                      </Link>{' '}
+                      {t('auth.andThe', { defaultValue: 'and the' })}{' '}
+                      <Link
+                        to="/privacy"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary hover:underline font-medium"
+                        onClick={e => e.stopPropagation()}
+                      >
+                        {t('auth.privacyPolicy', { defaultValue: 'Privacy Policy' })}
                       </Link>
                     </span>
                   </label>
@@ -797,6 +807,10 @@ export default function Login() {
                             {t('auth.agreeToTermsPrefix', { defaultValue: 'I agree to the' })}{' '}
                             <Link to="/terms" target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
                               {t('auth.termsAndAgreement', { defaultValue: 'Terms and Agreement' })}
+                            </Link>{' '}
+                            {t('auth.andThe', { defaultValue: 'and the' })}{' '}
+                            <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
+                              {t('auth.privacyPolicy', { defaultValue: 'Privacy Policy' })}
                             </Link>
                           </Label>
                         </div>
@@ -819,6 +833,10 @@ export default function Login() {
         <p className="text-center text-xs text-muted-foreground mt-4">
           <Link to="/terms" target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
             {t('auth.termsAndAgreement', { defaultValue: 'Terms and Agreement' })}
+          </Link>
+          {' · '}
+          <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
+            {t('auth.privacyPolicy', { defaultValue: 'Privacy Policy' })}
           </Link>
         </p>
       )}

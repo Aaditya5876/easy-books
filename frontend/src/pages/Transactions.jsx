@@ -37,6 +37,7 @@ import EmptyState from '../components/EmptyState';
 import FloatingBankBrowser from '../components/FloatingBankBrowser';
 import { BankAccountSelect } from '../components/shared/BankAccountSelect';
 import { nepalToday } from '@/lib/nepalToday';
+import Cheques from './Cheques';
 
 // Transactions = money moving. Bills themselves (VAT, TDS, stock) are made in
 // Purchase / Sales; paying them is done here.
@@ -135,6 +136,14 @@ export default function Transactions() {
   useEffect(() => {
     if (companyId) loadData();
   }, [companyId]);
+
+  // ?tab=cheques (old Cheques page links, Dashboard, Memo): open that tab.
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (!tab) return;
+    if (['all', 'purchase', 'sales', 'expense', 'other', 'banks', 'cheques'].includes(tab)) setActiveTab(tab);
+    setSearchParams((p) => { p.delete('tab'); return p; }, { replace: true });
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function loadData() {
     setLoading(true);
@@ -672,9 +681,12 @@ export default function Transactions() {
           <TabsTrigger value="expense">{t('transactions.tabExpenses', { defaultValue: 'Expenses' })}</TabsTrigger>
           <TabsTrigger value="other">{t('transactions.tabOther', { defaultValue: 'Other' })}</TabsTrigger>
           <TabsTrigger value="banks">{t('transactions.tabBankAccounts', { defaultValue: 'Bank accounts' })}</TabsTrigger>
+          <TabsTrigger value="cheques">{t('transactions.tabCheques', { defaultValue: 'Cheques' })}</TabsTrigger>
         </TabsList>
 
-        {activeTab === 'banks' ? (
+        {activeTab === 'cheques' ? (
+          <div className="mt-4"><Cheques embedded /></div>
+        ) : activeTab === 'banks' ? (
           <div className="mt-4 space-y-4">
             {/* Browser-style bank account tabs */}
             <div className="flex items-center gap-1 bg-muted/50 border border-border rounded-lg p-1 overflow-x-auto">

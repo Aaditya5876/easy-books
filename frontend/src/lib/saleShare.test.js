@@ -32,3 +32,15 @@ describe('sending a sales bill', () => {
     expect(saleWhatsappUrl(row, 'My Shop')).toMatch(/^https:\/\/wa\.me\/9779841234567\?text=Namaste/);
   });
 });
+
+describe('quotationEmailTo', () => {
+  it('a typed email on the quotation first, then the saved client\'s', async () => {
+    const { quotationEmailTo } = await import('./saleShare');
+    const clients = [{ id: 'c1', email: 'gopal@example.com' }];
+    expect(quotationEmailTo({ clientContact: 'sita@example.com', clientId: 'c1' }, clients)).toBe('sita@example.com');
+    expect(quotationEmailTo({ clientContact: '9800000000', clientId: 'c1' }, clients)).toBe('gopal@example.com');
+    expect(quotationEmailTo({ client_contact: '9800000000', client_id: 'c1' }, clients)).toBe('gopal@example.com');
+    expect(quotationEmailTo({ clientContact: '' }, clients)).toBe('');
+    expect(quotationEmailTo(null, null)).toBe('');
+  });
+});

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { withoutDefaults, optionalEmail } from './update-schema';
+import { EmployeeDocumentsField } from './attachments.schema';
 
 export const EmployeeStatusEnum = z.enum(['ACTIVE', 'INACTIVE', 'ON_LEAVE']);
 export const EmploymentTypeEnum = z.enum(['FULL_TIME', 'PART_TIME']);
@@ -36,6 +37,9 @@ const employeeBaseFields = {
   // expected hours/day, used by attendance-based salary deduction instead of
   // the company's standard working hours.
   contractedHoursPerDay: z.number().positive().max(24).optional(),
+  // Citizenship, PAN, CV, appointment letter, contract…: private, kept on the
+  // employee only. On edit: missing = unchanged, [] = remove all.
+  documents: EmployeeDocumentsField.optional(),
 };
 
 // PART_TIME without contractedHoursPerDay would leave attendance-based salary

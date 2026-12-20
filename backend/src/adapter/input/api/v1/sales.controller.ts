@@ -44,9 +44,9 @@ export class SalesController {
   // Email a saved bill to the customer — anyone who can make sales.
   @Post(':id/email')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
-  @ApiOperation({ summary: 'Email a saved bill to the customer ({ to, note? })' })
+  @ApiOperation({ summary: 'Email a saved bill to the customer ({ to, note?, pdf? }; pdf: base64 of the printed bill)' })
   @ApiQuery({ name: 'companyId', required: true })
-  emailInvoice(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: { to?: string; note?: string }) {
+  emailInvoice(@Param('id') id: string, @Query('companyId') companyId: string, @Body() body: { to?: string; note?: string; pdf?: string }) {
     return this.service.emailInvoice(id, companyId, body);
   }
 
