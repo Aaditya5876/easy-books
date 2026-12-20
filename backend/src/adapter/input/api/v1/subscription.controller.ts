@@ -1,3 +1,5 @@
+import { PlatformAccess } from '../../../../modules/decorators/platform-access.decorator';
+import { CompanyParam } from '../../../../modules/decorators/company-param.decorator';
 import { Query, Controller, Get, Post, Put, Body, Param, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import {
@@ -14,6 +16,8 @@ import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe
 @ApiTags('Subscriptions')
 @ApiBearerAuth()
 @NoCompanyScope()
+// /:id is the company: SUPER_ADMIN needs a support session for it.
+@CompanyParam('id')
 @Controller('api/v1/subscriptions')
 export class SubscriptionController {
   constructor(private readonly service: SubscriptionService) {}
@@ -34,6 +38,8 @@ export class SubscriptionController {
 
   @Get('company/:id')
   @Roles('ADMIN')
+  // Billing, not the client's records: GeoInfosys reads it without a support session.
+  @PlatformAccess()
   @ApiOperation({ summary: "A company's plan, expiry, user count, prices and payments" })
   getForCompany(@Param('id') id: string, @Req() req: any) {
     return this.service.getForCompany(id, req.user.sub, req.user.role);

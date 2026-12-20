@@ -2,6 +2,7 @@ import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../decorators/roles.decorator';
 import { STAFF_TAG_KEY } from '../decorators/requires-staff-tag.decorator';
+import { PLATFORM_ACCESS_KEY } from '../decorators/platform-access.decorator';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -24,8 +25,20 @@ export class RolesGuard implements CanActivate {
     // If user not set yet (shouldn't happen when both guards are global), allow through
     if (!user) return true;
 
-    // SUPER_ADMIN bypasses all role and tag restrictions
-    if (user.role === 'SUPER_ADMIN') return true;
+    // SUPER_ADMIN: platform routes (@Roles naming SUPER_ADMIN, or
+    // @PlatformAccess) are theirs. On any other company route they act as
+    // that company's ADMIN — and only inside a support session, which
+    // CompanyAccessGuard (next) requires. A route even an ADMIN can't use
+    // stays closed to them too.
+    if (user.role === 'SUPER_ADMIN') {
+      if (required?.includes('SUPER_ADMIN')) return true;
+      const platform = this.reflector.getAllAndOverride<boolean>(PLATFORM_ACCESS_KEY, [context.getHandler(), context.getClass()]);
+      if (platform) return true;
+      if (required && required.length > 0 && !required.includes('ADMIN')) {
+        throw new ForbiddenException(`Role '${user.role}' cannot access this resource`);
+      }
+      return true;
+    }
 
     if (required && required.length > 0 && !required.includes(user.role)) {
       throw new ForbiddenException(`Role '${user.role}' cannot access this resource`);

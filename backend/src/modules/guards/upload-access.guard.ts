@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { uploadOwner } from '../../adapter/input/api/v1/upload.util';
 import { PORTAL_COOKIE } from './portal.guard';
+import { activeSupportSession, supportSessionRequired } from '../../../core/utils/support-session';
 
 // Files are named <companyId>_<uuid>.<ext>: only that company's staff and its
 // students' portal accounts may open them. A file without the prefix belongs
@@ -26,7 +27,15 @@ export class UploadAccessGuard implements CanActivate {
 
     const staff = this.verify(token, process.env.JWT_ACCESS_SECRET);
     if (staff) {
-      if (staff.role === 'SUPER_ADMIN') return true;
+      if (staff.role === 'SUPER_ADMIN') {
+        // A client's file is client data: only inside a support session.
+        if (!owner) return true;
+        const session = await activeSupportSession(this.prisma, staff.sub, owner);
+        if (!session) throw supportSessionRequired();
+        req.supportSession = session; // the file view is recorded in the client's history
+        req.user ??= staff;
+        return true;
+      }
       if (!owner) throw new ForbiddenException('You do not have access to this file');
       const member = await this.prisma.userCompany.findFirst({ where: { userId: staff.sub, companyId: owner }, select: { id: true } });
       if (!member) throw new ForbiddenException('You do not have access to this file');

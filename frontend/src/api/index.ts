@@ -811,3 +811,19 @@ export const fiscalYearApi = {
   reopen: (fiscalYear: string, password: string) =>
     apiClient.post('/api/v1/fiscal-year/reopen', { companyId: companyId(), fiscalYear, password }),
 };
+
+// Client data is private: GeoInfosys support access (Settings → Security for
+// the client; support sessions for GeoInfosys). See lib/supportAccess.js.
+export const supportApi = {
+  getAccess: () => apiClient.get('/api/v1/support/access', { params: { companyId: companyId() } }),
+  // access: OFF | VIEW | FULL; duration: 24h | 7d | untilOff
+  setAccess: (access: string, duration?: string) =>
+    apiClient.put('/api/v1/support/access', { access, duration }, { params: { companyId: companyId() } }),
+  history: () => apiClient.get('/api/v1/support/history', { params: { companyId: companyId() } }),
+  activity: (sessionId: string) => apiClient.get(`/api/v1/support/sessions/${sessionId}/activity`, { params: { companyId: companyId() } }),
+  // GeoInfosys: the company is given explicitly (not the active one yet).
+  start: (data: { companyId: string; reason: string; emergency?: boolean; confirmName?: string }) =>
+    apiClient.post('/api/v1/support/sessions', data),
+  current: (cid: string) => apiClient.get('/api/v1/support/sessions/current', { params: { companyId: cid } }),
+  end: (sessionId: string) => apiClient.post(`/api/v1/support/sessions/${sessionId}/end`, {}),
+};

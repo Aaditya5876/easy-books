@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { NotificationServiceImpl } from './notification.service.impl';
+import { ONBOARDING_ACCESS_DAYS } from '../../../core/utils/support-session';
 import { MailService } from './mail.service';
 import { MODULE_KEYS, ModuleKey } from '../../../core/modules/module-keys';
 import { STAFF_TAGS } from '../../../core/modules/staff-tags';
@@ -32,6 +34,7 @@ export class UserServiceImpl {
     private readonly prisma: PrismaService,
     private readonly mailService: MailService,
     private readonly subscriptions: SubscriptionService,
+    private readonly notifications: NotificationServiceImpl,
   ) {}
 
   async inviteUser(
@@ -147,6 +150,7 @@ export class UserServiceImpl {
     const invalid = enabledModules.filter((m) => !MODULE_KEYS.includes(m as ModuleKey));
     if (invalid.length > 0) throw new BadRequestException(`Unknown module key(s): ${invalid.join(', ')}`);
 
+    const onboardingUntil = new Date(Date.now() + ONBOARDING_ACCESS_DAYS * 86400e3);
     const company = await this.prisma.company.create({
       data: {
         name: data.companyName, businessType: data.businessType, enabledModules,
@@ -154,6 +158,13 @@ export class UserServiceImpl {
         ...trialPlanFields(data.businessType),
         // GeoInfosys picks the units at onboarding; none given = the type's defaults.
         units: Array.isArray(data.units) && normalizeUnits(data.units).length ? normalizeUnits(data.units) : defaultUnitsFor(data.businessType),
+        // GeoInfosys sets the account up, so support access starts on for the
+        // first days (Terms: the client can turn it off at any time).
+        supportAccess: 'FULL',
+        supportAccessUntil: onboardingUntil,
+        supportAccessChanges: {
+          create: { byUserId: requesterId, byName: 'GeoInfosys', access: 'FULL', until: onboardingUntil, note: `Account setup by GeoInfosys (${ONBOARDING_ACCESS_DAYS} days)` },
+        },
       },
     });
 
@@ -310,6 +321,16 @@ export class UserServiceImpl {
     });
 
     const emailSent = await this.mailService.sendPasswordReset(user.email, user.name, company?.name ?? '', tempPassword);
+    // GeoInfosys did it (account recovery, no support session needed): the
+    // client's admins are told, like any other GeoInfosys action on their account.
+    if (requesterRole === 'SUPER_ADMIN') {
+      await this.notifications.notifyRole(companyId, ['ADMIN'], {
+        type: 'SUPPORT_ACCESS',
+        title: 'GeoInfosys reset a login password',
+        message: `GeoInfosys support reset the password of ${user.name} (${user.email}). They must set a new one at next sign-in.`,
+        link: '/settings?tab=security',
+      }).catch(() => {});
+    }
     // tempPassword returned regardless, same fallback rationale as provisionClient.
     return { message: 'Password reset', tempPassword, emailSent };
   }

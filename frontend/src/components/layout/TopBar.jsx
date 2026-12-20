@@ -26,6 +26,7 @@ import { getActiveCompanyId, setActiveCompanyId, clearActiveCompany, isCompanyAc
 import { onCompaniesChanged } from '@/lib/companyEvents';
 import { getTodayBS } from '@/lib/nepaliDate';
 import { useRole } from '@/lib/useRole';
+import OpenClientDialog from '../settings/OpenClientDialog';
 
 // Mirrors Settings.jsx's ROLE_I18N_KEY — kept local since it's the only other
 // place a role label is shown in the chrome.
@@ -68,6 +69,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
   const newestNotificationId = useRef(null);
   const activeCompanyRef = useRef(null);
   const [autoDetail, setAutoDetail] = useState(null);
+  const [openClient, setOpenClient] = useState(null); // GeoInfosys: client to open in support mode
   const [requestingRenewal, setRequestingRenewal] = useState(false);
   const [extendingSubscription, setExtendingSubscription] = useState(false);
 
@@ -330,6 +332,12 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     // above). It's still blocked once already selected, at the point every
     // actual data request 403s server-side; this is just picking which
     // company to look at, not an action that itself needs to succeed.
+    // GeoInfosys: client data is private — opening a client is a support
+    // session with a reason (OpenClientDialog), never a plain switch.
+    if (isSuperAdmin) {
+      if (company.id !== activeCompany?.id) setOpenClient(company);
+      return;
+    }
     switchCompany(company);
   }
 
@@ -877,6 +885,8 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     )}
 
     {/* Nightly automation detail — shown when a SYSTEM_AUTOMATION notification is clicked */}
+    {isSuperAdmin && <OpenClientDialog company={openClient} onClose={() => setOpenClient(null)} />}
+
     <Dialog open={!!autoDetail} onOpenChange={(open) => !open && setAutoDetail(null)}>
       <DialogContent className="max-w-lg">
         <DialogHeader>

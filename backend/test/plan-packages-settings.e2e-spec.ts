@@ -101,20 +101,26 @@ describe('Plan packages and Settings', () => {
       const c = await ctx.prisma.company.findUnique({ where: { id: bizId } });
       expect([c!.businessType, c!.fiscalYearStart, c!.name]).toEqual(['RETAIL', null, 'JBL Retail']);
       const home = await company('GeoInfosys', null, [], 'SERVICES');
-      const sa = await login(ctx.app, (await createUser(ctx.prisma, home, 'SUPER_ADMIN')).email, home);
+      const sa = await login(ctx.app, (await createUser(ctx.prisma, home, 'SUPER_ADMIN')).email);
+      // Editing the client's company is work inside its data: a support session.
+      expect((await sa.put(`/api/v1/companies/${bizId}`, { businessType: 'PHARMACY' }, { companyId: bizId })).status).toBe(403);
+      await admin.put('/api/v1/support/access', { access: 'FULL', duration: '24h' });
+      expect((await sa.post('/api/v1/support/sessions', { companyId: bizId, reason: 'Moving the client to Pharmacy' })).status).toBe(201);
       expect((await sa.put(`/api/v1/companies/${bizId}`, { businessType: 'PHARMACY' }, { companyId: bizId })).status).toBe(200);
+      await admin.put('/api/v1/support/access', { access: 'OFF' });
       const moved = await ctx.prisma.company.findUnique({ where: { id: bizId } });
       expect([moved!.businessType, moved!.productLine]).toEqual(['PHARMACY', 'CLINIC_PHARMACY']);
       await ctx.prisma.company.update({ where: { id: bizId }, data: { businessType: 'RETAIL', productLine: 'TRADING' } });
     });
 
-    it('S3: GeoInfosys support can\'t read a client\'s audit log; its own company\'s, yes', async () => {
+    it('S3: GeoInfosys support can\'t read a client\'s audit log (no support session)', async () => {
       const home = await company('GeoInfosys HQ', null, [], 'SERVICES');
       const sa = await login(ctx.app, (await createUser(ctx.prisma, home, 'SUPER_ADMIN')).email, home);
       const r = await sa.get('/api/v1/audit-logs', { companyId: bizId });
       expect([r.status, r.body.message]).toEqual([403, expect.stringMatching(/private to the client/)]);
       expect((await sa.get('/api/v1/audit-logs/modules', { companyId: bizId })).status).toBe(403);
-      expect((await sa.get('/api/v1/audit-logs', { companyId: home })).status).toBe(200);
+      // Every client is private, including one GeoInfosys staff are linked to.
+      expect((await sa.get('/api/v1/audit-logs', { companyId: home })).status).toBe(403);
       expect((await admin.get('/api/v1/audit-logs')).status).toBe(200);
     });
 

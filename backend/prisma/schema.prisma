@@ -183,6 +183,9 @@ enum NotificationType {
   BILL_DUE
   // Nightly: a bank guarantee expires within 30 / 15 / 7 days, or has expired.
   BANK_GUARANTEE_EXPIRING
+  // GeoInfosys support access: a session opened in the client's data (to its
+  // ADMINs), a client allowing access (to SUPER_ADMINs), a login reset.
+  SUPPORT_ACCESS
 }
 
 // ─── Models ──────────────────────────────────────────────────────────────────
@@ -226,6 +229,7 @@ model User {
 
   userCompanies          UserCompany[]
   notifications          Notification[]
+  supportSessions        SupportSession[]
   notificationPreference NotificationPreference?
 
   @@map("users")
@@ -404,8 +408,55 @@ model Company {
   depreciationRuns     DepreciationRun[]
   holidays             Holiday[]
   leaveCarryovers      LeaveCarryover[]
+  // GeoInfosys support access (client data is private): OFF | VIEW | FULL,
+  // set by the company's ADMIN. Until null = until they turn it off.
+  supportAccess        String                  @default("OFF")
+  supportAccessUntil   DateTime?
+  supportSessions      SupportSession[]
+  supportAccessChanges SupportAccessChange[]
 
   @@map("companies")
+}
+
+// A GeoInfosys staff member working inside a client's data: with the client's
+// permission (GRANTED, up to 4 hours, never past the permission) or in a
+// logged emergency (EMERGENCY, 2 hours). Every request made in it is an
+// AuditLog row with this id; the client's admins see it all in Settings.
+model SupportSession {
+  id        String    @id @default(uuid())
+  companyId String
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userName  String
+  userEmail String
+  reason    String
+  kind      String // GRANTED | EMERGENCY
+  level     String // VIEW | FULL
+  startedAt DateTime  @default(now())
+  expiresAt DateTime
+  endedAt   DateTime?
+
+  @@index([companyId, startedAt])
+  @@index([userId, companyId])
+  @@map("support_sessions")
+}
+
+// Each time support access was turned on, changed or off — by the client's
+// admin, or by GeoInfosys at account setup.
+model SupportAccessChange {
+  id        String    @id @default(uuid())
+  companyId String
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  byUserId  String?
+  byName    String
+  access    String // OFF | VIEW | FULL
+  until     DateTime?
+  note      String?
+  createdAt DateTime  @default(now())
+
+  @@index([companyId, createdAt])
+  @@map("support_access_changes")
 }
 
 // One row per fiscal year a company has manually closed. Closing posts real
@@ -2173,20 +2224,24 @@ model Notification {
 // Company: the log must survive a user or company being deleted, and it must
 // never be able to block a delete elsewhere in the app.
 model AuditLog {
-  id        String   @id @default(uuid())
-  companyId String?
-  userId    String?
-  userEmail String?
-  userRole  String?
-  action    String // CREATE | UPDATE | DELETE
-  module    String // e.g. "transactions", "ledger/accounts"
-  entityId  String?
-  method    String
-  path      String
-  changes   Json?
-  createdAt DateTime @default(now())
+  id               String   @id @default(uuid())
+  companyId        String?
+  userId           String?
+  userEmail        String?
+  userRole         String?
+  action           String // CREATE | UPDATE | DELETE
+  module           String // e.g. "transactions", "ledger/accounts"
+  entityId         String?
+  method           String
+  path             String
+  changes          Json?
+  // Set when GeoInfosys made this request in a support session (reads are
+  // recorded too, as action VIEW).
+  supportSessionId String?
+  createdAt        DateTime @default(now())
 
   @@index([companyId, createdAt])
+  @@index([supportSessionId])
   @@index([module, entityId])
   @@index([userId])
   @@map("audit_logs")

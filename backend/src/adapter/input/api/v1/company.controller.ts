@@ -1,3 +1,4 @@
+import { CompanyParam } from '../../../../modules/decorators/company-param.decorator';
 import { NoCompanyScope } from '../../../../modules/decorators/no-company-scope.decorator';
 import { UpdatePayrollSettingsSchema, UpdatePayrollSettingsDTO, UnitListSchema, UNIT_PRESETS, ItemFieldListSchema, RequestRenewalSchema } from '@easy-books/shared';
 import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
@@ -9,6 +10,8 @@ import { Roles } from '../../../../modules/decorators/roles.decorator';
 @ApiTags('Companies')
 @ApiBearerAuth()
 @NoCompanyScope()
+// /:id is the company: SUPER_ADMIN needs a support session for it.
+@CompanyParam('id')
 @Controller('api/v1/companies')
 export class CompanyController {
   constructor(private readonly service: CompanyServiceImpl) {}

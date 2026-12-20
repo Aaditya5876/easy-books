@@ -1,3 +1,4 @@
+import { PlatformAccess } from '../../../../modules/decorators/platform-access.decorator';
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { UserServiceImpl } from '../../../../application/services/user.service.impl';
@@ -63,6 +64,9 @@ export class UserController {
     return this.service.updateMaxCompanies(id, maxCompanies);
   }
 
+  // GeoInfosys may reset a client login's password for account recovery
+  // without opening the client's data; the client's admins are told.
+  @PlatformAccess()
   @Post(':id/reset-password')
   @Roles('ADMIN')
   @ApiOperation({ summary: "Generate a new temp password for a user who lost theirs (forces a change on next login)" })

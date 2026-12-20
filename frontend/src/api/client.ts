@@ -26,6 +26,12 @@ apiClient.interceptors.response.use(
   async error => {
     const original = error.config;
 
+    // GeoInfosys support: the session ended (time up, ended, or the client
+    // turned access off) — the support-mode banner takes the user out.
+    if (error.response?.status === 403 && error.response?.data?.code === 'SUPPORT_SESSION_REQUIRED') {
+      window.dispatchEvent(new CustomEvent('support-session-required'));
+      return Promise.reject(error);
+    }
     if (error.response?.status !== 401) return Promise.reject(error);
 
     const url: string = original?.url || '';

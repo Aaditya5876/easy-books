@@ -54,6 +54,19 @@ export class MailService {
     }
   }
 
+  // Tells a client's admin that GeoInfosys support opened their data (or
+  // that the client's permission changed). Never throws.
+  async sendSupportNotice(to: string, subject: string, html: string): Promise<boolean> {
+    const from = this.config.get<string>('SMTP_FROM', 'OneBook Nepal <noreply@easybooks.com.np>');
+    try {
+      await this.transporter.sendMail({ from, to, subject, html });
+      return true;
+    } catch (err) {
+      this.logger.error(`Failed to send support notice to ${to}: ${err.message}`);
+      return false;
+    }
+  }
+
   // A bill emailed to the customer. Replies go to the company's own email.
   // Never throws; returns whether it went out.
   // A bill or quotation to a customer; `attachments`: its PDF (see pdfAttachment).
