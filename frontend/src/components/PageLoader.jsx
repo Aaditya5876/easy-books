@@ -1,6 +1,15 @@
 import { Skeleton } from '@/components/ui/skeleton';
 
-export default function PageLoader() {
+// full: a centred spinner for before the app frame exists (pages loading on
+// demand at the top level); otherwise the page-shaped placeholder.
+export default function PageLoader({ full = false }) {
+  if (full) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center" role="status" aria-label="Loading">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-slate-800" />
+      </div>
+    );
+  }
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">

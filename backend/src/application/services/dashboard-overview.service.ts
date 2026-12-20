@@ -1,5 +1,6 @@
 import { daysUntil, nepalToday } from '../../../core/utils/bills-due';
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { adToBs, defaultCostBehavior } from '@easy-books/shared';
 import { getCurrentFiscalYearRange } from './dashboard.service.impl';
@@ -21,6 +22,14 @@ const round = (v: number) => Math.round(v * 100) / 100;
 const bsMonth = (d: Date) => adToBs(d).slice(0, 7);
 const dayStart = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 
+// Totals are added up in the database, grouped by day: a busy year has tens of
+// thousands of ledger lines and bill lines, and loading them all made the home
+// page slow. Days are the server's local days (as adToBs reads a date), so a
+// bill just after midnight lands in the same BS month as before.
+const localDay = (col: Prisma.Sql) => Prisma.sql`to_char(${col} - make_interval(mins => ${new Date().getTimezoneOffset()}), 'YYYY-MM-DD')`;
+const fromDay = (day: string) => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); };
+type DayRow = { day: string };
+
 // Everything the dashboard shows, computed server-side from real records in
 // one call — the page used to re-derive it in the browser from guessed field
 // names and showed zeros. Same response for business and school companies.
@@ -36,12 +45,26 @@ export class DashboardOverviewService {
     const fy = { gte: startAd, lte: endAd };
     const today = dayStart();
 
+    const open = ['PENDING', 'IN_PROGRESS'] as const;
+    const taskSelect = {
+      id: true, taskNumber: true, title: true, workflowType: true, status: true, priority: true, dueDate: true, dueTime: true,
+      assignedTo: true, assignedName: true, assignedContact: true, department: true, partyName: true,
+    } as const;
+
     const [
-      sales, purchases, outstandingSales, outstandingPurchases, accounts, banks, inventory,
-      salesItems, purchaseItems, quotations, tasks, txns, pendingTxns, cheques, feeCollection, feeOutstanding,
+      salesByDay, purchasesByDay, outstandingSales, outstandingPurchases, accounts, banks, inventory,
+      plByDay, stockSoldByDay, topSellingRows, stockBoughtByDay, lastPurchases,
+      quotationGroups, taskGroups, overdueCount, activeTasks, appointments,
+      txnsByDay, pendingTxnRows, chequeTxnRefs, cheques, feeCollection, feeOutstanding, activeBgs,
     ] = await Promise.all([
-      this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, dateAd: fy }, select: { dateAd: true, totalAmount: true } }),
-      this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, dateAd: fy }, select: { dateAd: true, totalAmount: true } }),
+      this.prisma.$queryRaw<(DayRow & { total: Prisma.Decimal; n: bigint })[]>`
+        SELECT ${localDay(Prisma.sql`"dateAd"`)} AS day, SUM("totalAmount") AS total, COUNT(*) AS n
+        FROM sales_orders WHERE "companyId" = ${companyId} AND "deletedAt" IS NULL AND "dateAd" BETWEEN ${startAd} AND ${endAd}
+        GROUP BY 1`,
+      this.prisma.$queryRaw<(DayRow & { total: Prisma.Decimal; n: bigint })[]>`
+        SELECT ${localDay(Prisma.sql`"dateAd"`)} AS day, SUM("totalAmount") AS total, COUNT(*) AS n
+        FROM purchase_orders WHERE "companyId" = ${companyId} AND "deletedAt" IS NULL AND "dateAd" BETWEEN ${startAd} AND ${endAd}
+        GROUP BY 1`,
       this.prisma.salesOrder.aggregate({ where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, _sum: { totalAmount: true, paidAmount: true } }),
       this.prisma.purchaseOrder.aggregate({ where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, _sum: { totalAmount: true, paidAmount: true } }),
       this.prisma.ledgerAccount.findMany({
@@ -63,29 +86,69 @@ export class DashboardOverviewService {
         where: { companyId, deletedAt: null },
         select: { id: true, itemName: true, partNumber: true, quantity: true, unit: true, unitPurchasePrice: true, unitSellingPrice: true, lowStockThreshold: true, createdAt: true, batchNo: true, expiryDate: true, expiryAlertDays: true },
       }),
-      this.prisma.salesOrderItem.findMany({
-        where: { salesOrder: { companyId, deletedAt: null, dateAd: fy } },
-        select: { inventoryItemId: true, description: true, quantity: true, lineTotal: true, salesOrder: { select: { dateAd: true } } },
-      }),
-      this.prisma.purchaseOrderItem.findMany({
-        where: { purchaseOrder: { companyId, deletedAt: null } },
-        select: { inventoryItemId: true, quantity: true, lineTotal: true, purchaseOrder: { select: { dateAd: true } } },
-      }),
-      this.prisma.quotation.findMany({ where: { companyId, dateAd: fy }, select: { remark: true, totalAmount: true } }),
+      // Income and expense ledger lines this year, per account per day.
+      // Party (client/vendor) accounts carry memo-only lines; left out.
+      this.prisma.$queryRaw<(DayRow & { accountId: string; debit: Prisma.Decimal; credit: Prisma.Decimal; debits: bigint })[]>`
+        SELECT e."accountId", ${localDay(Prisma.sql`e."dateAd"`)} AS day,
+               SUM(e.debit) AS debit, SUM(e.credit) AS credit, COUNT(*) FILTER (WHERE e.debit > 0) AS debits
+        FROM ledger_entries e JOIN ledger_accounts a ON a.id = e."accountId"
+        WHERE e."companyId" = ${companyId} AND e."dateAd" BETWEEN ${startAd} AND ${endAd}
+          AND a."accountType"::text IN ('INCOME', 'EXPENSE') AND a."contactId" IS NULL
+        GROUP BY 1, 2`,
+      // Stocked items sold this year, per day.
+      this.prisma.$queryRaw<(DayRow & { total: Prisma.Decimal })[]>`
+        SELECT ${localDay(Prisma.sql`o."dateAd"`)} AS day, SUM(i."lineTotal") AS total
+        FROM sales_order_items i JOIN sales_orders o ON o.id = i."salesOrderId"
+        WHERE o."companyId" = ${companyId} AND o."deletedAt" IS NULL AND o."dateAd" BETWEEN ${startAd} AND ${endAd}
+          AND i."inventoryItemId" IS NOT NULL
+        GROUP BY 1`,
+      // Top 10 sellers this year: stocked items by item, others by description.
+      this.prisma.$queryRaw<{ itemId: string | null; description: string; quantity: Prisma.Decimal; amount: Prisma.Decimal }[]>`
+        SELECT MIN(i."inventoryItemId") AS "itemId", MIN(i.description) AS description,
+               SUM(i.quantity) AS quantity, SUM(i."lineTotal") AS amount
+        FROM sales_order_items i JOIN sales_orders o ON o.id = i."salesOrderId"
+        WHERE o."companyId" = ${companyId} AND o."deletedAt" IS NULL AND o."dateAd" BETWEEN ${startAd} AND ${endAd}
+        GROUP BY COALESCE(i."inventoryItemId", 'desc:' || lower(btrim(i.description, E' \t\r\n')))
+        ORDER BY quantity DESC, amount DESC
+        LIMIT 10`,
+      // Stocked items bought this year, per day.
+      this.prisma.$queryRaw<(DayRow & { total: Prisma.Decimal })[]>`
+        SELECT ${localDay(Prisma.sql`o."dateAd"`)} AS day, SUM(i."lineTotal") AS total
+        FROM purchase_order_items i JOIN purchase_orders o ON o.id = i."purchaseOrderId"
+        WHERE o."companyId" = ${companyId} AND o."deletedAt" IS NULL AND o."dateAd" BETWEEN ${startAd} AND ${endAd}
+          AND i."inventoryItemId" IS NOT NULL
+        GROUP BY 1`,
+      // When each item was last bought in (any year), for stock aging.
+      this.prisma.$queryRaw<{ itemId: string; last: Date }[]>`
+        SELECT i."inventoryItemId" AS "itemId", MAX(o."dateAd") AS last
+        FROM purchase_order_items i JOIN purchase_orders o ON o.id = i."purchaseOrderId"
+        WHERE o."companyId" = ${companyId} AND o."deletedAt" IS NULL AND i."inventoryItemId" IS NOT NULL
+        GROUP BY 1`,
+      this.prisma.quotation.groupBy({ by: ['remark'], where: { companyId, dateAd: fy }, _count: { _all: true }, _sum: { totalAmount: true } }),
+      this.prisma.task.groupBy({ by: ['status'], where: { companyId, deletedAt: null }, _count: { _all: true } }),
+      this.prisma.task.count({ where: { companyId, deletedAt: null, status: { in: [...open] }, dueDate: { lt: today } } }),
+      // The 25 open jobs due soonest (no due date last).
       this.prisma.task.findMany({
-        where: { companyId, deletedAt: null },
-        select: {
-          id: true, taskNumber: true, title: true, workflowType: true, status: true, priority: true, dueDate: true, dueTime: true,
-          assignedTo: true, assignedName: true, assignedContact: true, department: true, partyName: true,
-        },
+        where: { companyId, deletedAt: null, status: { in: [...open] } },
+        select: taskSelect, orderBy: [{ dueDate: { sort: 'asc', nulls: 'last' } }, { taskNumber: 'asc' }], take: 25,
       }),
-      this.prisma.transaction.findMany({ where: { companyId, status: 'COMPLETED', dateAd: fy }, select: { dateAd: true, category: true, amount: true } }),
+      this.prisma.task.findMany({
+        where: { companyId, deletedAt: null, workflowType: 'APPOINTMENT', status: { in: [...open] }, dueDate: { gte: today } },
+        select: taskSelect, orderBy: [{ dueDate: 'asc' }, { taskNumber: 'asc' }], take: 10,
+      }),
+      this.prisma.$queryRaw<(DayRow & { category: string; total: Prisma.Decimal })[]>`
+        SELECT ${localDay(Prisma.sql`"dateAd"`)} AS day, category::text AS category, SUM(amount) AS total
+        FROM transactions
+        WHERE "companyId" = ${companyId} AND status::text = 'COMPLETED' AND "dateAd" BETWEEN ${startAd} AND ${endAd}
+          AND category::text IN ('INCOME', 'EXPENSE')
+        GROUP BY 1, 2`,
       // Pay-later transactions, and cheque ones made before cheques were tracked on their own.
       this.prisma.transaction.findMany({
-        where: { companyId, status: 'PENDING', type: { in: ['CHEQUE', 'CREDIT'] }, NOT: { id: { in: (await this.prisma.cheque.findMany({ where: { companyId, referenceType: 'TRANSACTION' }, select: { referenceId: true } })).map((c) => c.referenceId!).filter(Boolean) } } },
+        where: { companyId, status: 'PENDING', type: { in: ['CHEQUE', 'CREDIT'] } },
         select: { id: true, type: true, category: true, amount: true, partyName: true, reference: true, description: true, dateAd: true, createdAt: true, bankAccount: { select: { bankName: true } } },
         orderBy: { dateAd: 'asc' },
       }),
+      this.prisma.cheque.findMany({ where: { companyId, referenceType: 'TRANSACTION' }, select: { referenceId: true } }),
       this.prisma.cheque.findMany({
         where: { companyId, status: { in: ['ISSUED', 'DEPOSITED'] } },
         select: { id: true, chequeNumber: true, partyName: true, amount: true, dateAd: true, issueDate: true, createdAt: true, isReceivable: true, status: true, notes: true, bankAccount: { select: { bankName: true } } },
@@ -97,41 +160,42 @@ export class DashboardOverviewService {
       isSchool
         ? this.prisma.feeInvoice.aggregate({ where: { companyId, status: { in: ['PENDING', 'PARTIAL'] } }, _sum: { totalAmount: true, paidAmount: true } })
         : null,
+      // Bank guarantees still active: those expiring within 30 days (or past
+      // their expiry date) are shown so they get extended or released in time.
+      this.prisma.bankGuarantee.findMany({
+        where: { companyId, status: 'ACTIVE' },
+        select: { id: true, bgNumber: true, partyName: true, amount: true, expiryDateAd: true, direction: true },
+        orderBy: { expiryDateAd: 'asc' },
+      }),
     ]);
+    const trackedAsCheque = new Set(chequeTxnRefs.map((c) => c.referenceId).filter(Boolean));
+    const pendingTxns = pendingTxnRows.filter((t) => !trackedAsCheque.has(t.id));
 
     // ── Ledger: income, expenses (fixed/variable), cash ────────────────────
-    // Party (client/vendor) accounts carry memo-only lines; leave them out.
     const incomeAccts = accounts.filter((a) => a.accountType === 'INCOME' && !a.contactId);
     const expenseAccts = accounts.filter((a) => a.accountType === 'EXPENSE' && !a.contactId);
-    const operatingExpenseIds = expenseAccts.filter((a) => !PURCHASE_ACCOUNTS.has(a.accountName)).map((a) => a.id);
-    const plIds = [...incomeAccts, ...expenseAccts].map((a) => a.id);
-    const plEntries = plIds.length
-      ? await this.prisma.ledgerEntry.findMany({
-          where: { companyId, accountId: { in: plIds }, dateAd: fy },
-          select: { accountId: true, dateAd: true, debit: true, credit: true },
-        })
-      : [];
     const accountById = new Map(accounts.map((a) => [a.id, a]));
-    const operating = new Set(operatingExpenseIds);
 
     let income = 0, allExpenses = 0, totalExpenses = 0, fixed = 0, variable = 0, expenseCount = 0;
     const expenseByAccount = new Map<string, number>();
     const monthly = new Map<string, { month: string; sales: number; purchase: number; expenses: number; inflow: number; outflow: number; stockPurchased: number; stockSold: number }>();
-    const month = (d: Date) => {
-      const key = bsMonth(d);
+    const month = (day: string) => {
+      const key = bsMonth(fromDay(day));
       if (!monthly.has(key)) monthly.set(key, { month: key, sales: 0, purchase: 0, expenses: 0, inflow: 0, outflow: 0, stockPurchased: 0, stockSold: 0 });
       return monthly.get(key)!;
     };
 
-    for (const e of plEntries) {
-      const acct = accountById.get(e.accountId)!;
+    for (const e of plByDay) {
+      const acct = accountById.get(e.accountId);
+      if (!acct) continue;
       if (acct.accountType === 'INCOME') { income += n(e.credit) - n(e.debit); continue; }
       const amount = n(e.debit) - n(e.credit);
       allExpenses += amount;
-      if (!operating.has(e.accountId)) continue;
+      // Purchases already show as "Total Purchase"; not counted twice.
+      if (PURCHASE_ACCOUNTS.has(acct.accountName)) continue;
       totalExpenses += amount;
-      if (n(e.debit) > 0) expenseCount++;
-      month(e.dateAd).expenses += amount;
+      expenseCount += n(e.debits);
+      month(e.day).expenses += amount;
       expenseByAccount.set(acct.accountName, (expenseByAccount.get(acct.accountName) ?? 0) + amount);
       if ((acct.costBehavior ?? defaultCostBehavior(acct.accountName)) === 'FIXED') fixed += amount;
       else variable += amount;
@@ -140,12 +204,12 @@ export class DashboardOverviewService {
     const cashAccount = accounts.find((a) => a.accountType === 'ASSET' && a.accountName === 'Cash in Hand');
 
     // ── Sales / purchases / cash flow by BS month ──────────────────────────
-    for (const s of sales) month(s.dateAd).sales += n(s.totalAmount);
-    for (const p of purchases) month(p.dateAd).purchase += n(p.totalAmount);
+    for (const r of salesByDay) month(r.day).sales += n(r.total);
+    for (const r of purchasesByDay) month(r.day).purchase += n(r.total);
     let inflow = 0, outflow = 0;
-    for (const t of txns) {
-      if (t.category === 'INCOME') { inflow += n(t.amount); month(t.dateAd).inflow += n(t.amount); }
-      if (t.category === 'EXPENSE') { outflow += n(t.amount); month(t.dateAd).outflow += n(t.amount); }
+    for (const t of txnsByDay) {
+      if (t.category === 'INCOME') { inflow += n(t.total); month(t.day).inflow += n(t.total); }
+      if (t.category === 'EXPENSE') { outflow += n(t.total); month(t.day).outflow += n(t.total); }
     }
 
     // ── Inventory ──────────────────────────────────────────────────────────
@@ -154,29 +218,18 @@ export class DashboardOverviewService {
     const outOfStock = inventory.filter((i) => n(i.quantity) <= 0);
     const itemName = (i: { itemName: string | null; partNumber: string | null }) => i.itemName || i.partNumber || 'Unnamed item';
 
-    const selling = new Map<string, { name: string; quantity: number; amount: number }>();
     let soldValueFY = 0;
-    for (const si of salesItems) {
-      const stocked = si.inventoryItemId ? itemById.get(si.inventoryItemId) : undefined;
-      if (si.inventoryItemId) {
-        soldValueFY += n(si.lineTotal);
-        month(si.salesOrder.dateAd).stockSold += n(si.lineTotal);
-      }
-      const key = si.inventoryItemId ?? `desc:${si.description.trim().toLowerCase()}`;
-      const row = selling.get(key) ?? { name: stocked ? itemName(stocked) : si.description, quantity: 0, amount: 0 };
-      row.quantity += n(si.quantity);
-      row.amount += n(si.lineTotal);
-      selling.set(key, row);
+    for (const r of stockSoldByDay) {
+      soldValueFY += n(r.total);
+      month(r.day).stockSold += n(r.total);
     }
+    const topSelling = topSellingRows.map((r) => {
+      const stocked = r.itemId ? itemById.get(r.itemId) : undefined;
+      return { name: stocked ? itemName(stocked) : r.description, quantity: n(r.quantity), amount: round(n(r.amount)) };
+    });
 
-    const lastPurchase = new Map<string, Date>();
-    for (const pi of purchaseItems) {
-      if (!pi.inventoryItemId) continue;
-      const d = pi.purchaseOrder.dateAd;
-      if (d >= startAd && d <= endAd) month(d).stockPurchased += n(pi.lineTotal);
-      const prev = lastPurchase.get(pi.inventoryItemId);
-      if (!prev || d > prev) lastPurchase.set(pi.inventoryItemId, d);
-    }
+    for (const r of stockBoughtByDay) month(r.day).stockPurchased += n(r.total);
+    const lastPurchase = new Map(lastPurchases.map((r) => [r.itemId, r.last]));
     // Age = days since the item was last bought in (or created, if never bought).
     const aging = AGING_BUCKETS.map((b) => ({ label: b.label, count: 0, value: 0 }));
     for (const i of inventory) {
@@ -207,22 +260,16 @@ export class DashboardOverviewService {
 
     // ── Quotations by remark ───────────────────────────────────────────────
     const byRemark = Object.fromEntries(QUOTATION_REMARKS.map((r) => [r, { count: 0, amount: 0 }])) as Record<string, { count: number; amount: number }>;
-    for (const q of quotations) {
-      const bucket = byRemark[q.remark] ?? (byRemark[q.remark] = { count: 0, amount: 0 });
-      bucket.count++;
-      bucket.amount = round(bucket.amount + n(q.totalAmount));
+    let quotationCount = 0, quotationAmount = 0;
+    for (const g of quotationGroups) {
+      byRemark[g.remark] = { count: g._count._all, amount: round(n(g._sum.totalAmount)) };
+      quotationCount += g._count._all;
+      quotationAmount += n(g._sum.totalAmount);
     }
 
     // ── Tasks ──────────────────────────────────────────────────────────────
-    const open = (t: { status: string }) => t.status === 'PENDING' || t.status === 'IN_PROGRESS';
-    const isOverdue = (t: { status: string; dueDate: Date | null }) => open(t) && !!t.dueDate && t.dueDate < today;
-    const byDue = (a: { dueDate: Date | null }, b: { dueDate: Date | null }) =>
-      (a.dueDate?.getTime() ?? Infinity) - (b.dueDate?.getTime() ?? Infinity);
-    const active = tasks.filter(open).sort(byDue).slice(0, 25).map((t) => ({ ...t, overdue: isOverdue(t) }));
-    const appointments = tasks
-      .filter((t) => t.workflowType === 'APPOINTMENT' && open(t) && t.dueDate && t.dueDate >= today)
-      .sort(byDue)
-      .slice(0, 10);
+    const taskCount = (status: string) => taskGroups.find((g) => g.status === status)?._count._all ?? 0;
+    const active = activeTasks.map((t) => ({ ...t, overdue: !!t.dueDate && t.dueDate < today }));
 
     // ── Cheque reminders (transactions awaiting clearance + cheque register) ─
     const endOfToday = new Date(today.getTime() + 86_400_000 - 1);
@@ -264,20 +311,13 @@ export class DashboardOverviewService {
       })),
     ].sort((a, b) => a.row.chequeDate.getTime() - b.row.chequeDate.getTime());
 
-    const totalSales = sales.reduce((s, r) => s + n(r.totalAmount), 0);
-    const totalPurchase = purchases.reduce((s, r) => s + n(r.totalAmount), 0);
+    const totalSales = salesByDay.reduce((s, r) => s + n(r.total), 0);
+    const totalPurchase = purchasesByDay.reduce((s, r) => s + n(r.total), 0);
     const receivable = n(outstandingSales._sum.totalAmount) - n(outstandingSales._sum.paidAmount)
       + (feeOutstanding ? n(feeOutstanding._sum.totalAmount) - n(feeOutstanding._sum.paidAmount) : 0);
     const payable = n(outstandingPurchases._sum.totalAmount) - n(outstandingPurchases._sum.paidAmount);
 
-    // Bank guarantees still active: those expiring within 30 days (or past
-    // their expiry date) are shown so they get extended or released in time.
     const bgToday = nepalToday();
-    const activeBgs = await this.prisma.bankGuarantee.findMany({
-      where: { companyId, status: 'ACTIVE' },
-      select: { id: true, bgNumber: true, partyName: true, amount: true, expiryDateAd: true, direction: true },
-      orderBy: { expiryDateAd: 'asc' },
-    });
     const guarantees = {
       activeCount: activeBgs.length,
       activeAmount: round(activeBgs.reduce((s, b) => s + n(b.amount), 0)),
@@ -314,8 +354,8 @@ export class DashboardOverviewService {
       ledgerSummary: {
         receivable: round(receivable),
         payable: round(payable),
-        salesCount: sales.length,
-        purchaseCount: purchases.length,
+        salesCount: salesByDay.reduce((s, r) => s + n(r.n), 0),
+        purchaseCount: purchasesByDay.reduce((s, r) => s + n(r.n), 0),
         expenseCount,
         incomeAccounts: incomeAccts.length,
         expenseAccounts: expenseAccts.length,
@@ -332,25 +372,22 @@ export class DashboardOverviewService {
         stockValue: round(inventory.reduce((s, i) => s + Math.max(0, n(i.quantity)) * n(i.unitSellingPrice), 0)),
         stockCostValue: round(inventory.reduce((s, i) => s + Math.max(0, n(i.quantity)) * n(i.unitPurchasePrice), 0)),
         soldValueFY: round(soldValueFY),
-        topSelling: [...selling.values()]
-          .sort((a, b) => b.quantity - a.quantity || b.amount - a.amount)
-          .slice(0, 10)
-          .map((r) => ({ ...r, amount: round(r.amount) })),
+        topSelling,
         aging: aging.map((a) => ({ ...a, value: round(a.value) })),
         expiring,
       },
       quotations: {
-        total: quotations.length,
-        totalAmount: round(quotations.reduce((s, q) => s + n(q.totalAmount), 0)),
+        total: quotationCount,
+        totalAmount: round(quotationAmount),
         byRemark,
       },
       tasks: {
-        total: tasks.length,
-        completed: tasks.filter((t) => t.status === 'COMPLETED').length,
-        inProgress: tasks.filter((t) => t.status === 'IN_PROGRESS').length,
-        incomplete: tasks.filter((t) => t.status === 'PENDING').length,
-        cancelled: tasks.filter((t) => t.status === 'CANCELLED').length,
-        overdue: tasks.filter(isOverdue).length,
+        total: taskGroups.reduce((s, g) => s + g._count._all, 0),
+        completed: taskCount('COMPLETED'),
+        inProgress: taskCount('IN_PROGRESS'),
+        incomplete: taskCount('PENDING'),
+        cancelled: taskCount('CANCELLED'),
+        overdue: overdueCount,
         active,
         appointments,
       },

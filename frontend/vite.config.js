@@ -24,6 +24,25 @@ export default defineConfig({
     // and the page died with "Invalid hook call".
     dedupe: ['react', 'react-dom'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            // Everything the app needs to start (React, router, layout, menus)
+            // in one file instead of dozens: on a slow link each file costs a
+            // round trip. Pages still load on demand, each in its own file.
+            { name: 'app', tags: ['$initial'] },
+            // All icons in one small file (~0.5 KB each, dozens per page).
+            { name: 'icons', test: /[\\/]node_modules[\\/]lucide-react[\\/]/ },
+            // Small app pieces used by several pages (buttons, dialogs,
+            // helpers) in one file; big ones (charts, guide text) stay apart.
+            { name: 'common', test: /[\\/]src[\\/]/, minShareCount: 2, maxModuleSize: 30_000 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

@@ -4,7 +4,7 @@ import { useTheme } from 'next-themes';
 import { Link } from 'react-router-dom';
 import { api } from '@/api/adapter';
 import { dashboardApi, taskApi, transactionApi } from '@/api';
-import { getActiveCompanyId } from '@/lib/companyContext';
+import { getActiveCompanyId, setActiveCompanyId } from '@/lib/companyContext';
 import { useRole } from '@/lib/useRole';
 import { statusLabel, workflowTypeLabel } from '@/lib/tasks';
 import { cn } from '@/lib/utils';
@@ -583,7 +583,6 @@ function NoCompanyState() {
     setCreating(true);
     try {
       const company = await api.Company.create({ name: name.trim(), is_active: true });
-      const { setActiveCompanyId } = await import('@/lib/companyContext');
       setActiveCompanyId(company.id);
       window.location.reload();
     } finally {

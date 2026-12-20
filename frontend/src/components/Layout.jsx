@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react';
+import PageLoader from '@/components/PageLoader';
+import { Suspense, useEffect, useState } from 'react';
+import lazyPage from '@/lib/lazyPage';
 import { useLocation, useOutlet } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import SidebarNav from './layout/SidebarNav';
 import TopBar from './layout/TopBar';
 import SupportModeBanner from './layout/SupportModeBanner';
-import FloatingToolWindow from './layout/FloatingToolWindow';
-import OnboardingTour from './guide/OnboardingTour';
+// Loaded after the page shows: the tools only when opened, the tour in the background.
+const FloatingToolWindow = lazyPage(() => import('./layout/FloatingToolWindow'));
+const OnboardingTour = lazyPage(() => import('./guide/OnboardingTour'));
 import { cn } from "@/lib/utils";
 import { usePreferences } from '@/lib/PreferencesContext';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -67,13 +70,17 @@ export default function Layout() {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.22, ease: [0.25, 0.1, 0.25, 1] }}
             >
-              {currentOutlet}
+              <Suspense fallback={<PageLoader />}>{currentOutlet}</Suspense>
             </motion.div>
           </AnimatePresence>
         </main>
       </div>
-      <FloatingToolWindow activeTool={activeTool} onClose={() => setActiveTool(null)} />
-      <OnboardingTour />
+      {activeTool && (
+        <Suspense fallback={null}>
+          <FloatingToolWindow activeTool={activeTool} onClose={() => setActiveTool(null)} />
+        </Suspense>
+      )}
+      <Suspense fallback={null}><OnboardingTour /></Suspense>
       {/* Once a company uploads its own logo (top-left), the OneBook logo
           moves here with the GeoInfosys credit. */}
       {prefs.companyLogoUrl && (

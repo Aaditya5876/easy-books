@@ -1,4 +1,6 @@
-import { TOUR_VERSION } from './guideContent';
+// Kept here (not in guideContent) so the app can check the tour without
+// downloading all the guide text.
+export const TOUR_VERSION = 1;
 
 // The tour runs once per user per product ("platform" | "school" | "business"),
 // so a super admin who later switches into a school still gets the school tour.

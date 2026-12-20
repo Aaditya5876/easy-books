@@ -8,7 +8,8 @@
 // in the package, or the role can't see it — is dropped automatically, so the
 // tour always matches what this user can actually click.
 
-export const TOUR_VERSION = 1;
+// Bump TOUR_VERSION (in tour.js) to show the tour again to everyone.
+export { TOUR_VERSION } from './tour';
 
 // ── Tours ────────────────────────────────────────────────────────────────
 
