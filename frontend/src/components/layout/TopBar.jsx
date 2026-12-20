@@ -208,9 +208,8 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       else clearActiveCompany();
     }
     setActiveCompany(resolved);
-    if (resolved && isCompanyAccessible(resolved)) {
-      loadSearchData(resolved, me);
-    }
+    // Search data (every client, vendor and item) loads when the search box
+    // is opened, not on every page load.
     // Pre-load unread count so the badge is right before the dropdown ever opens
     if (import.meta.env.VITE_ENABLE_NOTIFICATIONS === 'true') {
       notificationsApi.unreadCount()

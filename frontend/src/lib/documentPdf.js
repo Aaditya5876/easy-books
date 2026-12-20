@@ -1,8 +1,7 @@
 // A bill or quotation as a PDF file, made in the browser from the same HTML
 // that is printed (letterhead, print design, Nepali names exactly as on
 // screen), so it can go with an email. Returned as base64 for the API.
-import { jsPDF } from 'jspdf';
-import html2canvas from 'html2canvas';
+// jspdf + html2canvas (~600 KB) load only when a PDF is made.
 
 const A4_W_MM = 210;
 const A4_H_MM = 297;
@@ -71,6 +70,7 @@ function cleanBreaks(body) {
 }
 
 async function toPdf(body, scale, quality) {
+  const [{ jsPDF }, { default: html2canvas }] = await Promise.all([import('jspdf'), import('html2canvas')]);
   const canvas = await html2canvas(body, {
     scale, useCORS: true, backgroundColor: '#ffffff', logging: false,
     windowWidth: PAGE_W_PX, width: PAGE_W_PX,

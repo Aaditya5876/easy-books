@@ -498,6 +498,7 @@ model UserCompany {
   updatedAt DateTime @updatedAt
 
   @@unique([userId, companyId])
+  @@index([companyId])
   @@map("user_companies")
 }
 
@@ -573,6 +574,7 @@ model Employee {
   leaveRequests LeaveRequest[]
 
   @@unique([companyId, employeeId])
+  @@index([taskId])
   @@map("employees")
 }
 
@@ -592,6 +594,7 @@ model Attendance {
   updatedAt     DateTime         @updatedAt
 
   @@unique([employeeId, date])
+  @@index([companyId])
   @@map("attendance")
 }
 
@@ -629,6 +632,8 @@ model LeaveBalance {
   updatedAt     DateTime  @updatedAt
 
   @@unique([employeeId, leaveTypeId, fiscalYear])
+  @@index([leaveTypeId])
+  @@index([companyId])
   @@map("leave_balances")
 }
 
@@ -655,6 +660,9 @@ model LeaveRequest {
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 
+  @@index([employeeId])
+  @@index([leaveTypeId])
+  @@index([companyId])
   @@map("leave_requests")
 }
 
@@ -728,6 +736,8 @@ model Payroll {
   updatedAt                DateTime      @updatedAt
 
   @@unique([employeeId, month])
+  @@index([bankAccountId])
+  @@index([companyId])
   @@map("payrolls")
 }
 
@@ -759,6 +769,7 @@ model BankAccount {
   cheques         Cheque[]
   feePayments     FeePayment[]
 
+  @@index([companyId])
   @@map("bank_accounts")
 }
 
@@ -803,6 +814,11 @@ model Transaction {
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
+  @@index([bankAccountId])
+  @@index([creditAccountId])
+  @@index([debitAccountId])
+  @@index([partyAccountId])
+  @@index([companyId, dateAd])
   @@map("transactions")
 }
 
@@ -832,6 +848,8 @@ model Cheque {
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
+  @@index([bankAccountId])
+  @@index([companyId])
   @@map("cheques")
 }
 
@@ -869,6 +887,8 @@ model BankGuarantee {
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
 
+  @@index([bankAccountId])
+  @@index([companyId])
   @@map("bank_guarantees")
 }
 
@@ -908,6 +928,7 @@ model FixedAsset {
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
 
+  @@index([companyId])
   @@map("fixed_assets")
 }
 
@@ -923,6 +944,7 @@ model DepreciationRun {
   undoneAt  DateTime?
   createdAt DateTime  @default(now())
 
+  @@index([companyId])
   @@map("depreciation_runs")
 }
 
@@ -976,6 +998,8 @@ model LedgerEntry {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
+  @@index([companyId, dateAd])
+  @@index([accountId, dateAd])
   @@map("ledger_entries")
 }
 
@@ -1016,6 +1040,8 @@ model InventoryItem {
   adjustments        InventoryAdjustment[]
   feeInvoiceItems    FeeInvoiceItem[]
 
+  @@index([companyId])
+  @@index([vendorId])
   @@map("inventory_items")
 }
 
@@ -1051,6 +1077,8 @@ model Client {
   creditNotes CreditNote[]
   payments    Payment[]
 
+  @@index([companyId])
+  @@index([taskId])
   @@map("clients")
 }
 
@@ -1086,6 +1114,8 @@ model Vendor {
   debitNotes     DebitNote[]
   payments       Payment[]
 
+  @@index([companyId])
+  @@index([taskId])
   @@map("vendors")
 }
 
@@ -1155,6 +1185,8 @@ model SalesOrder {
 
   @@unique([companyId, invoiceNumber])
   @@index([taskId])
+  @@index([clientId])
+  @@index([companyId, dateAd])
   @@map("sales_orders")
 }
 
@@ -1174,6 +1206,8 @@ model SalesOrderItem {
   // Export: the unit price in the invoice's currency (unitPrice is NPR).
   foreignUnitPrice Decimal?       @db.Decimal(14, 4)
 
+  @@index([inventoryItemId])
+  @@index([salesOrderId])
   @@map("sales_order_items")
 }
 
@@ -1253,6 +1287,8 @@ model PurchaseOrder {
 
   @@unique([companyId, orderNumber])
   @@index([taskId])
+  @@index([vendorId])
+  @@index([companyId, dateAd])
   @@map("purchase_orders")
 }
 
@@ -1274,6 +1310,8 @@ model PurchaseOrderItem {
   foreignUnitPrice Decimal?       @db.Decimal(14, 4)
   landedUnitCost   Decimal?       @db.Decimal(14, 2)
 
+  @@index([inventoryItemId])
+  @@index([purchaseOrderId])
   @@map("purchase_order_items")
 }
 
@@ -1298,6 +1336,7 @@ model TradeCharge {
 
   @@index([purchaseOrderId])
   @@index([salesOrderId])
+  @@index([companyId])
   @@map("trade_charges")
 }
 
@@ -1345,6 +1384,12 @@ model Payment {
   updatedAt       DateTime       @updatedAt
 
   @@index([groupId])
+  @@index([bankAccountId])
+  @@index([clientId])
+  @@index([companyId])
+  @@index([purchaseOrderId])
+  @@index([salesOrderId])
+  @@index([vendorId])
   @@map("payments")
 }
 
@@ -1374,6 +1419,7 @@ model CreditNote {
   updatedAt        DateTime         @updatedAt
 
   @@unique([companyId, creditNoteNumber])
+  @@index([clientId])
   @@map("credit_notes")
 }
 
@@ -1403,6 +1449,7 @@ model DebitNote {
   updatedAt       DateTime         @updatedAt
 
   @@unique([companyId, debitNoteNumber])
+  @@index([vendorId])
   @@map("debit_notes")
 }
 
@@ -1445,6 +1492,7 @@ model Quotation {
   @@unique([companyId, quotationNumber])
   @@index([taskId])
   @@index([salesOrderId])
+  @@index([clientId])
   @@map("quotations")
 }
 
@@ -1483,6 +1531,7 @@ model MemoDocument {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
+  @@index([companyId])
   @@map("memo_documents")
 }
 
@@ -1530,6 +1579,7 @@ model Task {
   employees      Employee[]      @relation("TaskCreatedEmployees")
 
   @@unique([companyId, taskNumber])
+  @@index([assignedEmployeeId])
   @@map("tasks")
 }
 
@@ -1627,6 +1677,8 @@ model Student {
   portalNotifications PortalNotification[]
 
   @@unique([companyId, rollNumber])
+  @@index([classId])
+  @@index([packageId])
   @@map("students")
 }
 
@@ -1649,6 +1701,7 @@ model PortalNotification {
   createdAt     DateTime @default(now())
 
   @@index([studentId, isRead])
+  @@index([companyId])
   @@map("portal_notifications")
 }
 
@@ -1685,6 +1738,7 @@ model SubjectClass {
   createdAt DateTime    @default(now())
 
   @@unique([subjectId, classId])
+  @@index([classId])
   @@map("subject_classes")
 }
 
@@ -1724,6 +1778,9 @@ model FeeStructure {
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
+  @@index([classId])
+  @@index([companyId])
+  @@index([feeHeadId])
   @@map("fee_structures")
 }
 
@@ -1754,6 +1811,7 @@ model FeeInvoice {
   payments       FeePayment[]
 
   @@unique([companyId, invoiceNo])
+  @@index([studentId])
   @@map("fee_invoices")
 }
 
@@ -1769,6 +1827,9 @@ model FeeInvoiceItem {
   description     String
   amount          Decimal        @db.Decimal(12, 2) // negative = scholarship/discount line
 
+  @@index([feeHeadId])
+  @@index([inventoryItemId])
+  @@index([invoiceId])
   @@map("fee_invoice_items")
 }
 
@@ -1800,6 +1861,8 @@ model FeePayment {
   rejectionReason    String?
 
   @@unique([companyId, receiptNo])
+  @@index([bankAccountId])
+  @@index([invoiceId])
   @@map("fee_payments")
 }
 
@@ -1823,6 +1886,9 @@ model StudentScholarship {
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
 
+  @@index([companyId])
+  @@index([feeHeadId])
+  @@index([studentId])
   @@map("student_scholarships")
 }
 
@@ -1852,6 +1918,7 @@ model FeePackageHead {
   feeHead   FeeHead    @relation(fields: [feeHeadId], references: [id])
 
   @@unique([packageId, feeHeadId])
+  @@index([feeHeadId])
   @@map("fee_package_heads")
 }
 
@@ -1872,6 +1939,9 @@ model ExamSchedule {
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
 
+  @@index([classId])
+  @@index([companyId])
+  @@index([subjectId])
   @@map("exam_schedules")
 }
 
@@ -1910,6 +1980,10 @@ model ExamResult {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
+  @@index([companyId])
+  @@index([examId])
+  @@index([studentId])
+  @@index([subjectId])
   @@map("exam_results")
 }
 
@@ -1948,6 +2022,9 @@ model StudentAttendance {
   createdAt      DateTime                @default(now())
 
   @@unique([studentId, date])
+  @@index([academicYearId])
+  @@index([classId])
+  @@index([companyId])
   @@map("student_attendances")
 }
 
@@ -1969,6 +2046,8 @@ model TimetableEntry {
   updatedAt    DateTime    @updatedAt
 
   @@unique([classId, dayOfWeek, periodNumber])
+  @@index([companyId])
+  @@index([subjectId])
   @@map("timetable_entries")
 }
 
@@ -1985,6 +2064,7 @@ model SchoolNotice {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
+  @@index([companyId])
   @@map("school_notices")
 }
 
@@ -2000,6 +2080,7 @@ model SchoolEvent {
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
 
+  @@index([companyId])
   @@map("school_events")
 }
 
@@ -2021,6 +2102,8 @@ model InventoryAdjustment {
   dateBs          String?
   createdAt       DateTime      @default(now())
 
+  @@index([companyId])
+  @@index([inventoryItemId])
   @@map("inventory_adjustments")
 }
 
@@ -2042,6 +2125,9 @@ model StudyMaterial {
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
+  @@index([classId])
+  @@index([companyId])
+  @@index([subjectId])
   @@map("study_materials")
 }
 
@@ -2060,6 +2146,9 @@ model Homework {
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 
+  @@index([classId])
+  @@index([companyId])
+  @@index([subjectId])
   @@map("homeworks")
 }
 
@@ -2079,6 +2168,7 @@ model Book {
 
   bookIssues BookIssue[]
 
+  @@index([companyId])
   @@map("books")
 }
 
@@ -2099,6 +2189,9 @@ model BookIssue {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
+  @@index([bookId])
+  @@index([companyId])
+  @@index([studentId])
   @@map("book_issues")
 }
 
@@ -2134,6 +2227,9 @@ model HostelAllocation {
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
 
+  @@index([companyId])
+  @@index([roomId])
+  @@index([studentId])
   @@map("hostel_allocations")
 }
 
@@ -2152,6 +2248,7 @@ model TransportRoute {
 
   studentTransports StudentTransport[]
 
+  @@index([companyId])
   @@map("transport_routes")
 }
 
@@ -2168,6 +2265,9 @@ model StudentTransport {
   createdAt  DateTime       @default(now())
   updatedAt  DateTime       @updatedAt
 
+  @@index([companyId])
+  @@index([routeId])
+  @@index([studentId])
   @@map("student_transports")
 }
 
@@ -2192,6 +2292,7 @@ model PortalUser {
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
+  @@index([companyId])
   @@map("portal_users")
 }
 
@@ -2265,6 +2366,7 @@ model PaymentIntent {
   createdAt   DateTime   @default(now())
 
   @@index([invoiceId])
+  @@index([companyId])
   @@map("payment_intents")
 }
 
@@ -2381,6 +2483,7 @@ model SpaceCharge {
   createdAt       DateTime     @default(now())
 
   @@index([sessionId])
+  @@index([companyId])
   @@map("space_charges")
 }
 

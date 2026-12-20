@@ -1,3 +1,5 @@
+import { Suspense } from 'react';
+import lazyPage from '@/lib/lazyPage';
 import { Toaster } from "@/components/ui/toaster"
 import { Toaster as SonnerToaster } from "@/components/ui/sonner"
 import { ConfirmDialogHost } from "@/lib/confirm"
@@ -7,73 +9,74 @@ import { ThemeProvider } from 'next-themes'
 import { BrowserRouter as Router, Navigate, Route, Routes } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import ErrorBoundary from '@/components/ErrorBoundary';
+import PageLoader from '@/components/PageLoader';
 import { AuthProvider, useAuth } from '@/lib/AuthContext';
 import { PreferencesProvider } from '@/lib/PreferencesContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
-import Login from './pages/Login';
-import Terms from './pages/Terms';
-import Privacy from './pages/Privacy';
+const Login = lazyPage(() => import('./pages/Login'));
+const Terms = lazyPage(() => import('./pages/Terms'));
+const Privacy = lazyPage(() => import('./pages/Privacy'));
 import Layout from './components/Layout';
-import Dashboard from './pages/Dashboard';
-import Ledger from './pages/Ledger';
-import TdsReport from './pages/TdsReport';
-import BankGuarantees from './pages/BankGuarantees';
-import FixedAssets from './pages/FixedAssets';
-import FinancialStatements from './pages/FinancialStatements';
-import Transactions from './pages/Transactions';
-import Vendors from './pages/Vendors';
-import Clients from './pages/Clients';
-import Inventory from './pages/Inventory';
-import Purchase from './pages/Purchase';
-import Sales from './pages/Sales';
-import Memo from './pages/Memo';
-import Templates from './pages/Templates';
-import Calculator from './pages/Calculator';
-import CalendarPage from './pages/CalendarPage';
-import CurrencyConverter from './pages/CurrencyConverter';
-import Settings from './pages/Settings';
-import HelpGuide from './pages/HelpGuide';
-import AuditLog from './pages/AuditLog';
-import Employees from './pages/Employees';
-import Attendance from './pages/Attendance';
-import Payroll from './pages/Payroll';
-import Quotations from './pages/Quotations';
-import Reports from './pages/Reports';
-import Workflow from './pages/Workflow';
-import Spaces from './pages/Spaces';
-import MyAttendance from './pages/MyAttendance';
-import MyLeave from './pages/MyLeave';
-import SchoolDashboard from './pages/school/SchoolDashboard';
-import Students from './pages/school/Students';
-import Classes from './pages/school/Classes';
-import Fees from './pages/school/Fees';
-import Exams from './pages/school/Exams';
-import Subjects from './pages/school/Subjects';
-import StudentAttendance from './pages/school/StudentAttendance';
-import CalendarEvents from './pages/school/CalendarEvents';
-import Routine from './pages/school/Routine';
-import Notices from './pages/school/Notices';
-import Events from './pages/school/Events';
-import StudyMaterial from './pages/school/StudyMaterial';
-import Homework from './pages/school/Homework';
-import Library from './pages/school/Library';
-import Hostel from './pages/school/Hostel';
-import Transport from './pages/school/Transport';
-import SchoolReports from './pages/school/SchoolReports';
-import PortalLogin from './pages/portal/PortalLogin';
-import PortalChangePassword from './pages/portal/PortalChangePassword';
-import PortalLayout from './components/layout/PortalLayout';
-import PortalDashboard from './pages/portal/PortalDashboard';
-import PortalAttendance from './pages/portal/PortalAttendance';
-import PortalFees from './pages/portal/PortalFees';
-import PortalResults from './pages/portal/PortalResults';
-import PortalHomework from './pages/portal/PortalHomework';
-import PortalNotices from './pages/portal/PortalNotices';
-import PortalTimetable from './pages/portal/PortalTimetable';
-import PortalStudyMaterials from './pages/portal/PortalStudyMaterials';
-import PortalExamSchedule from './pages/portal/PortalExamSchedule';
-import PortalEvents from './pages/portal/PortalEvents';
-import PaymentReturn from './pages/portal/PaymentReturn';
+const Dashboard = lazyPage(() => import('./pages/Dashboard'));
+const Ledger = lazyPage(() => import('./pages/Ledger'));
+const TdsReport = lazyPage(() => import('./pages/TdsReport'));
+const BankGuarantees = lazyPage(() => import('./pages/BankGuarantees'));
+const FixedAssets = lazyPage(() => import('./pages/FixedAssets'));
+const FinancialStatements = lazyPage(() => import('./pages/FinancialStatements'));
+const Transactions = lazyPage(() => import('./pages/Transactions'));
+const Vendors = lazyPage(() => import('./pages/Vendors'));
+const Clients = lazyPage(() => import('./pages/Clients'));
+const Inventory = lazyPage(() => import('./pages/Inventory'));
+const Purchase = lazyPage(() => import('./pages/Purchase'));
+const Sales = lazyPage(() => import('./pages/Sales'));
+const Memo = lazyPage(() => import('./pages/Memo'));
+const Templates = lazyPage(() => import('./pages/Templates'));
+const Calculator = lazyPage(() => import('./pages/Calculator'));
+const CalendarPage = lazyPage(() => import('./pages/CalendarPage'));
+const CurrencyConverter = lazyPage(() => import('./pages/CurrencyConverter'));
+const Settings = lazyPage(() => import('./pages/Settings'));
+const HelpGuide = lazyPage(() => import('./pages/HelpGuide'));
+const AuditLog = lazyPage(() => import('./pages/AuditLog'));
+const Employees = lazyPage(() => import('./pages/Employees'));
+const Attendance = lazyPage(() => import('./pages/Attendance'));
+const Payroll = lazyPage(() => import('./pages/Payroll'));
+const Quotations = lazyPage(() => import('./pages/Quotations'));
+const Reports = lazyPage(() => import('./pages/Reports'));
+const Workflow = lazyPage(() => import('./pages/Workflow'));
+const Spaces = lazyPage(() => import('./pages/Spaces'));
+const MyAttendance = lazyPage(() => import('./pages/MyAttendance'));
+const MyLeave = lazyPage(() => import('./pages/MyLeave'));
+const SchoolDashboard = lazyPage(() => import('./pages/school/SchoolDashboard'));
+const Students = lazyPage(() => import('./pages/school/Students'));
+const Classes = lazyPage(() => import('./pages/school/Classes'));
+const Fees = lazyPage(() => import('./pages/school/Fees'));
+const Exams = lazyPage(() => import('./pages/school/Exams'));
+const Subjects = lazyPage(() => import('./pages/school/Subjects'));
+const StudentAttendance = lazyPage(() => import('./pages/school/StudentAttendance'));
+const CalendarEvents = lazyPage(() => import('./pages/school/CalendarEvents'));
+const Routine = lazyPage(() => import('./pages/school/Routine'));
+const Notices = lazyPage(() => import('./pages/school/Notices'));
+const Events = lazyPage(() => import('./pages/school/Events'));
+const StudyMaterial = lazyPage(() => import('./pages/school/StudyMaterial'));
+const Homework = lazyPage(() => import('./pages/school/Homework'));
+const Library = lazyPage(() => import('./pages/school/Library'));
+const Hostel = lazyPage(() => import('./pages/school/Hostel'));
+const Transport = lazyPage(() => import('./pages/school/Transport'));
+const SchoolReports = lazyPage(() => import('./pages/school/SchoolReports'));
+const PortalLogin = lazyPage(() => import('./pages/portal/PortalLogin'));
+const PortalChangePassword = lazyPage(() => import('./pages/portal/PortalChangePassword'));
+const PortalLayout = lazyPage(() => import('./components/layout/PortalLayout'));
+const PortalDashboard = lazyPage(() => import('./pages/portal/PortalDashboard'));
+const PortalAttendance = lazyPage(() => import('./pages/portal/PortalAttendance'));
+const PortalFees = lazyPage(() => import('./pages/portal/PortalFees'));
+const PortalResults = lazyPage(() => import('./pages/portal/PortalResults'));
+const PortalHomework = lazyPage(() => import('./pages/portal/PortalHomework'));
+const PortalNotices = lazyPage(() => import('./pages/portal/PortalNotices'));
+const PortalTimetable = lazyPage(() => import('./pages/portal/PortalTimetable'));
+const PortalStudyMaterials = lazyPage(() => import('./pages/portal/PortalStudyMaterials'));
+const PortalExamSchedule = lazyPage(() => import('./pages/portal/PortalExamSchedule'));
+const PortalEvents = lazyPage(() => import('./pages/portal/PortalEvents'));
+const PaymentReturn = lazyPage(() => import('./pages/portal/PaymentReturn'));
 
 // `roles` = also available to the restricted TEACHER role.
 // Routes without `roles` are not registered for restricted roles.
@@ -224,6 +227,7 @@ function App() {
         <QueryClientProvider client={queryClientInstance}>
           <Router>
             <ErrorBoundary>
+              <Suspense fallback={<PageLoader full />}>
               <Routes>
                 <Route path="/login" element={<Login />} />
                 <Route path="/terms" element={<Terms />} />
@@ -246,6 +250,7 @@ function App() {
                 <Route path="/portal/payment/return" element={<PaymentReturn />} />
                 <Route path="*" element={<AuthenticatedApp />} />
               </Routes>
+              </Suspense>
             </ErrorBoundary>
           </Router>
           <Toaster />

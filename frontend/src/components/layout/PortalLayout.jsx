@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import PageLoader from '@/components/PageLoader';
+import { Suspense, useEffect, useState } from 'react';
 import { useOutlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -285,7 +286,7 @@ export default function PortalLayout() {
             exit={{ opacity: 0, y: -10 }}
             transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
           >
-            {outlet}
+            <Suspense fallback={<PageLoader />}>{outlet}</Suspense>
           </motion.div>
         </AnimatePresence>
       </main>
