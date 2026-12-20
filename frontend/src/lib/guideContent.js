@@ -643,6 +643,7 @@ export const GUIDE_SECTIONS = [
         ['Can GeoInfosys see my data?', 'Only if you allow it in Settings → Security, or in a real emergency that you are told about at once. Every visit is listed there with the reason and each page opened. Turn it off any time.'],
         ['Where do my attached files go?', 'To Memo, next to their record: quotations to Quotations, bills to Purchase / Sales Bills, payment proof, certificates, client / vendor papers and cheque photos to Supporting Documents. Employee papers and leave certificates stay private on the employee or the leave request.'],
         ['Where do I pay or receive money for a bill?', 'In Transactions. Click Pay / Receive on the bill there, or "Pay in Transactions" / "Receive in Transactions" on the purchase or sale. Part payments work too.'],
+        ['Why does a button have a lock (🔒)?', 'That feature is in a higher plan: returns, email with PDF, paying several bills at once, payment terms and credit limits, due reminders and batch / expiry are in Standard; import / export is in Premium. Click it to see which plan. GeoInfosys can upgrade your plan or add just that feature. Records you made before stay visible.'],
         ['Why is the balance in Ledger different from the bill?', 'The balance adds the opening balance and all bills, and takes off every payment and return. Click the name to see the statement line by line.'],
       ] },
     ],

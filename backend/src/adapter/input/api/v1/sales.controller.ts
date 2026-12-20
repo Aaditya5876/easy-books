@@ -2,6 +2,7 @@ import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req, ForbiddenE
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { SalesServiceImpl } from '../../../../application/services/sales.service.impl';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
+import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 import { RequiresStaffTag } from '../../../../modules/decorators/requires-staff-tag.decorator';
 
 @ApiTags('Sales')
@@ -43,6 +44,7 @@ export class SalesController {
 
   // Email a saved bill to the customer — anyone who can make sales.
   @Post(':id/email')
+  @RequiresModule('FEATURE_EMAIL_PDF')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Email a saved bill to the customer ({ to, note?, pdf? }; pdf: base64 of the printed bill)' })
   @ApiQuery({ name: 'companyId', required: true })

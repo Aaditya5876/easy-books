@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { usePlanFeature, LockMark } from '@/components/PlanLock';
 import { api } from '@/api/adapter';
 import { quotationApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
@@ -69,6 +70,7 @@ const EMPTY_FORM = {
 
 export default function Quotations() {
   const { t } = useTranslation();
+  const { guard } = usePlanFeature();
   // Counter staff (SALES tag) quote too; turning a quote into a bill is for accountants / admins.
   const { canEdit: canBill, canSell } = useRole();
   const canCreate = canSell;
@@ -509,8 +511,8 @@ export default function Quotations() {
             size="icon" variant="ghost" className="h-7 w-7 text-sky-700"
             title={t('quotations.emailQuotation', { defaultValue: 'Email to client' })}
             aria-label={t('quotations.emailQuotation', { defaultValue: 'Email to client' })}
-            onClick={e => { e.stopPropagation(); setEmailRow(row); }}
-          ><Mail className="w-3.5 h-3.5" /></Button>
+            onClick={guard('FEATURE_EMAIL_PDF', e => { e.stopPropagation(); setEmailRow(row); })}
+          ><Mail className="w-3.5 h-3.5" /><LockMark feature="FEATURE_EMAIL_PDF" /></Button>
           {canBill && row.status === 'ACTIVE' && row.remark !== 'CANCELLED' && (
         <Button
           size="sm"

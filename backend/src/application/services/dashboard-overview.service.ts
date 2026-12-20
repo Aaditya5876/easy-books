@@ -2,7 +2,7 @@ import { daysUntil, nepalToday } from '../../../core/utils/bills-due';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
-import { adToBs, defaultCostBehavior } from '@easy-books/shared';
+import { adToBs, defaultCostBehavior, effectiveModules, hasModule } from '@easy-books/shared';
 import { getCurrentFiscalYearRange } from './dashboard.service.impl';
 
 // Purchases post to these EXPENSE/INCOME system accounts (LedgerPostingService).
@@ -38,7 +38,7 @@ export class DashboardOverviewService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getOverview(companyId: string) {
-    const company = await this.prisma.company.findUnique({ where: { id: companyId }, select: { businessType: true } });
+    const company = await this.prisma.company.findUnique({ where: { id: companyId }, select: { businessType: true, enabledModules: true, planTier: true } });
     if (!company) throw new NotFoundException('Company not found');
     const isSchool = company.businessType === 'SCHOOL';
     const { startAd, endAd, fiscalYear } = getCurrentFiscalYearRange();
@@ -244,8 +244,10 @@ export class DashboardOverviewService {
     // Expired, or expiring within the item's own alert window (default 30
     // days). Date-only comparison in UTC, the way expiry dates are stored.
     const todayUtc = Date.parse(new Date().toISOString().slice(0, 10));
+    // Expiry alerts are part of the batch & expiry feature (Standard and up).
+    const tracksExpiry = hasModule(effectiveModules(company), 'FEATURE_BATCH_EXPIRY');
     const expiring = inventory
-      .filter((i) => i.expiryDate && n(i.quantity) > 0)
+      .filter((i) => tracksExpiry && i.expiryDate && n(i.quantity) > 0)
       .map((i) => {
         const daysLeft = Math.round((Date.parse(i.expiryDate!.toISOString().slice(0, 10)) - todayUtc) / 86_400_000);
         return { i, daysLeft, window: i.expiryAlertDays ?? 30 };

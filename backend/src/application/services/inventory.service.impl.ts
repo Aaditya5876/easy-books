@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { assertCompanyHas, settingNewValue } from '../../../core/utils/plan-features';
 import { CreateInventoryItemDTO, UpdateInventoryItemDTO, adToBs, checkCustomFields, ItemFieldDef } from '@easy-books/shared';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { LedgerPostingService } from './ledger-posting.service';
@@ -77,7 +78,16 @@ export class InventoryServiceImpl {
 
   // The quantity typed when adding an item is stock already on the shelf: it
   // goes into the books as Opening Stock (qty × purchase price) and the Log.
+  // Batch numbers and expiry are a Standard feature; a smaller plan can still
+  // edit an item and keep (or clear) what was saved before.
+  private async assertBatchAllowed(companyId: string, dto: object, saved?: Record<string, unknown> | null) {
+    if (settingNewValue(dto as Record<string, unknown>, ['batchNo', 'expiryDate', 'expiryAlertDays'], saved)) {
+      await assertCompanyHas(this.prisma, companyId, 'FEATURE_BATCH_EXPIRY');
+    }
+  }
+
   async create(dto: CreateInventoryItemDTO) {
+    await this.assertBatchAllowed(dto.companyId, dto);
     const data = await this.prepare(dto.companyId, dto, true);
     return this.prisma.$transaction(async (tx) => {
       const item = await tx.inventoryItem.create({ data: data as any });
@@ -89,6 +99,7 @@ export class InventoryServiceImpl {
   async update(id: string, companyId: string, dto: UpdateInventoryItemDTO) {
     const before = await this.prisma.inventoryItem.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!before) throw new NotFoundException('Inventory item not found');
+    await this.assertBatchAllowed(companyId, dto, before);
     // Stock changes go through Adjust Stock, so each one is logged with a reason.
     if ((dto as any).quantity !== undefined && Number((dto as any).quantity) !== Number(before.quantity)) {
       throw new BadRequestException('Use Adjust Stock to change the quantity');

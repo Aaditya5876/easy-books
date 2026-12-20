@@ -31,6 +31,7 @@ import { useRole } from "@/lib/useRole";
 import { WorkflowJobPicker, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { toast } from 'sonner';
+import { usePlanFeature, LockMark } from '@/components/PlanLock';
 import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
 import { TdsField, EMPTY_TDS, tdsRateOf, tdsError } from '../components/shared/TaxFields';
 // CIF / import-export is hidden for now (to be released later) — restore the TradeSection import with the box below.
@@ -72,6 +73,7 @@ const EMPTY_FORM = {
 export default function Sales() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { guard } = usePlanFeature();
   const { canSell: canCreate, canCreate: canCreateJobs, canEdit: canReturn } = useRole(); // canSell: ADMIN, ACCOUNTANT or STAFF with the Sales/Counter tag
   const companyId = getActiveCompanyId();
   const [orders, setOrders] = useState([]);
@@ -419,8 +421,8 @@ export default function Sales() {
             size="icon" variant="ghost" className="h-7 w-7"
             title={t('sales.sendEmail', { defaultValue: 'Email the bill' })}
             aria-label={t('sales.sendEmail', { defaultValue: 'Email the bill' })}
-            onClick={(e) => { e.stopPropagation(); setEmailRow(row); }}
-          ><Mail className="w-3.5 h-3.5" /></Button>
+            onClick={guard('FEATURE_EMAIL_PDF', (e) => { e.stopPropagation(); setEmailRow(row); })}
+          ><Mail className="w-3.5 h-3.5" /><LockMark feature="FEATURE_EMAIL_PDF" /></Button>
         </>)}
         {canCreate && billDue(row) > 0 && billStatusKey(row) !== 'CANCELLED' && (
           // Money is paid / received in Transactions, with this bill ticked (no saved client: the Payments box explains).
@@ -429,8 +431,8 @@ export default function Sales() {
           </Button>
         )}
         {canReturn && billStatusKey(row) !== 'CANCELLED' && (
-          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setReturnBillId(row.id); }}>
-            {t('returns.returnButton', { defaultValue: 'Return' })}
+          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={guard('FEATURE_RETURNS', (e) => { e.stopPropagation(); setReturnBillId(row.id); })}>
+            {t('returns.returnButton', { defaultValue: 'Return' })}<LockMark feature="FEATURE_RETURNS" />
           </Button>
         )}
       </div>

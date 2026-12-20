@@ -243,8 +243,8 @@ export class PortalController {
   @Public()
   @UseGuards(PortalGuard)
   @Get('payment-gateways')
-  paymentGateways() {
-    return this.paymentService.enabledGateways();
+  paymentGateways(@Req() req: any) {
+    return this.paymentService.enabledGateways(req.portalUser?.companyId);
   }
 
   // Called after the gateway redirects back. Public (no portal token needed):

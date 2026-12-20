@@ -1,6 +1,7 @@
 import { assertPlanModule } from '../../../core/utils/plan-access';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { assertCompanyHas, companyHas } from '../../../core/utils/plan-features';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
@@ -135,6 +136,10 @@ export class PurchaseServiceImpl {
     const tdsRate = parseTdsRate(dto.tdsRate);
     const customs = parseCustoms(dto.customs);
     const trade = parseTrade(dto.trade, 'IMPORT');
+    // Foreign-currency (import/export) bills are a Premium feature.
+    if (trade || customs) await assertCompanyHas(this.prisma, companyId, 'FEATURE_IMPORT_EXPORT');
+    // Party payment terms set the due date only when the plan has them.
+    const useTerms = await companyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
     const foreign = !!trade && trade.currency !== 'NPR';
     if (trade) {
       if (isFixedAsset) throw new BadRequestException('Import details are not used on a fixed-asset bill');
@@ -222,7 +227,7 @@ export class PurchaseServiceImpl {
           paidAmount: 0,
           tdsRate,
           tdsAmount,
-          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, vendor.paymentTerms),
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, useTerms ? vendor.paymentTerms : null),
           vendorBillNumber,
           orderedBy,
           customsDuty: customs?.duty ?? 0,

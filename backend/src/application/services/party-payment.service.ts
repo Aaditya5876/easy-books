@@ -8,6 +8,7 @@ import { tdsForBillPayment } from '../../../core/utils/tax-input';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { recordPaymentChequeTx, unsettleBillTx } from '../../../core/utils/cheques';
 import { openingPaid } from '../../../core/utils/opening-paid';
+import { assertCompanyHas } from '../../../core/utils/plan-features';
 import { LedgerPostingService } from './ledger-posting.service';
 import { PurchaseServiceImpl } from './purchase.service.impl';
 import { SalesServiceImpl } from './sales.service.impl';
@@ -70,6 +71,9 @@ export class PartyPaymentService {
       const party = await this.party(tx, companyId, kind, partyId, true);
       const owed = await this.owed(tx, companyId, kind, party);
       const plan = allocate(owed, payment.amount, picked, kind, party.name);
+      // One bill (or the opening balance) at a time is in every plan; one
+      // payment across several is a Standard feature.
+      if (plan.length > 1) await assertCompanyHas(tx, companyId, 'FEATURE_PARTY_PAYMENTS');
       const groupId = randomUUID();
 
       // Which bank (customer's cheque: decided when it is deposited).

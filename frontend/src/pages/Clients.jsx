@@ -31,6 +31,7 @@ import BulkImportDialog from '../components/shared/BulkImportDialog';
 import { CLIENT_FIELDS } from '../components/shared/bulkImportFields';
 import PartyStatementDialog from '../components/shared/PartyStatementDialog';
 import { toast } from 'sonner';
+import { useModules } from '@/lib/useModules';
 import { apiErrorMessage } from '@/lib/bills';
 
 // Same values as the server's ClientStatus (sent upper-case, shown lower-case).
@@ -41,6 +42,8 @@ const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address
 
 export default function Clients() {
   const { t } = useTranslation();
+  // Payment terms and credit limit are in the Standard plan (or a paid extra).
+  const termsOn = useModules().has('FEATURE_PARTY_TERMS');
   const companyId = getActiveCompanyId();
   const { canCreate, canEdit } = useRole();
   const [clients, setClients] = useState([]);
@@ -272,6 +275,7 @@ export default function Clients() {
                 </div>
               </div>
 
+              {termsOn && (
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('clients.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
                 <Select value={form.payment_terms} onValueChange={v => setForm({ ...form, payment_terms: v })}>
@@ -281,6 +285,7 @@ export default function Clients() {
                   </SelectContent>
                 </Select>
               </div>
+              )}
             </motion.div>
 
             {/* RIGHT COLUMN */}
@@ -334,6 +339,7 @@ export default function Clients() {
                 <p className="text-xs text-muted-foreground">{t('clients.amountClientOwesYou', { defaultValue: 'Amount client already owes you' })}</p>
               </div>
 
+              {termsOn && (
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('clients.creditLimit', { defaultValue: 'Credit Limit' })}</Label>
                 <div className="flex items-stretch">
@@ -341,6 +347,7 @@ export default function Clients() {
                   <SmartNumberInput className="rounded-l-none h-9 text-sm flex-1" placeholder={t('clients.creditLimitPlaceholder', { defaultValue: 'e.g. 100000' })} value={form.credit_limit} onChange={e => setForm({ ...form, credit_limit: e.target.value })} />
                 </div>
               </div>
+              )}
 
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('clients.notes', { defaultValue: 'Notes' })}</Label>
@@ -415,6 +422,7 @@ export default function Clients() {
                   </div>
                 </div>
 
+                {termsOn && (
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('clients.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
                   <Select value={editClient.payment_terms} onValueChange={v => setEditClient({ ...editClient, payment_terms: v })}>
@@ -424,6 +432,7 @@ export default function Clients() {
                     </SelectContent>
                   </Select>
                 </div>
+                )}
               </motion.div>
 
               {/* RIGHT COLUMN */}
@@ -477,6 +486,7 @@ export default function Clients() {
                   <p className="text-xs text-muted-foreground">{t('clients.amountClientOwesYou', { defaultValue: 'Amount client already owes you' })}</p>
                 </div>
 
+                {termsOn && (
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('clients.creditLimit', { defaultValue: 'Credit Limit' })}</Label>
                   <div className="flex items-stretch">
@@ -484,6 +494,7 @@ export default function Clients() {
                     <SmartNumberInput className="rounded-l-none h-9 text-sm flex-1" placeholder={t('clients.creditLimitPlaceholder', { defaultValue: 'e.g. 100000' })} value={editClient.credit_limit || ''} onChange={e => setEditClient({ ...editClient, credit_limit: e.target.value })} />
                   </div>
                 </div>
+                )}
 
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('clients.notes', { defaultValue: 'Notes' })}</Label>

@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { assertCompanyHas, settingNewValue } from '../../../core/utils/plan-features';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { CreateVendorDTO, UpdateVendorDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
@@ -39,7 +40,16 @@ export class VendorServiceImpl {
 
   // The opening balance is posted with the vendor (DR Opening Balance Equity /
   // CR Accounts Payable), in the same transaction.
+  // Payment terms and credit limit are a Standard feature: a smaller plan can
+  // still save the party, and clear or keep what was saved before.
+  private async assertTermsAllowed(companyId: string, dto: Record<string, unknown>, saved?: Record<string, unknown> | null) {
+    // "Immediate" is the form's default and means no terms.
+    const terms = dto.paymentTerms === 'Immediate' ? { ...dto, paymentTerms: null } : dto;
+    if (settingNewValue(terms, ['paymentTerms', 'creditLimit'], saved)) await assertCompanyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
+  }
+
   async create(dto: CreateVendorDTO) {
+    await this.assertTermsAllowed(dto.companyId, dto as Record<string, unknown>);
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     const { attachments, ...data } = dto;
     const files = billAttachmentUrls(dto.companyId, attachments);
@@ -58,6 +68,7 @@ export class VendorServiceImpl {
     const vendor = await this.prisma.vendor.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     await assertTaskLink(this.prisma, companyId, dto.taskId);
+    await this.assertTermsAllowed(companyId, dto as Record<string, unknown>, vendor);
     if (dto.openingBalance !== undefined) await assertOpeningCoversPaid(this.prisma, companyId, 'VENDOR', id, dto.openingBalance);
     // Files sent = the new set ([] = none); not sent = unchanged.
     const { attachments, ...data } = dto;
