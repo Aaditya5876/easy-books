@@ -4,6 +4,7 @@ import { REQUIRES_MODULE_KEY } from '../decorators/requires-module.decorator';
 import { ModuleKey } from '../../../core/modules/module-keys';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { effectiveModules, hasModule } from '@easy-books/shared';
+import { planRefusal } from '../../../core/utils/plan-features';
 
 // Enforces per-company module licensing for routes tagged with @RequiresModule().
 // Routes without the decorator are unaffected. A company's modules are its
@@ -17,11 +18,12 @@ export class ModuleAccessGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const required = this.reflector.getAllAndOverride<ModuleKey>(REQUIRES_MODULE_KEY, [
+    const requiredMeta = this.reflector.getAllAndOverride<ModuleKey | ModuleKey[]>(REQUIRES_MODULE_KEY, [
       context.getHandler(),
       context.getClass(),
     ]);
-    if (!required) return true;
+    if (!requiredMeta) return true;
+    const requiredKeys = Array.isArray(requiredMeta) ? requiredMeta : [requiredMeta];
 
     const req = context.switchToHttp().getRequest();
     // Check EVERY companyId the request carries (see CompanyAccessGuard for
@@ -48,11 +50,14 @@ export class ModuleAccessGuard implements CanActivate {
       // (shared/plan-modules.ts). No plan and no extras = unrestricted.
       const modules = effectiveModules(company);
       const hasExplicitFinanceChild = (modules ?? []).some(module => module.startsWith('FINANCE_'));
-      const legacySchoolFees = required === 'FINANCE_FEES'
-        && company.businessType === 'SCHOOL'
-        && !hasExplicitFinanceChild;
-      if (!hasModule(modules, required) && !legacySchoolFees) {
-        throw new ForbiddenException(`Your plan does not include the ${required} module`);
+      for (const required of requiredKeys) {
+        const legacySchoolFees = required === 'FINANCE_FEES'
+          && company.businessType === 'SCHOOL'
+          && !hasExplicitFinanceChild;
+        if (!hasModule(modules, required) && !legacySchoolFees) {
+          if (required.startsWith('FEATURE_')) throw planRefusal(required);
+          throw new ForbiddenException(`Your plan does not include the ${required} module`);
+        }
       }
     }
     return true;

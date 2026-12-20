@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger'
 import { CreateCreditNoteSchema, CreateCreditNoteDTO } from '@easy-books/shared';
 import { ZodValidationPipe } from '../../../../modules/pipes/zod-validation.pipe';
 import { BillReturnService } from '../../../../application/services/bill-return.service';
+import { RequiresModule } from '../../../../modules/decorators/requires-module.decorator';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
 
 // Credit notes: a customer returns goods or was overcharged on a sale.
@@ -29,6 +30,7 @@ export class CreditNoteController {
   }
 
   @Post()
+  @RequiresModule('FEATURE_RETURNS')
   @ApiOperation({ summary: 'Create a credit note against a sale (lines returned, or an amount before VAT)' })
   @ApiQuery({ name: 'companyId', required: true })
   create(@Query('companyId') companyId: string, @Body(new ZodValidationPipe(CreateCreditNoteSchema)) body: CreateCreditNoteDTO) {
@@ -37,6 +39,7 @@ export class CreditNoteController {
   }
 
   @Patch(':id/cancel')
+  @RequiresModule('FEATURE_RETURNS')
   @ApiOperation({ summary: 'Cancel a credit note: ledger, stock and the bill go back' })
   @ApiQuery({ name: 'companyId', required: true })
   cancel(@Param('id') id: string, @Query('companyId') companyId: string) {

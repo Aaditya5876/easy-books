@@ -31,6 +31,7 @@ import BulkImportDialog from '../components/shared/BulkImportDialog';
 import { VENDOR_FIELDS } from '../components/shared/bulkImportFields';
 import PartyStatementDialog from '../components/shared/PartyStatementDialog';
 import { toast } from 'sonner';
+import { useModules } from '@/lib/useModules';
 import { apiErrorMessage } from '@/lib/bills';
 
 const PAYMENT_TERMS = ['Immediate', 'NET-15', 'NET-30', 'NET-45', 'NET-60'];
@@ -39,6 +40,8 @@ const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address
 
 export default function Vendors() {
   const { t } = useTranslation();
+  // Payment terms and credit limit are in the Standard plan (or a paid extra).
+  const termsOn = useModules().has('FEATURE_PARTY_TERMS');
   const companyId = getActiveCompanyId();
   const { canCreate, canEdit } = useRole();
   const [vendors, setVendors] = useState([]);
@@ -219,6 +222,7 @@ export default function Vendors() {
                 </div>
               </div>
 
+              {termsOn && (
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('vendors.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
                 <Select value={form.payment_terms} onValueChange={v => setForm({ ...form, payment_terms: v })}>
@@ -228,6 +232,7 @@ export default function Vendors() {
                   </SelectContent>
                 </Select>
               </div>
+              )}
 
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('vendors.notes', { defaultValue: 'Notes' })}</Label>
@@ -291,6 +296,7 @@ export default function Vendors() {
                 <p className="text-xs text-muted-foreground">{t('vendors.openingBalanceHint', { defaultValue: 'Amount already owed to vendor' })}</p>
               </div>
 
+              {termsOn && (
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('vendors.creditLimit', { defaultValue: 'Credit Limit' })}</Label>
                 <div className="flex items-stretch">
@@ -298,6 +304,7 @@ export default function Vendors() {
                   <SmartNumberInput className="rounded-l-none h-9 text-sm flex-1" placeholder={t('vendors.creditLimitPlaceholder', { defaultValue: 'e.g. 50000' })} value={form.credit_limit} onChange={e => setForm({ ...form, credit_limit: e.target.value })} />
                 </div>
               </div>
+              )}
             </motion.div>
           </div>
 
@@ -348,6 +355,7 @@ export default function Vendors() {
                   </div>
                 </div>
 
+                {termsOn && (
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('vendors.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
                   <Select value={editVendor.payment_terms} onValueChange={v => setEditVendor({ ...editVendor, payment_terms: v })}>
@@ -357,6 +365,7 @@ export default function Vendors() {
                     </SelectContent>
                   </Select>
                 </div>
+                )}
 
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('vendors.notes', { defaultValue: 'Notes' })}</Label>
@@ -420,6 +429,7 @@ export default function Vendors() {
                   <p className="text-xs text-muted-foreground">{t('vendors.openingBalanceHint', { defaultValue: 'Amount already owed to vendor' })}</p>
                 </div>
 
+                {termsOn && (
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('vendors.creditLimit', { defaultValue: 'Credit Limit' })}</Label>
                   <div className="flex items-stretch">
@@ -427,6 +437,7 @@ export default function Vendors() {
                     <SmartNumberInput className="rounded-l-none h-9 text-sm flex-1" placeholder={t('vendors.creditLimitPlaceholder', { defaultValue: 'e.g. 50000' })} value={editVendor.credit_limit || ''} onChange={e => setEditVendor({ ...editVendor, credit_limit: e.target.value })} />
                   </div>
                 </div>
+                )}
               </motion.div>
             </div>
           )}

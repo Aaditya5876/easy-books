@@ -43,6 +43,16 @@ export const MODULE_KEYS = [
   'FACILITIES_LIBRARY',
   'FACILITIES_HOSTEL',
   'FACILITIES_TRANSPORT',
+  // Features inside pages, sold with Standard/Premium or as a per-client
+  // extra — see PLAN_FEATURES in shared/plan-modules.ts.
+  'FEATURE_RETURNS',
+  'FEATURE_PARTY_PAYMENTS',
+  'FEATURE_EMAIL_PDF',
+  'FEATURE_PARTY_TERMS',
+  'FEATURE_DUE_REMINDERS',
+  'FEATURE_BATCH_EXPIRY',
+  'FEATURE_IMPORT_EXPORT',
+  'FEATURE_ONLINE_FEES',
 ] as const;
 
 export type ModuleKey = (typeof MODULE_KEYS)[number];

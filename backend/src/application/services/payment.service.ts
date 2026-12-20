@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { assertCompanyHas, companyHas } from '../../../core/utils/plan-features';
 import { frontendBaseUrl } from '../../../core/utils/allowed-origins';
 import { SchoolFinanceService } from './school-finance.service';
 import * as crypto from 'crypto';
@@ -45,8 +46,11 @@ export class PaymentService {
     return secret ? { secret, test: secret.startsWith('test_') } : null;
   }
 
-  enabledGateways() {
-    return { esewa: !!this.esewaConfig(), khalti: !!this.khaltiConfig() };
+  // The portal shows a pay button only for gateways that are set up AND when
+  // the school's plan has online fee payment (Standard and up, or an extra).
+  async enabledGateways(companyId?: string) {
+    const allowed = !companyId || await companyHas(this.prisma, companyId, 'FEATURE_ONLINE_FEES');
+    return { esewa: allowed && !!this.esewaConfig(), khalti: allowed && !!this.khaltiConfig() };
   }
 
   private returnBase(origin?: string) {
@@ -69,6 +73,7 @@ export class PaymentService {
   // ── eSewa ──────────────────────────────────────────────────────────────────
 
   async initiateEsewa(invoiceId: string, payer: PortalPayer, origin?: string) {
+    await assertCompanyHas(this.prisma, payer.companyId, 'FEATURE_ONLINE_FEES');
     const cfg = this.esewaConfig();
     if (!cfg) throw new ServiceUnavailableException('eSewa payments are not set up');
     const base = this.returnBase(origin);
@@ -142,6 +147,7 @@ export class PaymentService {
   // ── Khalti ─────────────────────────────────────────────────────────────────
 
   async initiateKhalti(invoiceId: string, payer: PortalPayer, origin?: string) {
+    await assertCompanyHas(this.prisma, payer.companyId, 'FEATURE_ONLINE_FEES');
     const cfg = this.khaltiConfig();
     if (!cfg) throw new ServiceUnavailableException('Khalti payments are not set up');
     const base = this.returnBase(origin);

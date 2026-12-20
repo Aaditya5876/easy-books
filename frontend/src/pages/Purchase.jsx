@@ -28,6 +28,7 @@ import { useRole } from "@/lib/useRole";
 import { WorkflowJobPicker, TaskBadge, useWorkflowTasks } from '../components/shared/TaskLinkSelect';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { toast } from 'sonner';
+import { usePlanFeature, LockMark } from '@/components/PlanLock';
 import PayNowSection, { EMPTY_PAY_NOW } from '../components/shared/PayNowSection';
 // Customs paid is hidden for now (to be released with CIF) — add CustomsSection back to this import with the switch below.
 import { TdsField, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, customsPayload, importCustomsError, importCustomsPayload } from '../components/shared/TaxFields';
@@ -67,6 +68,7 @@ const EMPTY_FORM = {
 export default function Purchase() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { guard } = usePlanFeature();
   const { canCreate } = useRole();
   const canReturn = canCreate; // ADMIN + ACCOUNTANT
   const companyId = getActiveCompanyId();
@@ -346,8 +348,8 @@ export default function Purchase() {
         )}
         {/* A fixed asset's bill is sold / scrapped from Fixed Assets, not returned here. */}
         {canReturn && billStatusKey(row) !== 'CANCELLED' && !row.is_fixed_asset && (
-          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={(e) => { e.stopPropagation(); setReturnBillId(row.id); }}>
-            {t('returns.returnButton', { defaultValue: 'Return' })}
+          <Button size="sm" variant="ghost" className="h-7 text-xs whitespace-nowrap" onClick={guard('FEATURE_RETURNS', (e) => { e.stopPropagation(); setReturnBillId(row.id); })}>
+            {t('returns.returnButton', { defaultValue: 'Return' })}<LockMark feature="FEATURE_RETURNS" />
           </Button>
         )}
       </div>

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { tierModules } from '@easy-books/shared';
+import { PLAN_FEATURES, tierModules } from '@easy-books/shared';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -129,6 +129,10 @@ const MODULE_CATALOG = [
     { value: 'AI_INSIGHTS', label: 'Insights', desc: 'AI business and school insights' },
     { value: 'AI_REPORT_CARDS', label: 'Report Cards', desc: 'AI report-card comments' },
   ] },
+  // Features inside pages (returns, email with PDF, import/export…): in the
+  // Standard/Premium plans, or sold to one client as an extra.
+  { value: 'FEATURES', i18n: 'settings.moduleFeatures', label: 'Features', desc: 'Features inside pages, sold with a plan or as extras', children:
+    PLAN_FEATURES.map((f) => ({ value: f.key, i18n: `settings.feature.${f.key}`, label: f.label, desc: f.desc, schoolOnly: !!f.schoolOnly })) },
   { value: 'BULK_IMPORT', i18n: 'settings.moduleBulkImport', label: 'Bulk Import', desc: 'Import services', children: [
     { value: 'BULK_IMPORT_STUDENTS', label: 'Students', desc: 'Import students in bulk' },
     { value: 'BULK_IMPORT_EMPLOYEES', label: 'Employees', desc: 'Import employees in bulk' },
@@ -1661,7 +1665,7 @@ export default function Settings() {
                                                         <span className={`w-3 h-3 rounded-sm border flex items-center justify-center ${childActive ? 'bg-primary border-primary' : 'border-muted-foreground/40'}`}>
                                                           {childActive && <Check className="w-2.5 h-2.5 text-primary-foreground" />}
                                                         </span>
-                                                        {child.label}
+                                                        {child.i18n ? t(child.i18n, { defaultValue: child.label }) : child.label}
                                                         {childLocked && <Lock className="w-2.5 h-2.5" />}
                                                       </button>
                                                     );

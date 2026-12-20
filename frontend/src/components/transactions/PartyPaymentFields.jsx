@@ -7,6 +7,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { RequiredNote } from '@/lib/useRequiredFields';
 import { cn } from '@/lib/utils';
 import { partyAllocations } from '@/lib/partyPayment';
+import { LockMark } from '@/components/PlanLock';
+import { useModules } from '@/lib/useModules';
 
 const npr = (v) => `NPR ${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 
@@ -18,6 +20,8 @@ const npr = (v) => `NPR ${Number(v || 0).toLocaleString(undefined, { minimumFrac
 export default function PartyPaymentFields({ kind, form, setForm, req }) {
   const { t } = useTranslation();
   const isVendor = kind === 'purchase';
+  // Several bills in one payment is a Standard feature; Basic pays one at a time.
+  const multi = useModules().has('FEATURE_PARTY_PAYMENTS');
   const { data: parties = [] } = useQuery({
     queryKey: [isVendor ? 'vendors' : 'clients'],
     queryFn: () => (isVendor ? vendorApi.list() : clientApi.list()).then((r) => r.data),
@@ -31,8 +35,8 @@ export default function PartyPaymentFields({ kind, form, setForm, req }) {
   const items = owed?.items || [];
   // Nothing ticked yet (party just chosen): tick everything owed.
   useEffect(() => {
-    if (owed && form.picked == null) setForm((f) => ({ ...f, picked: owed.items.map((i) => i.id) }));
-  }, [owed, form.picked, setForm]);
+    if (owed && form.picked == null) setForm((f) => ({ ...f, picked: multi ? owed.items.map((i) => i.id) : owed.items.slice(0, 1).map((i) => i.id) }));
+  }, [owed, form.picked, setForm, multi]);
   const mode = form.pay_mode || 'FULL';
   const plan = partyAllocations(items, form.picked || [], mode, form.amount);
   // Full: the amount is what the ticked bills owe.
@@ -43,6 +47,7 @@ export default function PartyPaymentFields({ kind, form, setForm, req }) {
   }, [mode, owed, plan.total, form.amount, setForm]);
   const toggle = (id) => setForm((f) => {
     const cur = f.picked || [];
+    if (!multi) return { ...f, picked: cur.includes(id) ? [] : [id] };
     return { ...f, picked: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] };
   });
   const day = (d) => (d ? String(d).slice(0, 10) : '');
@@ -95,6 +100,11 @@ export default function PartyPaymentFields({ kind, form, setForm, req }) {
                   </label>
                 ))}
               </div>
+              {!multi && items.length > 1 && (
+                <p className="text-[11px] text-muted-foreground">
+                  {t('partyPay.oneAtATime', { defaultValue: 'Your plan pays one bill at a time. Paying several bills together is in the Standard plan.' })}<LockMark feature="FEATURE_PARTY_PAYMENTS" />
+                </p>
+              )}
               <div role="radiogroup" className="grid grid-cols-2 gap-2">
                 {[['FULL', isVendor ? t('partyPay.payFull', { defaultValue: 'Pay in full' }) : t('partyPay.receiveFull', { defaultValue: 'Received in full' })],
                   ['PART', isVendor ? t('partyPay.payPart', { defaultValue: 'Pay part' }) : t('partyPay.receivePart', { defaultValue: 'Part received' })]].map(([k, label]) => (

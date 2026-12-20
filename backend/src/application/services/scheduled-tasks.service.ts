@@ -6,7 +6,7 @@ import { SchoolFinanceService } from './school-finance.service';
 import { PayrollEngineService } from './payroll.engine';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { PortalNotificationService } from './portal-notification.service';
-import { bsYearMonth, PLAN_TIER_LABELS, type PlanTier } from '@easy-books/shared';
+import { bsYearMonth, effectiveModules, hasModule, PLAN_TIER_LABELS, type PlanTier } from '@easy-books/shared';
 import { purgeRecycleBin } from './recycle-bin.service.impl';
 import { IDEMPOTENCY_TTL_MS } from '../../modules/interceptors/idempotency.interceptor';
 
@@ -116,7 +116,9 @@ export class ScheduledTasksService {
 
   async notifyDueBills() {
     const today = nepalToday();
-    const companies = await this.prisma.company.findMany({ where: { isActive: true }, select: { id: true } });
+    // Only companies whose plan has due reminders (Standard and up, or an extra).
+    const companies = (await this.prisma.company.findMany({ where: { isActive: true }, select: { id: true, enabledModules: true, businessType: true, planTier: true } }))
+      .filter((c) => hasModule(effectiveModules(c), 'FEATURE_DUE_REMINDERS'));
     const money = (v: number) => `NPR ${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
     const when = (b: { daysLeft: number | null; daysOverdue: number }) =>
       b.daysLeft! < 0 ? `${b.daysOverdue} day${b.daysOverdue === 1 ? '' : 's'} late`

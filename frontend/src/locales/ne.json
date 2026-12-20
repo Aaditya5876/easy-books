@@ -3454,7 +3454,18 @@
     "businessTypeLocked": "व्यवसायको प्रकारले तपाईंको सफ्टवेयर र योजना तय गर्छ — बदल्न GeoInfosys लाई भन्नुहोस्।",
     "restoreFailed": "फिर्ता ल्याउन सकिएन।",
     "restoreSkipped_one": "{{count}} वस्तु फिर्ता ल्याउन सकिएन",
-    "restoreSkipped_other": "{{count}} वस्तु फिर्ता ल्याउन सकिएन"
+    "restoreSkipped_other": "{{count}} वस्तु फिर्ता ल्याउन सकिएन",
+    "moduleFeatures": "सुविधाहरू",
+    "feature": {
+      "FEATURE_RETURNS": "फिर्ता (रिटर्न)",
+      "FEATURE_PARTY_PAYMENTS": "धेरै बिल एकैपटक भुक्तानी",
+      "FEATURE_EMAIL_PDF": "PDF सहित इमेल",
+      "FEATURE_PARTY_TERMS": "भुक्तानी सर्त र क्रेडिट सीमा",
+      "FEATURE_DUE_REMINDERS": "भुक्तानी म्याद सम्झना",
+      "FEATURE_BATCH_EXPIRY": "ब्याच र म्याद समाप्ति",
+      "FEATURE_IMPORT_EXPORT": "आयात / निर्यात",
+      "FEATURE_ONLINE_FEES": "अनलाइन शुल्क भुक्तानी"
+    }
   },
   "transactions": {
     "pageTitle": "कारोबारहरू",
@@ -4807,7 +4818,8 @@
     "tickedTotal": "छानिएका बिलको बाँकी",
     "partSpread": "छानिएका बिलमा, पुरानो पहिले।",
     "pickBill": "कम्तीमा एउटा बिल छान्नुहोस्।",
-    "overTicked": "छानिएका बिलको बाँकी ({{amount}}) भन्दा बढी। अग्रिम भुक्तानी यहाँ राखिँदैन।"
+    "overTicked": "छानिएका बिलको बाँकी ({{amount}}) भन्दा बढी। अग्रिम भुक्तानी यहाँ राखिँदैन।",
+    "oneAtATime": "तपाईंको प्लानमा एकपटकमा एउटा बिल मात्र तिर्न मिल्छ। धेरै बिल एकैपटक तिर्ने सुविधा स्ट्यान्डर्ड प्लानमा छ।"
   },
   "trade": {
     "importToggle": "आयात (CIF / ल्यान्डेड लागत)",
@@ -4960,5 +4972,11 @@
     "badgeOn": "सहयोग: {{level}}",
     "badgeOff": "सहयोग: बन्द",
     "openClient": "ग्राहक खोल्नुहोस्"
+  },
+  "plan": {
+    "lockedFeature": "{{feature}} {{tier}} प्लानमा छ। प्लान बढाउन वा यो थप्न GeoInfosys लाई भन्नुहोस्।",
+    "tierBasic": "बेसिक",
+    "tierStandard": "स्ट्यान्डर्ड",
+    "tierPremium": "प्रिमियम"
   }
 }

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
+import { useModules } from '@/lib/useModules';
 import { api } from '@/api/adapter';
 import { inventoryApi, uploadApi, authApi } from '@/api';
 import { fileUrl } from '@/lib/fileUrl';
@@ -144,6 +145,7 @@ const EMPTY_FORM = {
 
 export default function Inventory() {
   const { t } = useTranslation();
+  const { has: hasModule } = useModules();
   const { canEdit, canEditRecords, canDeleteFinancialRecords } = useRole();
   const companyId = getActiveCompanyId();
   const [items, setItems] = useState([]);
@@ -178,9 +180,13 @@ export default function Inventory() {
 
   const isOtherType = company?.business_type?.toUpperCase() === 'OTHER';
   const isSchoolType = company?.business_type?.toUpperCase() === 'SCHOOL';
-  const f = isOtherType && !showExtraFields
+  const typeFields = isOtherType && !showExtraFields
     ? { brand: false, modelNo: false, application: false, expiry: false, aging: false, location: false }
     : getFields(company?.business_type);
+  // Batch and expiry are in the Standard plan (or a paid extra); without it the
+  // form leaves them out, but items saved earlier still show theirs.
+  const batchOn = hasModule('FEATURE_BATCH_EXPIRY');
+  const f = { ...typeFields, batch: typeFields.batch && batchOn, expiry: typeFields.expiry && batchOn };
   const p = getPlaceholders(t, company?.business_type);
 
   async function handleImageUpload(e) {
@@ -390,7 +396,7 @@ export default function Inventory() {
       </div>
     ) },
     // Expired / expiring soon (pharmacy, food…), and the company's own fields marked "show in list".
-    ...(f.expiry || f.batch ? [{ key: 'expiry_date', label: t('inventory.colExpiry', { defaultValue: 'Expiry' }), render: (row) => row.expiry_date ? (
+    ...(typeFields.expiry || typeFields.batch ? [{ key: 'expiry_date', label: t('inventory.colExpiry', { defaultValue: 'Expiry' }), render: (row) => row.expiry_date ? (
       <span className="whitespace-nowrap text-xs">{String(row.expiry_date).slice(0, 10)}{row.batch_no ? <span className="text-muted-foreground"> · {row.batch_no}</span> : null}<ExpiryTag expiryDate={row.expiry_date} alertDays={row.expiry_alert_days} /></span>
     ) : <span className="text-muted-foreground">—</span> }] : []),
     ...itemFieldDefs.filter(d => d.showInList).map(d => ({ key: `cf_${d.key}`, label: d.label, render: (row) => row.custom_fields?.[d.key] ?? <span className="text-muted-foreground">—</span> })),

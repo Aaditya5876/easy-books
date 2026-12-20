@@ -2,6 +2,7 @@ import { assertPlanModule } from '../../../core/utils/plan-access';
 import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../core/db/psql/prisma.client';
+import { assertCompanyHas, companyHas } from '../../../core/utils/plan-features';
 import { assertTaskLink } from '../../../core/utils/task-link';
 import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
@@ -157,6 +158,10 @@ export class SalesServiceImpl {
     const dateAd = parseDate(dto.dateAd, 'Bill date');
     const tdsRate = parseTdsRate(dto.tdsRate);
     const trade = parseTrade(dto.trade, 'EXPORT');
+    // Foreign-currency (import/export) bills are a Premium feature.
+    if (trade) await assertCompanyHas(this.prisma, companyId, 'FEATURE_IMPORT_EXPORT');
+    // Party payment terms set the due date only when the plan has them.
+    const useTerms = await companyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
     const foreign = !!trade && trade.currency !== 'NPR';
     if (trade) {
       // Exports are zero-rated (no VAT); a foreign customer keeps back no Nepal TDS.
@@ -227,7 +232,7 @@ export class SalesServiceImpl {
           paidAmount: 0,
           tdsRate,
           tdsAmount,
-          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, client.paymentTerms),
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, useTerms ? client.paymentTerms : null),
           status: 'PENDING',
           taskId,
           clientId: client.id,
