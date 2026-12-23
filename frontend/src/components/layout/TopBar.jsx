@@ -119,23 +119,26 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
   }, [activeCompany, isSuperAdmin]);
 
   useEffect(() => {
-    if (import.meta.env.VITE_ENABLE_NOTIFICATIONS !== 'true') return;
-
+    // Checked every 30 seconds while the tab is visible (a hidden tab asks
+    // nothing, so the database can sleep), and at once when it comes back.
     const refreshNotifications = () => {
+      if (document.visibilityState !== 'visible') return;
       notificationsApi.unreadCount().then(res => setUnreadCount(res?.data ?? 0)).catch(() => {});
-      if (document.visibilityState === 'visible') {
-        loadNotifications(true);
-      }
+      loadNotifications(true);
     };
 
-    const intervalId = setInterval(refreshNotifications, 3000);
+    const intervalId = setInterval(refreshNotifications, 30000);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') refreshNotifications();
     };
 
     const streamUrl = `${import.meta.env.VITE_API_URL || 'http://localhost:3000'}/api/v1/notifications/stream`;
-    const stream = new EventSource(streamUrl, { withCredentials: true });
-    stream.onmessage = (event) => {
+    // The live stream needs a long-running server: on only where it is set
+    // (local dev). Serverless hosting (Vercel) uses the 30-second check.
+    const stream = import.meta.env.VITE_NOTIFICATIONS_STREAM === 'true'
+      ? new EventSource(streamUrl, { withCredentials: true })
+      : null;
+    if (stream) stream.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
         if (payload?.type === 'notification' && payload.payload?.title) {
@@ -188,9 +191,7 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       // blank on them. The banner below (isCompanyAccessible check) still
       // flags it, just without hiding the company itself.
       setActiveCompany(resolved || null);
-      if (import.meta.env.VITE_ENABLE_NOTIFICATIONS === 'true') {
-        notificationsApi.unreadCount().then(res => setUnreadCount(res?.data ?? 0)).catch(() => {});
-      }
+      notificationsApi.unreadCount().then(res => setUnreadCount(res?.data ?? 0)).catch(() => {});
       return;
     }
     // Only fall back to a different company when there's genuinely no
@@ -211,11 +212,9 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     // Search data (every client, vendor and item) loads when the search box
     // is opened, not on every page load.
     // Pre-load unread count so the badge is right before the dropdown ever opens
-    if (import.meta.env.VITE_ENABLE_NOTIFICATIONS === 'true') {
-      notificationsApi.unreadCount()
-        .then(res => setUnreadCount(res?.data ?? 0))
-        .catch(() => {});
-    }
+    notificationsApi.unreadCount()
+      .then(res => setUnreadCount(res?.data ?? 0))
+      .catch(() => {});
   }
 
   function loadSearchData(resolved = activeCompanyRef.current, me = user) {
@@ -688,7 +687,6 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
         </Button>
 
         {/* ── Notifications Bell ── */}
-        {import.meta.env.VITE_ENABLE_NOTIFICATIONS === 'true' && (
         <DropdownMenu onOpenChange={open => { if (open) loadNotifications(); }}>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="text-muted-foreground hover:text-foreground relative">
@@ -749,7 +747,6 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-        )}
 
         {/* User Menu */}
         <DropdownMenu>

@@ -44,3 +44,35 @@ describe('isSupportRequiredError', () => {
     expect(typeof SUPPORT_REQUIRED_EVENT).toBe('string');
   });
 });
+
+describe('remembering the last reason, per client', () => {
+  const store = {};
+  globalThis.localStorage = {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+
+  it('returns the reason last used for that client only', async () => {
+    const { lastReason, rememberReason } = await import('./supportAccess');
+    expect(lastReason('c1')).toBe('');
+    rememberReason('c1', '  Setting up the company  ');
+    expect(lastReason('c1')).toBe('Setting up the company');
+    expect(lastReason('c2')).toBe('');
+  });
+
+  it('does not keep a reason that is too short', async () => {
+    const { lastReason, rememberReason } = await import('./supportAccess');
+    rememberReason('c3', 'fix');
+    expect(lastReason('c3')).toBe('');
+  });
+});
+
+describe('the emergency choice', () => {
+  it('shows only when the client allowed view only', async () => {
+    const { emergencyChoiceShown } = await import('./supportAccess');
+    expect(emergencyChoiceShown({ on: true, level: 'VIEW' })).toBe(true);
+    expect(emergencyChoiceShown({ on: true, level: 'FULL' })).toBe(false);
+    expect(emergencyChoiceShown({ on: false, level: 'OFF' })).toBe(false);
+  });
+});

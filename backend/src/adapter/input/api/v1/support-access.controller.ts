@@ -52,6 +52,13 @@ export class SupportAccessController {
     return this.service.startSession(req.user, body ?? {});
   }
 
+  @Post('requests')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'Ask the client to allow support access ({ companyId, reason }); gives no access by itself' })
+  request(@Req() req: any, @Body() body: { companyId?: string; reason?: string }) {
+    return this.service.requestAccess(req.user, body ?? {});
+  }
+
   @Get('sessions/current')
   @Roles('SUPER_ADMIN')
   @ApiOperation({ summary: 'My open support session in this company (for the banner)' })
