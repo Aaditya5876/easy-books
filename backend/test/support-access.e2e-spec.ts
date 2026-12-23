@@ -168,6 +168,33 @@ describe('Support access: client data is private to the client', () => {
     });
   });
 
+  describe('asking the client for access', () => {
+    const ask = (body: object = {}) => sa.post('/api/v1/support/requests', { reason: REASON, ...body });
+
+    it('the client admin gets a notification and an email with the reason; nothing is opened', async () => {
+      const clientAdmin = await createUser(ctx.prisma, companyId, 'ADMIN');
+      sent.mail.length = 0;
+      const res = await ask();
+      expect(res.status).toBe(201);
+      const note = await ctx.prisma.notification.findFirst({
+        where: { companyId, userId: clientAdmin.id, type: 'SUPPORT_ACCESS', title: { contains: 'asks' } },
+      });
+      expect(note).not.toBeNull();
+      expect(note!.message).toContain(REASON);
+      expect(note!.link).toBe('/settings?tab=security');
+      expect(sent.mail.some((m) => String(m[0]) === clientAdmin.email && String(m[2]).includes(REASON))).toBe(true);
+      // Asking gives no access.
+      expect((await sa.get('/api/v1/sales')).status).toBe(403);
+      expect(await ctx.prisma.supportSession.count({ where: { companyId } })).toBe(0);
+    });
+
+    it('needs a real reason, and only GeoInfosys can ask', async () => {
+      expect((await ask({ reason: 'help' })).status).toBe(400);
+      expect((await admin.post('/api/v1/support/requests', { reason: REASON })).status).toBe(403);
+      expect((await ask({ companyId: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
+    });
+  });
+
   describe('emergency access', () => {
     it('works without permission only with the company name typed; 2 hours; the client is told it was an emergency', async () => {
       expect((await startSession({ emergency: true, confirmName: 'Wrong Name' })).status).toBe(400);

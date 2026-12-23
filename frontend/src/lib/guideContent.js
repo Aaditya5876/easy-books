@@ -42,7 +42,7 @@ const TOURS = {
     welcome('platform'),
     { id: 'clients', target: 'clients-panel', title: 'Your clients', body: 'Every school or business you set up appears here, with its admin, package and subscription expiry.' },
     { id: 'create', target: 'create-client', title: 'Step 1: Create a client', body: 'Enter the school or business name, choose the product, and add their admin\'s name and email. They get a login by email.' },
-    { id: 'switch', target: 'clients-panel', title: 'Step 2: Open a client (support mode)', body: 'Client data is private. Click "Open client" on their row and write the reason: it works only while the client allows support access (new clients allow it for their first 7 days). The client sees every page you open.' },
+    { id: 'switch', target: 'clients-panel', title: 'Step 2: Open a client (support mode)', body: 'Client data is private. Click "Open client" on their row and write the reason: it works only while the client allows support access (new clients allow it for their first 7 days). If access is off, write the reason and click "Ask the client": their admin gets a notification and an email. Your last reason for each client is filled in for you. The client sees every page you open.' },
     { id: 'package', target: 'clients-panel', title: 'Step 3: Choose their package', body: 'Base, Standard or Premium decides which modules appear in their menu. Set it before you switch in, so you see everything they paid for.' },
     helpStep,
     finish,

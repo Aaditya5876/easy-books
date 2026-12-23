@@ -4971,7 +4971,10 @@
     "badgeTitle": "ग्राहकले दिएको GeoInfosys सहयोग पहुँच",
     "badgeOn": "सहयोग: {{level}}",
     "badgeOff": "सहयोग: बन्द",
-    "openClient": "ग्राहक खोल्नुहोस्"
+    "openClient": "ग्राहक खोल्नुहोस्",
+    "askClient": "ग्राहकलाई अनुरोध पठाउनुहोस्",
+    "askSent": "अनुरोध पठाइयो। ग्राहकले सूचना र इमेल पाउनुहुन्छ, र Settings → Security मा अनुमति दिन सक्नुहुन्छ।",
+    "askFailed": "अनुरोध पठाउन सकिएन"
   },
   "plan": {
     "lockedFeature": "{{feature}} {{tier}} प्लानमा छ। प्लान बढाउन वा यो थप्न GeoInfosys लाई भन्नुहोस्।",

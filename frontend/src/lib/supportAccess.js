@@ -36,3 +36,17 @@ export const isSupportRequiredError = (err) =>
 
 // "20 Dec, 15:30" in the viewer's locale.
 export const shortTime = (d) => (d ? new Date(d).toLocaleString('en-NP', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+
+// The super admin's last reason for each client, so the same work is one click.
+const reasonKey = (companyId) => `onebook.supportReason.${companyId}`;
+export function lastReason(companyId) {
+  try { return (companyId && localStorage.getItem(reasonKey(companyId))) || ''; } catch { return ''; }
+}
+export function rememberReason(companyId, reason) {
+  const r = String(reason || '').trim();
+  if (!companyId || !reasonOk(r)) return;
+  try { localStorage.setItem(reasonKey(companyId), r); } catch { /* private mode */ }
+}
+
+// "Emergency" inside a normal visit only makes sense when the client allowed view only.
+export const emergencyChoiceShown = (state) => !!state?.on && state.level === 'VIEW';

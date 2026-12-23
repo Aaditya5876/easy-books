@@ -146,6 +146,42 @@ export class SupportAccessService {
     return { ...session, companyName: company.name };
   }
 
+  // GeoInfosys asks the client to allow access. Gives no access by itself:
+  // the client's admins get a notification and an email with the reason.
+  async requestAccess(caller: Caller, body: { companyId?: unknown; reason?: unknown }) {
+    const companyId = String(body?.companyId ?? '');
+    const reason = String(body?.reason ?? '').trim();
+    if (reason.length < MIN_REASON) throw new BadRequestException(`Write the reason (at least ${MIN_REASON} characters) — the client will see it`);
+    if (reason.length > MAX_REASON) throw new BadRequestException(`Keep the reason under ${MAX_REASON} characters`);
+    const company = await this.prisma.company.findUnique({ where: { id: companyId }, select: { id: true, name: true } });
+    if (!company) throw new NotFoundException('Company not found');
+    const staff = await this.prisma.user.findUnique({ where: { id: caller.sub }, select: { name: true } });
+    const who = staff?.name ?? 'GeoInfosys';
+    const title = 'GeoInfosys support asks for access';
+    await this.notifications.notifyRole(company.id, ['ADMIN'], {
+      type: 'SUPPORT_ACCESS', title,
+      message: `${who} (GeoInfosys support) asks to open ${company.name}. Reason: ${reason}. To allow it, go to Settings → Security.`,
+      link: '/settings?tab=security',
+    }).catch(() => {});
+    const admins = await this.prisma.userCompany.findMany({
+      where: { companyId: company.id, user: { role: 'ADMIN', isActive: true } },
+      select: { user: { select: { email: true, name: true } } },
+    });
+    let emailed = 0;
+    for (const { user } of admins) {
+      const html = `<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#222;max-width:600px;margin:24px auto">
+<h2 style="margin:0 0 12px">${esc(title)}</h2>
+<p>Namaste ${esc(user.name)},</p>
+<p><b>${esc(who)}</b> from GeoInfosys support would like to open <b>${esc(company.name)}</b> in OneBook.</p>
+<p><b>Reason:</b> ${esc(reason)}</p>
+<p>Nothing is opened yet. If you agree, go to <b>Settings → Security</b>, choose <b>View only</b> or <b>View and fix</b> and for how long. You can turn it off at any time, and every page they open is recorded there.</p>
+<p style="color:#777;font-size:12px">If you did not expect this, ignore it or call GeoInfosys.</p>
+</body></html>`;
+      if (await this.mail.sendSupportNotice(user.email, `GeoInfosys support asks to open ${company.name}`, html)) emailed++;
+    }
+    return { asked: admins.length, emailed };
+  }
+
   // The client's admins: an in-app notification and an email.
   private async tellClient(company: { id: string; name: string }, s: { userName: string; reason: string; kind: string; level: string; expiresAt: Date }) {
     const emergency = s.kind === 'EMERGENCY';

@@ -824,6 +824,8 @@ export const supportApi = {
   // GeoInfosys: the company is given explicitly (not the active one yet).
   start: (data: { companyId: string; reason: string; emergency?: boolean; confirmName?: string }) =>
     apiClient.post('/api/v1/support/sessions', data),
+  // GeoInfosys asks the client to allow access (notification + email); opens nothing.
+  request: (data: { companyId: string; reason: string }) => apiClient.post('/api/v1/support/requests', data),
   current: (cid: string) => apiClient.get('/api/v1/support/sessions/current', { params: { companyId: cid } }),
   end: (sessionId: string) => apiClient.post(`/api/v1/support/sessions/${sessionId}/end`, {}),
 };

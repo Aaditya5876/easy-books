@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { LifeBuoy, AlertTriangle, ShieldOff } from 'lucide-react';
+import { LifeBuoy, AlertTriangle, ShieldOff, Send } from 'lucide-react';
 import { supportApi } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { accessState, confirmNameMatches, reasonOk, shortTime, MIN_REASON } from '@/lib/supportAccess';
+import { accessState, confirmNameMatches, reasonOk, shortTime, MIN_REASON, lastReason, rememberReason, emergencyChoiceShown } from '@/lib/supportAccess';
 import { setActiveCompanyId } from '@/lib/companyContext';
 
 // GeoInfosys (SUPER_ADMIN): open a client's data in support mode. With the
@@ -21,7 +21,7 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (company) { setReason(defaultReason); setEmergency(false); setConfirmName(''); setBusy(false); }
+    if (company) { setReason(defaultReason || lastReason(company.id)); setEmergency(false); setConfirmName(''); setBusy(false); }
   }, [company, defaultReason]);
 
   if (!company) return null;
@@ -39,10 +39,27 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
     setBusy(true);
     try {
       await supportApi.start({ companyId: company.id, reason: reason.trim(), ...(useEmergency ? { emergency: true, confirmName } : {}) });
+      rememberReason(company.id, reason);
       setActiveCompanyId(company.id);
       window.location.href = '/';
     } catch (err) {
       toast.error(err?.response?.data?.message || t('support.openFailed', { defaultValue: 'Could not open this client' }));
+      setBusy(false);
+    }
+  }
+
+  // Access is off: ask the client to allow it (they get a notification and an email).
+  async function ask() {
+    if (!reasonOk(reason)) return;
+    setBusy(true);
+    try {
+      await supportApi.request({ companyId: company.id, reason: reason.trim() });
+      rememberReason(company.id, reason);
+      toast.success(t('support.askSent', { defaultValue: 'Request sent. The client gets a notification and an email, and allows it in Settings → Security.' }));
+      onClose();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || t('support.askFailed', { defaultValue: 'Could not send the request' }));
+    } finally {
       setBusy(false);
     }
   }
@@ -83,7 +100,7 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
               <p className="text-xs text-muted-foreground mt-1">{t('support.reasonShort', { defaultValue: 'At least {{n}} characters.', n: MIN_REASON })}</p>
             )}
           </div>
-          {state.on && (
+          {emergencyChoiceShown(state) && (
             <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
               <input type="checkbox" checked={emergency} onChange={(e) => setEmergency(e.target.checked)} />
               {t('support.useEmergencyInstead', { defaultValue: 'Emergency (needs changes but the client allowed view only)' })}
@@ -97,6 +114,11 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>{t('sales.cancel', { defaultValue: 'Cancel' })}</Button>
+            {needsEmergency && (
+              <Button type="button" variant="outline" onClick={ask} disabled={!reasonOk(reason) || busy} className="gap-1.5">
+                <Send className="w-3.5 h-3.5" />{t('support.askClient', { defaultValue: 'Ask the client' })}
+              </Button>
+            )}
             <Button type="submit" disabled={!canOpen || busy} className={useEmergency ? 'bg-red-600 hover:bg-red-700' : ''}>
               {useEmergency ? t('support.openEmergency', { defaultValue: 'Open (emergency)' }) : t('support.open', { defaultValue: 'Open client' })}
             </Button>
