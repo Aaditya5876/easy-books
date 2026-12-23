@@ -44,6 +44,55 @@ export class SupportAccessController {
     return this.service.activity(companyId, id);
   }
 
+  @Get('requests')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'GeoInfosys requests for access, newest first' })
+  @ApiQuery({ name: 'companyId', required: true })
+  listRequests(@Query('companyId') companyId: string) {
+    return this.service.listRequests(companyId);
+  }
+
+  @Post('requests/:id/accept')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'Accept a request: access opens exactly as asked' })
+  @ApiQuery({ name: 'companyId', required: true })
+  accept(@Query('companyId') companyId: string, @Req() req: any, @Param('id') id: string) {
+    return this.service.answerRequest(companyId, req.user, id, true);
+  }
+
+  @Post('requests/:id/reject')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'Reject a request' })
+  @ApiQuery({ name: 'companyId', required: true })
+  reject(@Query('companyId') companyId: string, @Req() req: any, @Param('id') id: string) {
+    return this.service.answerRequest(companyId, req.user, id, false);
+  }
+
+  // ── Help: the client's admin asks GeoInfosys ──
+  @Post('help')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'Ask GeoInfosys for help ({ problem, duration: 24h|7d, files? }); accepting it opens view-and-fix access' })
+  @ApiQuery({ name: 'companyId', required: true })
+  askHelp(@Query('companyId') companyId: string, @Req() req: any, @Body() body: { problem?: string; duration?: string; files?: string[] }) {
+    return this.service.askHelp(companyId, req.user, body ?? {});
+  }
+
+  @Get('help')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'This company\'s help requests, newest first' })
+  @ApiQuery({ name: 'companyId', required: true })
+  listHelp(@Query('companyId') companyId: string) {
+    return this.service.listHelp(companyId);
+  }
+
+  @Post('help/:id/cancel')
+  @Roles('ADMIN')
+  @ApiOperation({ summary: 'Cancel a help request (turns support access off if GeoInfosys was helping)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  cancelHelp(@Query('companyId') companyId: string, @Req() req: any, @Param('id') id: string) {
+    return this.service.cancelHelp(companyId, req.user, id);
+  }
+
   // ── GeoInfosys ──
   @Post('sessions')
   @Roles('SUPER_ADMIN')
@@ -54,9 +103,38 @@ export class SupportAccessController {
 
   @Post('requests')
   @Roles('SUPER_ADMIN')
-  @ApiOperation({ summary: 'Ask the client to allow support access ({ companyId, reason }); gives no access by itself' })
-  request(@Req() req: any, @Body() body: { companyId?: string; reason?: string }) {
+  @ApiOperation({ summary: 'Ask the client for support access ({ companyId, reason, level: VIEW|FULL, duration: 24h|7d }); opens nothing' })
+  request(@Req() req: any, @Body() body: { companyId?: string; reason?: string; level?: string; duration?: string }) {
     return this.service.requestAccess(req.user, body ?? {});
+  }
+
+  @Get('requests/pending')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'The request waiting for this client\'s answer ({ request: … | null })' })
+  @ApiQuery({ name: 'companyId', required: true })
+  async pendingRequest(@Query('companyId') companyId: string) {
+    return { request: await this.service.pendingRequest(companyId) };
+  }
+
+  @Get('help/open')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'Open and in-progress help requests from every client' })
+  openHelp() {
+    return this.service.openHelp();
+  }
+
+  @Post('help/:id/accept')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'Accept a help request: view-and-fix access opens for the time the client chose' })
+  acceptHelp(@Req() req: any, @Param('id') id: string) {
+    return this.service.acceptHelp(req.user, id);
+  }
+
+  @Post('help/:id/solve')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'Mark a help request solved ({ note? }): support access turns off' })
+  solveHelp(@Req() req: any, @Param('id') id: string, @Body() body: { note?: string }) {
+    return this.service.solveHelp(req.user, id, body ?? {});
   }
 
   @Get('sessions/current')

@@ -168,30 +168,105 @@ describe('Support access: client data is private to the client', () => {
     });
   });
 
-  describe('asking the client for access', () => {
-    const ask = (body: object = {}) => sa.post('/api/v1/support/requests', { reason: REASON, ...body });
+  describe('asking the client for access: the admin accepts or rejects', () => {
+    const ask = (body: object = {}) => sa.post('/api/v1/support/requests', { reason: REASON, level: 'FULL', duration: '24h', ...body });
+    const pending = () => ctx.prisma.supportAccessRequest.findFirst({ where: { companyId, status: 'PENDING' } });
+    beforeEach(async () => { await ctx.prisma.supportAccessRequest.deleteMany({}); });
 
-    it('the client admin gets a notification and an email with the reason; nothing is opened', async () => {
+    it('the client admin gets a notification and an email with what is asked and why; nothing is opened', async () => {
       const clientAdmin = await createUser(ctx.prisma, companyId, 'ADMIN');
       sent.mail.length = 0;
       const res = await ask();
       expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ status: 'PENDING', level: 'FULL', duration: '24h', reason: REASON });
       const note = await ctx.prisma.notification.findFirst({
         where: { companyId, userId: clientAdmin.id, type: 'SUPPORT_ACCESS', title: { contains: 'asks' } },
       });
-      expect(note).not.toBeNull();
       expect(note!.message).toContain(REASON);
+      expect(note!.message).toContain('view and fix');
       expect(note!.link).toBe('/settings?tab=security');
       expect(sent.mail.some((m) => String(m[0]) === clientAdmin.email && String(m[2]).includes(REASON))).toBe(true);
-      // Asking gives no access.
       expect((await sa.get('/api/v1/sales')).status).toBe(403);
       expect(await ctx.prisma.supportSession.count({ where: { companyId } })).toBe(0);
     });
 
-    it('needs a real reason, and only GeoInfosys can ask', async () => {
+    it('checks the reason, the access asked for and how long; only GeoInfosys can ask', async () => {
       expect((await ask({ reason: 'help' })).status).toBe(400);
-      expect((await admin.post('/api/v1/support/requests', { reason: REASON })).status).toBe(403);
+      expect((await ask({ level: 'ALL' })).status).toBe(400);
+      expect((await ask({ duration: 'untilOff' })).status).toBe(400);
+      expect((await admin.post('/api/v1/support/requests', { reason: REASON, level: 'VIEW', duration: '24h' })).status).toBe(403);
       expect((await ask({ companyId: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
+    });
+
+    it('one waiting request at a time; GeoInfosys sees it is waiting', async () => {
+      expect((await ask()).status).toBe(201);
+      expect((await ask({ level: 'VIEW' })).status).toBe(409);
+      const res = await sa.get('/api/v1/support/requests/pending');
+      expect(res.status).toBe(200);
+      expect(res.body.request).toMatchObject({ status: 'PENDING', level: 'FULL' });
+    });
+
+    it('accept: access opens exactly as asked, it is recorded, and GeoInfosys is told', async () => {
+      await ask({ level: 'VIEW', duration: '7d' });
+      const list = await admin.get('/api/v1/support/requests');
+      expect(list.status).toBe(200);
+      const req = list.body.find((r: any) => r.status === 'PENDING');
+      const res = await admin.post(`/api/v1/support/requests/${req.id}/accept`, {});
+      expect(res.status).toBe(201);
+      expect(res.body.status).toBe('ACCEPTED');
+      const access = await admin.get('/api/v1/support/access');
+      expect(access.body.access).toBe('VIEW');
+      const days = (new Date(access.body.until).getTime() - Date.now()) / 86400e3;
+      expect(days).toBeGreaterThan(6.9);
+      expect(days).toBeLessThanOrEqual(7);
+      const change = await ctx.prisma.supportAccessChange.findFirst({ where: { companyId }, orderBy: { createdAt: 'desc' } });
+      expect(change!.access).toBe('VIEW');
+      const note = await ctx.prisma.notification.findFirst({ where: { userId: saId, type: 'SUPPORT_ACCESS', title: { contains: 'accepted' } } });
+      expect(note).not.toBeNull();
+      expect((await startSession()).status).toBe(201);
+      expect((await sa.get('/api/v1/support/requests/pending')).body.request).toBeNull();
+    });
+
+    it('reject: nothing opens and GeoInfosys is told', async () => {
+      await ask();
+      const req = await pending();
+      const res = await admin.post(`/api/v1/support/requests/${req!.id}/reject`, {});
+      expect(res.status).toBe(201);
+      expect(res.body.status).toBe('REJECTED');
+      expect((await admin.get('/api/v1/support/access')).body.access).toBe('OFF');
+      const note = await ctx.prisma.notification.findFirst({ where: { userId: saId, type: 'SUPPORT_ACCESS', title: { contains: 'declined' } } });
+      expect(note).not.toBeNull();
+      expect((await startSession()).status).toBe(403);
+    });
+
+    it('only the client admin answers, once, and not after it expired', async () => {
+      await ask();
+      const req = await pending();
+      expect((await sa.post(`/api/v1/support/requests/${req!.id}/accept`, {})).status).toBe(403);
+      expect((await (await loginAs(ctx, companyId, 'ACCOUNTANT')).api.post(`/api/v1/support/requests/${req!.id}/accept`, {})).status).toBe(403);
+      expect((await admin.post(`/api/v1/support/requests/${req!.id}/reject`, {})).status).toBe(201);
+      expect((await admin.post(`/api/v1/support/requests/${req!.id}/accept`, {})).status).toBe(409);
+
+      await ask();
+      const old = await pending();
+      await ctx.prisma.supportAccessRequest.update({ where: { id: old!.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      expect((await admin.post(`/api/v1/support/requests/${old!.id}/accept`, {})).status).toBe(409);
+      // An expired request no longer blocks a new one.
+      expect((await ask()).status).toBe(201);
+    });
+
+    it('another company\'s admin cannot answer it', async () => {
+      await ask();
+      const req = await pending();
+      const otherId = (await createCompany(ctx.prisma, { name: 'Other Shop', businessType: 'RETAIL', modules: [] })).id;
+      const otherAdmin = (await loginAs(ctx, otherId, 'ADMIN')).api;
+      expect((await otherAdmin.post(`/api/v1/support/requests/${req!.id}/accept`, {})).status).toBe(404);
+    });
+
+    it('requests show in the client\'s history', async () => {
+      await ask();
+      const h = await admin.get('/api/v1/support/history');
+      expect(h.body.requests[0]).toMatchObject({ status: 'PENDING', level: 'FULL', reason: REASON });
     });
   });
 

@@ -31,7 +31,11 @@ export class UploadAccessGuard implements CanActivate {
         // A client's file is client data: only inside a support session.
         if (!owner) return true;
         const session = await activeSupportSession(this.prisma, staff.sub, owner);
-        if (!session) throw supportSessionRequired();
+        if (!session) {
+          // The screenshot the client sent with an open help request.
+          if (await this.helpScreenshot(owner, String(req.params?.filename ?? ''))) return true;
+          throw supportSessionRequired();
+        }
         req.supportSession = session; // the file view is recorded in the client's history
         req.user ??= staff;
         return true;
@@ -56,6 +60,14 @@ export class UploadAccessGuard implements CanActivate {
     }
 
     throw new UnauthorizedException('Invalid or expired token');
+  }
+
+  private async helpScreenshot(companyId: string, filename: string): Promise<boolean> {
+    const open = await this.prisma.supportHelpRequest.findMany({
+      where: { companyId, status: { in: ['OPEN', 'IN_PROGRESS'] } }, select: { files: true },
+    });
+    const url = `/uploads/${filename}`;
+    return open.some((h) => Array.isArray(h.files) && (h.files as unknown[]).includes(url));
   }
 
   private verify(token: string, secret?: string): any {

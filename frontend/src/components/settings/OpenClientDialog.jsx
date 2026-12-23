@@ -1,37 +1,66 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { LifeBuoy, AlertTriangle, ShieldOff, Send } from 'lucide-react';
+import { LifeBuoy, AlertTriangle, Send, Clock } from 'lucide-react';
 import { supportApi } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { accessState, confirmNameMatches, reasonOk, shortTime, MIN_REASON, lastReason, rememberReason, emergencyChoiceShown } from '@/lib/supportAccess';
+import {
+  accessState, confirmNameMatches, reasonOk, shortTime, MIN_REASON, lastReason, rememberReason,
+  emergencyChoiceShown, askLevels, REQUEST_DURATIONS,
+} from '@/lib/supportAccess';
 import { setActiveCompanyId } from '@/lib/companyContext';
 
-// GeoInfosys (SUPER_ADMIN): open a client's data in support mode. With the
-// client's permission: a reason, up to 4 hours. Without it: emergency only —
-// reason + the company name typed, 2 hours, the client is told at once.
+const selectCls = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm';
+
+// GeoInfosys (SUPER_ADMIN): open a client's data in support mode.
+// - Access allowed: write the reason and open (up to 4 hours).
+// - Not allowed (or view only and a fix is needed): ask the client — they
+//   accept or reject in Settings → Security.
+// - Emergency: reason + the company name typed, 2 hours, the client is told.
 export default function OpenClientDialog({ company, defaultReason = '', onClose }) {
   const { t } = useTranslation();
+  const qc = useQueryClient();
   const [reason, setReason] = useState('');
   const [emergency, setEmergency] = useState(false);
   const [confirmName, setConfirmName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [askLevel, setAskLevel] = useState('VIEW');
+  const [askDuration, setAskDuration] = useState('24h');
+
+  const state = company ? accessState(company) : { on: false, level: 'OFF' };
+  const levels = askLevels(state);
+  const canAsk = levels.length > 0;
+
+  const pending = useQuery({
+    queryKey: ['support-pending', company?.id],
+    queryFn: () => supportApi.pendingRequest(company.id).then((r) => r.data?.request ?? null),
+    enabled: !!company && canAsk,
+  });
 
   useEffect(() => {
-    if (company) { setReason(defaultReason || lastReason(company.id)); setEmergency(false); setConfirmName(''); setBusy(false); }
+    if (!company) return;
+    setReason(defaultReason || lastReason(company.id));
+    setEmergency(false); setConfirmName(''); setBusy(false);
+    setAskLevel(askLevels(accessState(company))[0] || 'VIEW');
+    setAskDuration('24h');
   }, [company, defaultReason]);
 
   if (!company) return null;
-  const state = accessState(company);
-  const needsEmergency = !state.on;
-  const useEmergency = needsEmergency || emergency;
-  const canOpen = reasonOk(reason) && (!useEmergency || confirmNameMatches(confirmName, company.name));
-  const levelLabel = state.level === 'FULL'
+  const canOpenNormally = state.on;
+  const showEmergencyChoice = !state.on || emergencyChoiceShown(state);
+  const useEmergency = emergency;
+  const canOpen = reasonOk(reason) && (useEmergency ? confirmNameMatches(confirmName, company.name) : canOpenNormally);
+  const levelLabel = (l) => (l === 'FULL'
     ? t('support.levelFull', { defaultValue: 'View and fix' })
-    : t('support.levelView', { defaultValue: 'View only' });
+    : t('support.levelView', { defaultValue: 'View only' }));
+  const durationLabel = (d) => (d === '7d'
+    ? t('support.dur7d', { defaultValue: '7 days' })
+    : t('support.dur24h', { defaultValue: '24 hours' }));
+  const waiting = pending.data;
 
   async function open(e) {
     e.preventDefault();
@@ -48,14 +77,15 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
     }
   }
 
-  // Access is off: ask the client to allow it (they get a notification and an email).
+  // Ask the client: they accept or reject in Settings → Security.
   async function ask() {
     if (!reasonOk(reason)) return;
     setBusy(true);
     try {
-      await supportApi.request({ companyId: company.id, reason: reason.trim() });
+      await supportApi.request({ companyId: company.id, reason: reason.trim(), level: askLevel, duration: askDuration });
       rememberReason(company.id, reason);
-      toast.success(t('support.askSent', { defaultValue: 'Request sent. The client gets a notification and an email, and allows it in Settings → Security.' }));
+      qc.invalidateQueries({ queryKey: ['support-pending', company.id] });
+      toast.success(t('support.askSent', { defaultValue: 'Request sent. The client gets a notification and an email, and accepts or rejects it in Settings → Security.' }));
       onClose();
     } catch (err) {
       toast.error(err?.response?.data?.message || t('support.askFailed', { defaultValue: 'Could not send the request' }));
@@ -78,19 +108,13 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
             {state.on
               ? t('support.clientAllowed', {
                 defaultValue: 'The client allowed {{level}} access {{until}}. Your session lasts up to 4 hours. The client is told and sees every page you open.',
-                level: levelLabel.toLowerCase(),
+                level: levelLabel(state.level).toLowerCase(),
                 until: state.until ? t('support.until', { defaultValue: 'until {{time}}', time: shortTime(state.until) }) : t('support.untilOffLower', { defaultValue: 'until you turn it off' }),
               })
-              : t('support.clientNotAllowed', { defaultValue: 'This client has not allowed support access. Ask them to allow it in Settings → Security. Use emergency access only if the app is down or data needs urgent repair and they cannot be reached.' })}
+              : t('support.clientNotAllowedAsk', { defaultValue: 'This client has not allowed support access. Ask them below: they accept or reject it in their Settings → Security.' })}
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-3" onSubmit={open}>
-          {needsEmergency && (
-            <div className="flex items-start gap-2 rounded-md bg-muted/60 p-2.5 text-xs">
-              <ShieldOff className="w-4 h-4 shrink-0 mt-0.5" />
-              {t('support.emergencyWarn', { defaultValue: 'Emergency access lasts 2 hours, allows changes, and the client gets a notification and an email straight away.' })}
-            </div>
-          )}
           <div>
             <Label>{t('support.reason', { defaultValue: 'Reason (the client sees this)' })} *</Label>
             <textarea className="w-full min-h-[70px] rounded-md border border-input bg-transparent px-3 py-2 text-sm" maxLength={500}
@@ -100,10 +124,44 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
               <p className="text-xs text-muted-foreground mt-1">{t('support.reasonShort', { defaultValue: 'At least {{n}} characters.', n: MIN_REASON })}</p>
             )}
           </div>
-          {emergencyChoiceShown(state) && (
+
+          {canAsk && !useEmergency && (
+            <div className="rounded-lg border p-3 space-y-2" data-testid="ask-box">
+              <p className="text-sm font-medium">
+                {state.on
+                  ? t('support.askForFix', { defaultValue: 'Need to fix something? Ask for more access' })
+                  : t('support.askTitle', { defaultValue: 'Ask the client for access' })}
+              </p>
+              {waiting ? (
+                <p className="flex items-start gap-1.5 text-xs text-amber-800">
+                  <Clock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  {t('support.askWaiting', {
+                    defaultValue: 'Request sent {{time}}: {{level}} for {{duration}}. Waiting for the client to accept or reject.',
+                    time: shortTime(waiting.createdAt), level: levelLabel(waiting.level).toLowerCase(), duration: durationLabel(waiting.duration),
+                  })}
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <select className={selectCls} value={askLevel} onChange={(e) => setAskLevel(e.target.value)} aria-label={t('support.askLevel', { defaultValue: 'Access' })}>
+                    {levels.map((l) => <option key={l} value={l}>{levelLabel(l)}</option>)}
+                  </select>
+                  <select className={selectCls} value={askDuration} onChange={(e) => setAskDuration(e.target.value)} aria-label={t('support.askDuration', { defaultValue: 'For how long' })}>
+                    {REQUEST_DURATIONS.map((d) => <option key={d} value={d}>{durationLabel(d)}</option>)}
+                  </select>
+                  <Button type="button" variant={state.on ? 'outline' : 'default'} onClick={ask} disabled={!reasonOk(reason) || busy} className="gap-1.5">
+                    <Send className="w-3.5 h-3.5" />{t('support.askClient', { defaultValue: 'Ask the client' })}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {showEmergencyChoice && (
             <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
               <input type="checkbox" checked={emergency} onChange={(e) => setEmergency(e.target.checked)} />
-              {t('support.useEmergencyInstead', { defaultValue: 'Emergency (needs changes but the client allowed view only)' })}
+              {state.on
+                ? t('support.useEmergencyInstead', { defaultValue: 'Emergency (needs changes but the client allowed view only)' })
+                : t('support.useEmergencyNow', { defaultValue: 'Emergency: open now without permission (2 hours, the client is told at once)' })}
             </label>
           )}
           {useEmergency && (
@@ -114,14 +172,11 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>{t('sales.cancel', { defaultValue: 'Cancel' })}</Button>
-            {needsEmergency && (
-              <Button type="button" variant="outline" onClick={ask} disabled={!reasonOk(reason) || busy} className="gap-1.5">
-                <Send className="w-3.5 h-3.5" />{t('support.askClient', { defaultValue: 'Ask the client' })}
+            {(canOpenNormally || useEmergency) && (
+              <Button type="submit" disabled={!canOpen || busy} className={useEmergency ? 'bg-red-600 hover:bg-red-700' : ''}>
+                {useEmergency ? t('support.openEmergency', { defaultValue: 'Open (emergency)' }) : t('support.open', { defaultValue: 'Open client' })}
               </Button>
             )}
-            <Button type="submit" disabled={!canOpen || busy} className={useEmergency ? 'bg-red-600 hover:bg-red-700' : ''}>
-              {useEmergency ? t('support.openEmergency', { defaultValue: 'Open (emergency)' }) : t('support.open', { defaultValue: 'Open client' })}
-            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

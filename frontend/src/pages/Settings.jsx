@@ -20,6 +20,7 @@ import CompanyUnitsCard from '../components/settings/CompanyUnitsCard';
 import ItemFieldsCard from '../components/settings/ItemFieldsCard';
 import SupportAccessPanel from '../components/settings/SupportAccessPanel';
 import OpenClientDialog from '../components/settings/OpenClientDialog';
+import HelpInbox from '../components/settings/HelpInbox';
 import { accessState, shortTime } from '@/lib/supportAccess';
 import SubscriptionPanel from '../components/subscription/SubscriptionPanel';
 import ClientPlanDialog from '../components/subscription/ClientPlanDialog';
@@ -315,6 +316,8 @@ export default function Settings() {
 
   // ── Clients — platform-wide client directory (SUPER_ADMIN only) ──────────
   const [allClients, setAllClients] = useState([]);
+  // GeoInfosys: open help requests, by company (the "Needs help" badge).
+  const [helpByCompany, setHelpByCompany] = useState({});
   const [allClientsLoading, setAllClientsLoading] = useState(false);
   const [clientPackageSaving, setClientPackageSaving] = useState(null); // companyId mid-save
   const [clientActiveSaving, setClientActiveSaving] = useState(null); // companyId mid-save
@@ -1299,6 +1302,12 @@ export default function Settings() {
             (unlike the Companies tab below, which only lists linked companies). */}
         {isSuperAdmin && (
           <TabsContent value="clients" className="mt-4 space-y-6">
+            <HelpInbox
+              companies={allClients}
+              onOpenClient={(company, reason) => { setOpenClientReason(reason); setOpenClient(company); }}
+              onChanged={loadAllClients}
+              onLoaded={(list) => setHelpByCompany(Object.fromEntries(list.map((h) => [h.companyId, h])))}
+            />
             {allClientsLoading ? (
               <div className="flex justify-center py-10">
                 <div className="w-6 h-6 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
@@ -1420,6 +1429,13 @@ export default function Settings() {
                                 {c.isActive === false && (
                                   <span className="text-[10px] bg-red-50 text-red-600 px-1.5 py-0.5 rounded-full font-medium shrink-0">
                                     {t('settings.deactivated', { defaultValue: 'Deactivated' })}
+                                  </span>
+                                )}
+                                {helpByCompany[c.id] && (
+                                  <span className="text-[10px] bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded-full font-medium shrink-0" data-testid="needs-help">
+                                    {helpByCompany[c.id].status === 'OPEN'
+                                      ? t('help.badgeNeeds', { defaultValue: 'Needs help' })
+                                      : t('help.badgeHelping', { defaultValue: 'Helping' })}
                                   </span>
                                 )}
                                 {(() => {

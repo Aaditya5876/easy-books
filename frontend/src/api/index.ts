@@ -824,8 +824,22 @@ export const supportApi = {
   // GeoInfosys: the company is given explicitly (not the active one yet).
   start: (data: { companyId: string; reason: string; emergency?: boolean; confirmName?: string }) =>
     apiClient.post('/api/v1/support/sessions', data),
-  // GeoInfosys asks the client to allow access (notification + email); opens nothing.
-  request: (data: { companyId: string; reason: string }) => apiClient.post('/api/v1/support/requests', data),
+  // GeoInfosys asks the client for access (notification + email); opens nothing.
+  request: (data: { companyId: string; reason: string; level: string; duration: string }) => apiClient.post('/api/v1/support/requests', data),
+  pendingRequest: (cid: string) => apiClient.get('/api/v1/support/requests/pending', { params: { companyId: cid } }),
+  // The client's admin: GeoInfosys requests, accept or reject.
+  requests: () => apiClient.get('/api/v1/support/requests', { params: { companyId: companyId() } }),
+  accept: (id: string) => apiClient.post(`/api/v1/support/requests/${id}/accept`, {}, { params: { companyId: companyId() } }),
+  reject: (id: string) => apiClient.post(`/api/v1/support/requests/${id}/reject`, {}, { params: { companyId: companyId() } }),
+  // Help: the client's admin asks GeoInfosys (the request is the permission).
+  askHelp: (data: { problem: string; duration: string; files?: string[] }) =>
+    apiClient.post('/api/v1/support/help', data, { params: { companyId: companyId() } }),
+  helpList: () => apiClient.get('/api/v1/support/help', { params: { companyId: companyId() } }),
+  cancelHelp: (id: string) => apiClient.post(`/api/v1/support/help/${id}/cancel`, {}, { params: { companyId: companyId() } }),
+  // GeoInfosys: help requests from every client.
+  openHelp: () => apiClient.get('/api/v1/support/help/open'),
+  acceptHelp: (id: string) => apiClient.post(`/api/v1/support/help/${id}/accept`, {}),
+  solveHelp: (id: string, note?: string) => apiClient.post(`/api/v1/support/help/${id}/solve`, { note }),
   current: (cid: string) => apiClient.get('/api/v1/support/sessions/current', { params: { companyId: cid } }),
   end: (sessionId: string) => apiClient.post(`/api/v1/support/sessions/${sessionId}/end`, {}),
 };

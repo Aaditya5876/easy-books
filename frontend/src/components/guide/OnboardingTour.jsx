@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowRight, BookOpen, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/lib/AuthContext';
 import { getTourSteps } from '@/lib/guideContent';
-import { tourMode, hasSeenTour, markTourSeen, onStartTour } from '@/lib/tour';
+import { tourMode, hasSeenTour, markTourSeen, onStartTour, autoStartTour } from '@/lib/tour';
 
 const CARD_WIDTH = 340;
 const GAP = 16;
@@ -59,10 +59,10 @@ export default function OnboardingTour() {
   // First visit for this user + product: start automatically once the
   // sidebar and top bar have rendered.
   useEffect(() => {
-    if (!userKey || hasSeenTour(userKey, mode)) return undefined;
+    if (!userKey || !autoStartTour(user, mode, hasSeenTour(userKey, mode))) return undefined;
     const id = setTimeout(start, 900);
     return () => clearTimeout(id);
-  }, [userKey, mode, start]);
+  }, [userKey, mode, start, user]);
 
   useEffect(() => onStartTour(start), [start]);
 
