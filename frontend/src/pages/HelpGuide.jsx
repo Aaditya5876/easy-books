@@ -8,7 +8,7 @@ import {
   CalendarCheck2, CalendarDays, Trophy, ClipboardList, Megaphone, DollarSign,
   BarChart2, Receipt, ShoppingCart, FileText, UserCircle, Fingerprint, Banknote,
   Library, Settings, Clock, CreditCard, HelpCircle, Users, Package,
-  BedDouble, FileCheck, ShieldCheck, Monitor,
+  BedDouble, FileCheck, ShieldCheck, Monitor, LifeBuoy,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -22,7 +22,7 @@ const ICONS = {
   CalendarCheck2, CalendarDays, Trophy, ClipboardList, Megaphone, DollarSign,
   BookOpen, BarChart2, Receipt, ShoppingCart, FileText, UserCircle, Fingerprint,
   Banknote, Library, Settings, Clock, CreditCard, HelpCircle,
-  BedDouble, FileCheck, ShieldCheck, Monitor,
+  BedDouble, FileCheck, ShieldCheck, Monitor, LifeBuoy,
 };
 
 // "Start here" shortcuts: the first-run setup order, as clickable tiles.
@@ -49,11 +49,16 @@ const QUICK_START = {
 const blockText = (b) => [b.p, b.tip, ...(b.steps || []), ...(b.list || []), ...(b.table || []).flat()]
   .filter(Boolean).join(' ');
 
+import GetHelpDialog from '@/components/settings/GetHelpDialog';
+
 export default function HelpGuide() {
   const { t } = useTranslation();
   const { user } = useAuth();
   const mode = tourMode(user);
   const [query, setQuery] = useState('');
+  const [helpOpen, setHelpOpen] = useState(false);
+  const isClientAdmin = user?.role === 'ADMIN';
+  const isPlatform = user?.role === 'SUPER_ADMIN';
 
   const sections = useMemo(() => getGuideSections({ mode, role: user?.role }), [mode, user?.role]);
 
@@ -103,7 +108,17 @@ export default function HelpGuide() {
             <Button size="lg" variant="outline" className="h-11 bg-background" onClick={startTour}>
               <PlayCircle className="mr-2 h-4 w-4" />{tx('ui.replayTour', 'Replay the tour')}
             </Button>
+            {isClientAdmin && (
+              <Button size="lg" className="h-11" onClick={() => setHelpOpen(true)} data-testid="get-help">
+                <LifeBuoy className="mr-2 h-4 w-4" />{t('help.title', { defaultValue: 'Get help from GeoInfosys' })}
+              </Button>
+            )}
           </div>
+          {!isClientAdmin && !isPlatform && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {t('help.askYourAdmin', { defaultValue: 'Stuck? Ask your company admin to send a help request to GeoInfosys.' })}
+            </p>
+          )}
         </div>
       </motion.div>
 
@@ -181,6 +196,7 @@ export default function HelpGuide() {
           ))}
         </div>
       </div>
+      <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

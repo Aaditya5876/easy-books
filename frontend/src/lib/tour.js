@@ -30,3 +30,11 @@ export function onStartTour(handler) {
   window.addEventListener(START_EVENT, handler);
   return () => window.removeEventListener(START_EVENT, handler);
 }
+
+// Start the tour by itself on a first visit. GeoInfosys inside a client
+// (support mode) never gets the client's tour; it can still be replayed.
+export function autoStartTour(user, mode, seen) {
+  if (seen) return false;
+  if (user?.role === 'SUPER_ADMIN' && mode !== 'platform') return false;
+  return true;
+}

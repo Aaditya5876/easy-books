@@ -2,10 +2,12 @@ import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ShieldCheck, ShieldOff, Eye, Wrench, AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react';
+import { ShieldCheck, ShieldOff, Eye, Wrench, AlertTriangle, ChevronDown, ChevronRight, Check, X, Inbox, LifeBuoy, Paperclip } from 'lucide-react';
+import GetHelpDialog from './GetHelpDialog';
+import { fileUrl } from '@/lib/fileUrl';
 import { supportApi } from '@/api';
 import { Button } from '@/components/ui/button';
-import { accessState, sessionState, shortTime, DURATIONS } from '@/lib/supportAccess';
+import { accessState, sessionState, shortTime, DURATIONS, waitingRequests, activeHelp } from '@/lib/supportAccess';
 
 // Settings → Security (the company ADMIN): GeoInfosys support can open this
 // company's data only while access is allowed here (or in a logged
@@ -16,9 +18,20 @@ export default function SupportAccessPanel() {
   const [level, setLevel] = useState('VIEW');
   const [duration, setDuration] = useState('24h');
   const [openId, setOpenId] = useState(null);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const access = useQuery({ queryKey: ['support-access'], queryFn: () => supportApi.getAccess().then((r) => r.data) });
   const history = useQuery({ queryKey: ['support-history'], queryFn: () => supportApi.history().then((r) => r.data) });
+  const requests = useQuery({ queryKey: ['support-requests'], queryFn: () => supportApi.requests().then((r) => r.data) });
+  const help = useQuery({ queryKey: ['support-help'], queryFn: () => supportApi.helpList().then((r) => r.data) });
+  const cancelHelp = useMutation({
+    mutationFn: (id) => supportApi.cancelHelp(id),
+    onSuccess: () => {
+      ['support-help', 'support-access', 'support-history'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      toast.success(t('help.cancelled', { defaultValue: 'Help request cancelled. GeoInfosys support access is off.' }));
+    },
+    onError: (err) => toast.error(err?.response?.data?.message || t('help.cancelFailed', { defaultValue: 'Could not cancel' })),
+  });
   const activity = useQuery({
     queryKey: ['support-activity', openId],
     queryFn: () => supportApi.activity(openId).then((r) => r.data),
@@ -35,6 +48,21 @@ export default function SupportAccessPanel() {
         : t('support.allowed', { defaultValue: 'Support access allowed' }));
     },
     onError: (err) => toast.error(err?.response?.data?.message || t('support.saveFailed', { defaultValue: 'Could not change support access' })),
+  });
+
+  // Accept opens access exactly as GeoInfosys asked; reject opens nothing.
+  const answer = useMutation({
+    mutationFn: ({ id, accept }) => (accept ? supportApi.accept(id) : supportApi.reject(id)),
+    onSuccess: (_r, { accept }) => {
+      ['support-access', 'support-history', 'support-requests'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      toast.success(accept
+        ? t('support.requestAccepted', { defaultValue: 'Accepted. GeoInfosys support can open your data as asked.' })
+        : t('support.requestRejected', { defaultValue: 'Rejected. Nothing was opened.' }));
+    },
+    onError: (err) => {
+      qc.invalidateQueries({ queryKey: ['support-requests'] });
+      toast.error(err?.response?.data?.message || t('support.answerFailed', { defaultValue: 'Could not answer the request' }));
+    },
   });
 
   const state = accessState(access.data);
@@ -61,11 +89,108 @@ export default function SupportAccessPanel() {
     DELETE: t('support.actDelete', { defaultValue: 'Deleted' }),
   })[a] || a;
 
+  const requestStatusLabel = (st) => ({
+    PENDING: t('support.reqPending', { defaultValue: 'Waiting for your answer' }),
+    ACCEPTED: t('support.reqAccepted', { defaultValue: 'Accepted' }),
+    REJECTED: t('support.reqRejected', { defaultValue: 'Rejected' }),
+    EXPIRED: t('support.reqExpired', { defaultValue: 'Expired (not answered)' }),
+  })[st] || st;
+  const helpStatusLabel = (h) => ({
+    OPEN: t('help.stOpen', { defaultValue: 'Waiting for GeoInfosys' }),
+    IN_PROGRESS: t('help.stHelping', { defaultValue: '{{who}} is helping', who: h.acceptedByName || 'GeoInfosys' }),
+    SOLVED: t('help.stSolved', { defaultValue: 'Solved by {{who}}', who: h.solvedByName || 'GeoInfosys' }),
+    CANCELLED: t('help.stCancelled', { defaultValue: 'Cancelled' }),
+  })[h.status] || h.status;
+  const helpList = help.data || [];
+  const currentHelp = activeHelp(helpList);
+  const waiting = waitingRequests(requests.data);
+  const answered = (requests.data || []).filter((r) => r.status !== 'PENDING');
   const sessions = history.data?.sessions || [];
   const changes = history.data?.changes || [];
 
   return (
     <div className="space-y-5">
+      {/* GeoInfosys asks: accept or reject */}
+      {waiting.map((r) => (
+        <div key={r.id} className="rounded-xl border-2 border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-5 space-y-3" data-testid="support-request">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 bg-amber-100 text-amber-700">
+              <Inbox className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-semibold">{t('support.requestTitle', { defaultValue: 'GeoInfosys support asks for access' })}</h3>
+              <p className="text-sm">
+                {t('support.requestBody', {
+                  defaultValue: '{{who}} asks for {{level}} for {{duration}}.',
+                  who: r.requestedByName, level: levelLabel(r.level).toLowerCase(), duration: durationLabel(r.duration),
+                })}
+              </p>
+              <p className="text-sm"><span className="text-muted-foreground">{t('support.colReason', { defaultValue: 'Reason' })}:</span> {r.reason}</p>
+              <p className="text-xs text-muted-foreground">
+                {t('support.requestSent', { defaultValue: 'Sent {{time}}. Expires {{expires}} if not answered.', time: shortTime(r.createdAt), expires: shortTime(r.expiresAt) })}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" onClick={() => answer.mutate({ id: r.id, accept: true })} disabled={answer.isPending}>
+              <Check className="w-4 h-4 mr-1.5" />{t('support.accept', { defaultValue: 'Accept' })}
+            </Button>
+            <Button type="button" variant="outline" className="text-red-700 border-red-200 hover:bg-red-50" onClick={() => answer.mutate({ id: r.id, accept: false })} disabled={answer.isPending}>
+              <X className="w-4 h-4 mr-1.5" />{t('support.reject', { defaultValue: 'Reject' })}
+            </Button>
+          </div>
+        </div>
+      ))}
+
+      {/* Ask GeoInfosys for help */}
+      <div className="bg-card rounded-xl border p-5 space-y-3" data-testid="help-section">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 bg-sky-100 text-sky-700"><LifeBuoy className="w-5 h-5" /></div>
+            <div className="space-y-1">
+              <h3 className="font-semibold">{t('help.sectionTitle', { defaultValue: 'Need help from GeoInfosys?' })}</h3>
+              <p className="text-sm text-muted-foreground">{t('help.sectionExplain', { defaultValue: 'Describe the problem. When GeoInfosys accepts, they can view and fix your data for the time you choose. Access turns off when it is solved.' })}</p>
+            </div>
+          </div>
+          <Button type="button" onClick={() => setHelpOpen(true)} disabled={!!currentHelp}>
+            <LifeBuoy className="w-4 h-4 mr-1.5" />{t('help.title', { defaultValue: 'Get help from GeoInfosys' })}
+          </Button>
+        </div>
+        {helpList.length > 0 && (
+          <ul className="text-sm divide-y border rounded-lg">
+            {helpList.slice(0, 10).map((h) => (
+              <li key={h.id} className="p-3 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-muted-foreground whitespace-nowrap">{shortTime(h.createdAt)}</span>
+                  <span className={h.status === 'IN_PROGRESS' ? 'font-medium text-sky-700' : h.status === 'SOLVED' ? 'font-medium text-emerald-700' : h.status === 'OPEN' ? 'font-medium text-amber-700' : 'text-muted-foreground'}>
+                    {helpStatusLabel(h)}
+                  </span>
+                  {(h.status === 'OPEN' || h.status === 'IN_PROGRESS') && (
+                    <Button type="button" size="sm" variant="outline" className="ml-auto h-7" onClick={() => cancelHelp.mutate(h.id)} disabled={cancelHelp.isPending}>
+                      <X className="w-3.5 h-3.5 mr-1" />{t('help.cancel', { defaultValue: 'Cancel request' })}
+                    </Button>
+                  )}
+                </div>
+                <p>{h.problem}</p>
+                {h.files?.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {h.files.map((f, i) => (
+                      <a key={f} href={fileUrl(f)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                        <Paperclip className="w-3 h-3" />{t('help.screenshotN', { defaultValue: 'Screenshot {{n}}', n: i + 1 })}
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {h.status === 'SOLVED' && h.solvedNote && (
+                  <p className="text-xs text-muted-foreground">{t('help.whatWasDone', { defaultValue: 'What was done: {{note}}', note: h.solvedNote })}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <GetHelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
+
       {/* Current permission */}
       <div className="bg-card rounded-xl border p-5 space-y-4">
         <div className="flex items-start gap-3">
@@ -194,6 +319,25 @@ export default function SupportAccessPanel() {
           </div>
         )}
       </div>
+
+      {answered.length > 0 && (
+        <div className="bg-card rounded-xl border p-5 space-y-2">
+          <h3 className="font-semibold">{t('support.requestsTitle', { defaultValue: 'Requests from GeoInfosys' })}</h3>
+          <ul className="text-sm space-y-1">
+            {answered.map((r) => (
+              <li key={r.id} className="flex flex-wrap gap-x-3">
+                <span className="text-muted-foreground whitespace-nowrap">{shortTime(r.createdAt)}</span>
+                <span>{r.requestedByName}</span>
+                <span>{levelLabel(r.level)} · {durationLabel(r.duration)}</span>
+                <span className="text-muted-foreground max-w-md truncate" title={r.reason}>{r.reason}</span>
+                <span className={r.status === 'ACCEPTED' ? 'font-medium text-emerald-700' : r.status === 'REJECTED' ? 'font-medium text-red-700' : 'text-muted-foreground'}>
+                  {requestStatusLabel(r.status)}{r.answeredByName ? ` (${r.answeredByName})` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {changes.length > 0 && (
         <div className="bg-card rounded-xl border p-5 space-y-2">

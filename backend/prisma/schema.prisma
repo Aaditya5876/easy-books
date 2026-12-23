@@ -230,6 +230,8 @@ model User {
   userCompanies          UserCompany[]
   notifications          Notification[]
   supportSessions        SupportSession[]
+  supportAccessRequests  SupportAccessRequest[]
+  supportHelpRequests    SupportHelpRequest[]
   notificationPreference NotificationPreference?
 
   @@map("users")
@@ -414,6 +416,8 @@ model Company {
   supportAccessUntil   DateTime?
   supportSessions      SupportSession[]
   supportAccessChanges SupportAccessChange[]
+  supportAccessRequests SupportAccessRequest[]
+  supportHelpRequests   SupportHelpRequest[]
 
   @@map("companies")
 }
@@ -457,6 +461,59 @@ model SupportAccessChange {
 
   @@index([companyId, createdAt])
   @@map("support_access_changes")
+}
+
+// GeoInfosys asks the client for support access; the client's admin accepts
+// (access opens exactly as asked) or rejects. Unanswered ones expire.
+model SupportAccessRequest {
+  id              String    @id @default(uuid())
+  companyId       String
+  company         Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  requestedById   String?
+  requestedBy     User?     @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  requestedByName String
+  reason          String
+  level           String // VIEW | FULL
+  duration        String // 24h | 7d
+  status          String    @default("PENDING") // PENDING | ACCEPTED | REJECTED
+  createdAt       DateTime  @default(now())
+  expiresAt       DateTime
+  answeredAt      DateTime?
+  answeredById    String?
+  answeredByName  String?
+
+  @@index([companyId, status])
+  @@index([requestedById])
+  @@map("support_access_requests")
+}
+
+// The client's admin asks GeoInfosys for help. The request is the client's
+// permission: accepting it opens view-and-fix access for the chosen time
+// (from the accept); solving or cancelling it turns access off.
+model SupportHelpRequest {
+  id              String    @id @default(uuid())
+  companyId       String
+  company         Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  requestedById   String?
+  requestedBy     User?     @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  requestedByName String
+  problem         String
+  files           Json? // this company's uploads (/uploads/<companyId>_...)
+  duration        String // 24h | 7d
+  status          String    @default("OPEN") // OPEN | IN_PROGRESS | SOLVED | CANCELLED
+  createdAt       DateTime  @default(now())
+  acceptedAt      DateTime?
+  acceptedById    String?
+  acceptedByName  String?
+  solvedAt        DateTime?
+  solvedByName    String?
+  solvedNote      String?
+  cancelledAt     DateTime?
+
+  @@index([companyId, status])
+  @@index([status, createdAt])
+  @@index([requestedById])
+  @@map("support_help_requests")
 }
 
 // One row per fiscal year a company has manually closed. Closing posts real

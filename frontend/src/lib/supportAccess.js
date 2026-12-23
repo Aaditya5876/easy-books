@@ -50,3 +50,18 @@ export function rememberReason(companyId, reason) {
 
 // "Emergency" inside a normal visit only makes sense when the client allowed view only.
 export const emergencyChoiceShown = (state) => !!state?.on && state.level === 'VIEW';
+
+// What GeoInfosys may ask the client for, given what is allowed now.
+export const REQUEST_DURATIONS = ['24h', '7d'];
+export function askLevels(state) {
+  if (!state?.on) return ['VIEW', 'FULL'];
+  return state.level === 'VIEW' ? ['FULL'] : [];
+}
+
+// Requests the client's admin still has to accept or reject.
+export const waitingRequests = (list) => (list || []).filter((r) => r.status === 'PENDING');
+
+// The client's help request still open (waiting for GeoInfosys, or being helped).
+export const activeHelp = (list) => (list || []).find((h) => h.status === 'OPEN' || h.status === 'IN_PROGRESS') || null;
+// The reason GeoInfosys gives when opening a client for a help request.
+export const helpReason = (h) => `Help request: ${String(h?.problem || '').trim()}`.slice(0, 500);

@@ -76,3 +76,33 @@ describe('the emergency choice', () => {
     expect(emergencyChoiceShown({ on: false, level: 'OFF' })).toBe(false);
   });
 });
+
+describe('what GeoInfosys can ask for', () => {
+  it('off: view only or view and fix; view only: view and fix; view and fix: nothing more', async () => {
+    const { askLevels, REQUEST_DURATIONS } = await import('./supportAccess');
+    expect(askLevels({ on: false, level: 'OFF' })).toEqual(['VIEW', 'FULL']);
+    expect(askLevels({ on: true, level: 'VIEW' })).toEqual(['FULL']);
+    expect(askLevels({ on: true, level: 'FULL' })).toEqual([]);
+    expect(REQUEST_DURATIONS).toEqual(['24h', '7d']);
+  });
+
+  it('only waiting requests need an answer', async () => {
+    const { waitingRequests } = await import('./supportAccess');
+    const list = [{ id: 1, status: 'PENDING' }, { id: 2, status: 'ACCEPTED' }, { id: 3, status: 'EXPIRED' }];
+    expect(waitingRequests(list).map((r) => r.id)).toEqual([1]);
+    expect(waitingRequests(undefined)).toEqual([]);
+  });
+});
+
+describe('help requests', () => {
+  it('the open one (waiting or being helped) blocks a new request', async () => {
+    const { activeHelp, helpReason } = await import('./supportAccess');
+    expect(activeHelp([{ id: 1, status: 'SOLVED' }, { id: 2, status: 'IN_PROGRESS' }])?.id).toBe(2);
+    expect(activeHelp([{ id: 1, status: 'OPEN' }])?.id).toBe(1);
+    expect(activeHelp([{ id: 1, status: 'CANCELLED' }])).toBeNull();
+    expect(activeHelp(undefined)).toBeNull();
+    // The reason GeoInfosys gives when opening the client comes from the problem.
+    expect(helpReason({ problem: 'Trial balance not matching' })).toBe('Help request: Trial balance not matching');
+    expect(helpReason({ problem: 'x'.repeat(600) }).length).toBeLessThanOrEqual(500);
+  });
+});
