@@ -20,7 +20,7 @@ describe('Memo filing', () => {
   });
   afterAll(async () => { await ctx.app.close(); });
 
-  it('fixed asset: the vendor bill goes to Purchase Bills with the asset, number and amount; deleting the asset bins it', async () => {
+  it('fixed asset: the vendor bill goes to Purchase Bills with the asset, number and amount; removing the asset keeps the (now cancelled) bill\'s paper', async () => {
     const asset = await ok(admin.post('/api/v1/fixed-assets', {
       assetName: 'Lenovo ThinkPad', purchaseDateAd: today, cost: 100000, isVat: true, usefulLifeYears: 5,
       vendorName: 'ITTI', vendorBillNumber: 'ITTI-778', payment: { type: 'CREDIT' }, attachments: [file(1)],
@@ -32,8 +32,10 @@ describe('Memo filing', () => {
     expect(Number(memo.amount)).toBe(113000);
     expect(JSON.stringify(memo.attachments)).toContain(file(1));
 
+    // The bill is cancelled, not deleted (VAT Act s.29): it and its paper stay on record.
     await ok(admin.del(`/api/v1/fixed-assets/${asset.id}`));
-    expect(await memos(billId)).toHaveLength(0);
+    expect(await memos(billId)).toHaveLength(1);
+    expect((await ctx.prisma.purchaseOrder.findUnique({ where: { id: billId } }))?.status).toBe('CANCELLED');
   });
 
   it('the bill lists say which bills have their paper filed (📎)', async () => {
@@ -67,7 +69,7 @@ describe('Memo filing', () => {
     expect(docs[0].title).toContain('Payment to Hari Traders');
   });
 
-  it('sales bill: files go to Sales Bills; deleting the bill bins them and restoring brings them back', async () => {
+  it('sales bill: files go to Sales Bills; a cancelled bill keeps them filed (it stays on record)', async () => {
     const sale = await ok(admin.post('/api/v1/sales', {
       dateAd: today, isVat: false, clientName: 'Gopal Store', items: [{ description: 'Pen', quantity: 2, unitPrice: 250 }], attachments: [file(4)],
     }));
@@ -75,11 +77,7 @@ describe('Memo filing', () => {
     expect(memo).toMatchObject({ category: 'sales_bill', clientName: 'Gopal Store', linkedReference: sale.invoiceNumber });
     expect(Number(memo.amount)).toBe(500);
 
-    await ok(admin.del(`/api/v1/sales/${sale.id}`));
-    expect(await memos(sale.id)).toHaveLength(0);
-    expect((await memos(sale.id, true))[0].deletedAt).not.toBeNull();
-
-    await ok(admin.post('/api/v1/recycle-bin/restore', { id: sale.id, type: 'sales', companyId }));
+    await ok(admin.post(`/api/v1/sales/${sale.id}/cancel`, { reason: 'Wrong customer' }));
     expect(await memos(sale.id)).toHaveLength(1);
   });
 });

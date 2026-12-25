@@ -158,9 +158,9 @@ describe('Bills — pay now / pay later, party balances, workflow job', () => {
       await balanced();
     });
 
-    it('a deleted bill cannot be paid', async () => {
+    it('a cancelled bill cannot be paid', async () => {
       const id = (await purchase({ vendorId: ramId, vendorName: 'Ram Traders', items: books(1, 100) })).body.id;
-      expect((await admin.del(`/api/v1/purchases/${id}`)).status).toBe(200);
+      expect((await admin.post(`/api/v1/purchases/${id}/cancel`, { reason: 'Entered twice' })).status).toBe(201);
       expect((await admin.post(`/api/v1/purchases/${id}/payment`, { amount: 100, paymentMethod: 'CASH', dateAd: today })).status).toBe(404);
     });
   });
@@ -229,18 +229,20 @@ describe('Bills — pay now / pay later, party balances, workflow job', () => {
     });
   });
 
-  describe('deleting an unpaid bill', () => {
-    it('takes its ledger entries back out', async () => {
+  describe('cancelling an unpaid bill', () => {
+    it('reverses its ledger entries (dated today) and keeps the originals on record', async () => {
       const [ap, ar] = [await balanceOf('Accounts Payable'), await balanceOf('Accounts Receivable')];
       const p = (await purchase({ vendorId: ramId, vendorName: 'Ram Traders', items: books(3, 100) })).body.id;
       const s = (await sale({ clientId: shyamId, clientName: 'Shyam Books', items: books(2, 100) })).body.id;
       expect(await balanceOf('Accounts Payable')).toBe(ap + 300);
       expect(await balanceOf('Accounts Receivable')).toBe(ar + 200);
-      expect((await admin.del(`/api/v1/purchases/${p}`)).status).toBe(200);
-      expect((await admin.del(`/api/v1/sales/${s}`)).status).toBe(200);
+      expect((await admin.post(`/api/v1/purchases/${p}/cancel`, { reason: 'Entered twice' })).status).toBe(201);
+      expect((await admin.post(`/api/v1/sales/${s}/cancel`, { reason: 'Entered twice' })).status).toBe(201);
       expect(await balanceOf('Accounts Payable')).toBe(ap);
       expect(await balanceOf('Accounts Receivable')).toBe(ar);
-      expect(await ctx.prisma.ledgerEntry.count({ where: { companyId, referenceId: { in: [p, s] } } })).toBe(0);
+      const entries = await ctx.prisma.ledgerEntry.findMany({ where: { companyId, referenceId: { in: [p, s] } } });
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.reduce((t, e) => t + Number(e.debit) - Number(e.credit), 0)).toBeCloseTo(0, 2);
       await balanced();
     });
   });

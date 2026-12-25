@@ -14,11 +14,12 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
-import { billFilesById, binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx, resyncQuotationMemosTx } from '../../../core/utils/memo-filing';
+import { billFilesById, fileBillMemoTx, filePaymentProofMemoTx, resyncQuotationMemosTx } from '../../../core/utils/memo-filing';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
-import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
+import { bucketDue, nepalDay, nepalToday, withDue } from '../../../core/utils/bills-due';
+import { assertUnlockedEdit, LOCKED_SALE_FIELDS, parseCancelReason } from '../../../core/utils/bill-lock';
 import { resolveClientTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 import { recordPaymentChequeTx } from '../../../core/utils/cheques';
@@ -83,7 +84,8 @@ export class SalesServiceImpl {
     const bills = await this.prisma.salesOrder.findMany({
       where: {
         companyId,
-        deletedAt: null,
+        // Live bills, and cancelled ones (kept on record, shown marked).
+        OR: [{ deletedAt: null }, { status: 'CANCELLED' }],
         ...(filters?.status ? { status: filters.status as any } : {}),
         ...(filters?.clientId ? { clientId: filters.clientId } : {}),
       },
@@ -107,7 +109,8 @@ export class SalesServiceImpl {
   // the company's letterhead and its print design (Templates page).
   async printable(id: string, companyId: string) {
     const order = await this.prisma.salesOrder.findFirst({
-      where: { id, companyId, deletedAt: null },
+      // A cancelled bill can still be printed (marked CANCELLED).
+      where: { id, companyId, OR: [{ deletedAt: null }, { status: 'CANCELLED' }] },
       include: { items: { orderBy: { id: 'asc' } }, payments: { where: { voidedAt: null }, select: { amount: true } } },
     });
     if (!order) throw new NotFoundException('Sales order not found');
@@ -398,88 +401,77 @@ export class SalesServiceImpl {
     return p;
   }
 
+  // Issued bills are locked (core/utils/bill-lock.ts): only the notes and
+  // when the money is due can change. Totals, paidAmount and status come from
+  // items and recorded payments and are never taken from the request.
   async update(id: string, companyId: string, data: any) {
     const order = await this.prisma.salesOrder.findFirst({ where: { id, companyId } });
     if (!order) throw new NotFoundException('Sales order not found');
+    if (order.status === 'CANCELLED') throw new BadRequestException('This bill is cancelled');
     if (order.status === 'COMPLETED') throw new BadRequestException('Cannot edit a completed order');
+    assertUnlockedEdit(order, data, LOCKED_SALE_FIELDS);
 
-    // Only descriptive fields are editable: totals, paidAmount and status are
-    // derived from items and recorded payments, never taken from the request.
-    const edit: any = {};
-    for (const k of ['clientName', 'clientContact', 'clientAddress', 'clientPanVat', 'notes']) {
-      if (data?.[k] !== undefined) edit[k] = data[k];
-    }
-    if (data?.clientId !== undefined) {
-      if (data.clientId) {
-        const client = await this.prisma.client.findFirst({ where: { id: data.clientId, companyId, deletedAt: null }, select: { id: true } });
-        if (!client) throw new BadRequestException('Client not found in this company');
-      }
-      edit.clientId = data.clientId || null;
-    }
-    if (data?.dateAd) {
-      edit.dateAd = new Date(data.dateAd);
-      edit.dateBs = adToBs(edit.dateAd);
-    }
+    const edit: Prisma.SalesOrderUpdateInput = {};
+    if (data?.notes !== undefined) edit.notes = data.notes;
     if (data?.dueDate !== undefined) {
-      edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+      edit.dueDate = parseDueDate(data.dueDate, order.dateAd);
       edit.dueReminder = null; // a new due date: reminders start over
     }
-    // The bill's ledger entries follow its date and party name (money can't
-    // change here, so nothing else in the ledger needs to). Payments keep
-    // their own dates.
-    return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.salesOrder.update({ where: { id }, data: edit });
-      if (edit.dateAd) {
-        await tx.ledgerEntry.updateMany({
-          where: { companyId, referenceType: 'SALES_ORDER', referenceId: id },
-          data: { dateAd: edit.dateAd, dateBs: edit.dateBs },
-        });
-      }
-      if (edit.clientName !== undefined && edit.clientName !== order.clientName) {
-        await tx.ledgerEntry.updateMany({
-          where: { companyId, referenceType: 'SALES_ORDER', referenceId: id, description: `Sales Invoice #${order.invoiceNumber} — ${order.clientName}` },
-          data: { description: `Sales Invoice #${order.invoiceNumber} — ${updated.clientName}` },
-        });
-      }
-      return updated;
-    });
+    return this.prisma.salesOrder.update({ where: { id }, data: edit });
   }
 
-  async remove(id: string, companyId: string) {
-    const order = await this.prisma.salesOrder.findFirst({
-      where: { id, companyId, deletedAt: null },
-      include: { items: true },
-    });
+  // DELETE is gone: an issued bill is cancelled instead (VAT Act s.29).
+  async remove(_id: string, _companyId: string): Promise<never> {
+    throw new BadRequestException("Bills can't be deleted — cancel the bill instead (it stays on record, marked cancelled)");
+  }
+
+  // Cancel a bill nobody has paid yet (a paid one gets a credit note). It
+  // stays on record: status CANCELLED, why / who / when. Stock comes back,
+  // the ledger gets the exact opposite of its entries dated today, and a
+  // quotation it was billed from is open again.
+  async cancel(id: string, companyId: string, rawReason: unknown, userId?: string) {
+    const reason = parseCancelReason(rawReason);
+    const order = await this.prisma.salesOrder.findFirst({ where: { id, companyId }, include: { items: true } });
     if (!order) throw new NotFoundException('Sales order not found');
+    if (order.status === 'CANCELLED') throw new BadRequestException('This bill is already cancelled');
+    if (order.deletedAt) throw new NotFoundException('Sales order not found');
     if (['COMPLETED', 'PARTIALLY_PAID'].includes(order.status)) {
-      throw new BadRequestException('Cannot delete an order that has payments recorded');
+      throw new BadRequestException('This bill has payments — give a credit note for it instead');
     }
-    if (await this.prisma.creditNote.count({ where: { companyId, salesOrderId: id, status: { not: 'CANCELLED' } } })) {
+    if (await this.prisma.creditNote.count({ where: { companyId, salesOrderId: id, status: { notIn: ['CANCELLED', 'CLOSED'] } } })) {
       throw new BadRequestException('This bill has credit notes — cancel them first');
     }
+    if (await this.prisma.payment.count({ where: { companyId, salesOrderId: id, voidedAt: null } })) {
+      throw new BadRequestException('This bill has payments — give a credit note for it instead');
+    }
 
-    // Restore stock, take its ledger entries back out, and soft-delete
-    await this.prisma.$transaction(async (tx) => {
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'SALES_ORDER', id);
+    const now = new Date();
+    const day = nepalDay(now);
+    return this.prisma.$transaction(async (tx) => {
+      // Claim it first: two cancels racing can't both run.
+      const claimed = await tx.salesOrder.updateMany({
+        where: { id, companyId, status: order.status, deletedAt: null },
+        data: { status: 'CANCELLED', cancelledAt: now, cancelReason: reason, cancelledBy: userId ?? null, deletedAt: now },
+      });
+      if (!claimed.count) throw new BadRequestException('This bill changed meanwhile — reload and try again');
+      await this.ledgerPosting.reverseAsOfTx(tx, companyId, 'SALES_ORDER', id, day, `Cancelled Sales Invoice #${order.invoiceNumber} — ${order.clientName}: ${reason}`);
       for (const item of order.items) {
         if (item.inventoryItemId) {
           await moveStockTx(tx, companyId, {
             itemId: item.inventoryItemId, change: Number(item.quantity), label: item.description,
-            reason: `Sale #${order.invoiceNumber} deleted — stock put back`,
+            reason: `Sale #${order.invoiceNumber} cancelled — stock put back`, date: day,
           });
         }
       }
-      await tx.salesOrder.update({ where: { id }, data: { deletedAt: new Date() } });
-      await binBillMemosTx(tx, companyId, id, true);
-      // A bill made from a quotation: the quotation is open again, to bill anew.
+            // A bill made from a quotation: the quotation is open again, to bill anew.
       // (Older ones are found by the "Converted from Quotation #…" note.)
       const fromQuote = order.notes?.match(/^Converted from Quotation #(.+)$/)?.[1];
       const reopen = { companyId, status: 'CONVERTED' as const, OR: [{ salesOrderId: id }, ...(fromQuote ? [{ quotationNumber: fromQuote, salesOrderId: null }] : [])] };
       const reopened = await tx.quotation.findMany({ where: reopen, select: { id: true } });
       await tx.quotation.updateMany({ where: reopen, data: { status: 'ACTIVE', remark: 'QUOTED', salesOrderId: null } });
-      // Memo → Quotations shows it Quoted again.
       await resyncQuotationMemosTx(tx, companyId, reopened.map((q) => q.id));
-    });
+      return tx.salesOrder.findUniqueOrThrow({ where: { id }, include: { items: true, payments: true } });
+    }, { timeout: 15000 });
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────────

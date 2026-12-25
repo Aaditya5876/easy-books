@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { PurchaseServiceImpl } from '../../../../application/services/purchase.service.impl';
 import { Roles } from '../../../../modules/decorators/roles.decorator';
@@ -62,9 +62,18 @@ export class PurchaseController {
     return this.service.update(id, companyId, body);
   }
 
+  @Post(':id/cancel')
+  @Roles('ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Cancel an unpaid purchase bill: kept on record as CANCELLED (reason required), stock out, ledger reversed today' })
+  @ApiQuery({ name: 'companyId', required: true })
+  cancel(@Param('id') id: string, @Query('companyId') companyId: string, @Body('reason') reason: unknown, @Req() req: any) {
+    return this.service.cancel(id, companyId, reason, req.user?.sub);
+  }
+
+  // Kept so an old client gets a clear answer: bills are cancelled, not deleted (VAT Act s.29).
   @Delete(':id')
   @Roles('ACCOUNTANT', 'ADMIN')
-  @ApiOperation({ summary: 'Delete a purchase order (reverses stock, only if not completed)' })
+  @ApiOperation({ summary: 'Refused — issued bills are cancelled (POST /:id/cancel), never deleted' })
   @ApiQuery({ name: 'companyId', required: true })
   remove(@Param('id') id: string, @Query('companyId') companyId: string) {
     return this.service.remove(id, companyId);

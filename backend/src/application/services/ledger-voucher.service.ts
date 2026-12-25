@@ -196,9 +196,13 @@ export class LedgerVoucherService {
           : null,
       })));
     }
+    // A cancelled bill / note (kept, never deleted): its reversing lines, dated the cancel day.
+    const cancelLines = /_CANCEL$/.test(refType) ? [] : await this.lines(companyId, `${refType}_CANCEL`, refId);
+    const cancelled = cancelLines.length ? { dateBs: cancelLines[0].dateBs, lines: cancelLines } : null;
     return {
       refType, refId, partyName: info?.partyName ?? null, documentNumber: info?.documentNumber ?? null,
       lines,
+      cancelled,
       totals: { debit: n(lines.reduce((t, l) => t + l.debit, 0)), credit: n(lines.reduce((t, l) => t + l.credit, 0)) },
       payments,
       returns,

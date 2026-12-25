@@ -9,6 +9,7 @@ import { SmartNumberInput } from '@/components/ui/smart-number-input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
+import { askReason } from '@/lib/confirm';
 import { PAYMENT_METHODS, apiErrorMessage, round2, returnTotals } from '@/lib/bills';
 import { paymentMethodLabel } from './PayNowSection';
 import { BankAccountSelect, useBankAccounts } from './BankAccountSelect';
@@ -122,9 +123,18 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
 
   async function cancelNote(note) {
     const number = isSale ? note.creditNoteNumber : note.debitNoteNumber;
-    if (!window.confirm(t('returns.cancelConfirm', { number, defaultValue: 'Cancel {{number}}? The ledger entries, stock and the bill go back to how they were before it.' }))) return;
+    // Kept on record as cancelled, with the reason (VAT Act s.29); the ledger gets reversing entries today.
+    const reason = await askReason({
+      title: t('returns.cancelTitle', { number, defaultValue: 'Cancel {{number}}?' }),
+      description: t('returns.cancelConfirm', { number, defaultValue: 'It stays on record, marked cancelled. Stock and the bill go back to how they were before it, and the ledger is reversed today.' }),
+      reasonLabel: t('returns.cancelReason', { defaultValue: 'Why is it cancelled?' }),
+      confirmLabel: t('returns.cancelConfirmButton', { defaultValue: 'Cancel note' }),
+      cancelLabel: t('common.back', { defaultValue: 'Back' }),
+      variant: 'destructive',
+    });
+    if (!reason) return;
     try {
-      await noteApi.cancel(note.id);
+      await noteApi.cancel(note.id, reason);
       toast.success(t('returns.cancelled', { number, defaultValue: '{{number}} cancelled' }));
       await load();
       onSaved?.();

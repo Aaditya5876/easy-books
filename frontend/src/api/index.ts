@@ -47,7 +47,8 @@ export const salesApi = {
   email: (id: string, data: { to: string; note?: string; pdf?: string }) => apiClient.post(`/api/v1/sales/${id}/email`, data, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/sales', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/sales/${id}`, data, { params: { companyId: companyId() } }),
-  remove: (id: string) => apiClient.delete(`/api/v1/sales/${id}`, { params: { companyId: companyId() } }),
+  // Issued bills are never deleted (VAT Act s.29): cancelled with a reason, kept on record.
+  cancel: (id: string, reason: string) => apiClient.post(`/api/v1/sales/${id}/cancel`, { reason }, { params: { companyId: companyId() } }),
   // { amount, paymentMethod, dateAd, referenceNumber? } — pass { idempotencyKey } so a retry never records it twice.
   recordPayment: (id: string, data: object, config?: object) =>
     apiClient.post(`/api/v1/sales/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
@@ -72,7 +73,8 @@ export const purchaseApi = {
   get: (id: string) => apiClient.get(`/api/v1/purchases/${id}`, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/purchases', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/purchases/${id}`, data, { params: { companyId: companyId() } }),
-  remove: (id: string) => apiClient.delete(`/api/v1/purchases/${id}`, { params: { companyId: companyId() } }),
+  // Issued bills are never deleted (VAT Act s.29): cancelled with a reason, kept on record.
+  cancel: (id: string, reason: string) => apiClient.post(`/api/v1/purchases/${id}/cancel`, { reason }, { params: { companyId: companyId() } }),
   // { amount, paymentMethod, dateAd, referenceNumber? } — pass { idempotencyKey } so a retry never records it twice.
   recordPayment: (id: string, data: object, config?: object) =>
     apiClient.post(`/api/v1/purchases/${id}/payment`, data, { ...config, params: { companyId: companyId() } }),
@@ -83,12 +85,12 @@ export const purchaseApi = {
 export const creditNoteApi = {
   listForBill: (salesOrderId: string) => apiClient.get('/api/v1/credit-notes', { params: { companyId: companyId(), salesOrderId } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/credit-notes', data, { ...config, params: { companyId: companyId() } }),
-  cancel: (id: string) => apiClient.patch(`/api/v1/credit-notes/${id}/cancel`, {}, { params: { companyId: companyId() } }),
+  cancel: (id: string, reason: string) => apiClient.patch(`/api/v1/credit-notes/${id}/cancel`, { reason }, { params: { companyId: companyId() } }),
 };
 export const debitNoteApi = {
   listForBill: (purchaseOrderId: string) => apiClient.get('/api/v1/debit-notes', { params: { companyId: companyId(), purchaseOrderId } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/debit-notes', data, { ...config, params: { companyId: companyId() } }),
-  cancel: (id: string) => apiClient.patch(`/api/v1/debit-notes/${id}/cancel`, {}, { params: { companyId: companyId() } }),
+  cancel: (id: string, reason: string) => apiClient.patch(`/api/v1/debit-notes/${id}/cancel`, { reason }, { params: { companyId: companyId() } }),
 };
 
 // Clients

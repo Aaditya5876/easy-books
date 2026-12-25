@@ -10,12 +10,13 @@ import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stoc
 import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
-import { billFilesById, binBillMemosTx, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
+import { billFilesById, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
 import { Prisma } from '@prisma/client';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate, parseOrderedBy, parseVendorBillNumber } from '../../../core/utils/bill-details';
-import { bucketDue, nepalToday, withDue } from '../../../core/utils/bills-due';
+import { bucketDue, nepalDay, nepalToday, withDue } from '../../../core/utils/bills-due';
+import { assertUnlockedEdit, FILL_ONCE_PURCHASE_FIELDS, LOCKED_PURCHASE_FIELDS, parseCancelReason } from '../../../core/utils/bill-lock';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
 import { recordPaymentChequeTx } from '../../../core/utils/cheques';
@@ -84,7 +85,8 @@ export class PurchaseServiceImpl {
     const bills = await this.prisma.purchaseOrder.findMany({
       where: {
         companyId,
-        deletedAt: null,
+        // Live bills, and cancelled ones (kept on record, shown marked).
+        OR: [{ deletedAt: null }, { status: 'CANCELLED' }],
         ...(filters?.status ? { status: filters.status as any } : {}),
         ...(filters?.vendorId ? { vendorId: filters.vendorId } : {}),
       },
@@ -387,86 +389,89 @@ export class PurchaseServiceImpl {
     return forexSettle(due, Number(bill.exchangeRate), fx, bill.currency);
   }
 
+  // Issued bills are locked (core/utils/bill-lock.ts): only the notes, when
+  // the money is due and who placed the order can change. Totals, paidAmount
+  // and status come from items and recorded payments, never the request.
   async update(id: string, companyId: string, data: any) {
     const order = await this.prisma.purchaseOrder.findFirst({ where: { id, companyId } });
     if (!order) throw new NotFoundException('Purchase order not found');
+    if (order.status === 'CANCELLED') throw new BadRequestException('This bill is cancelled');
     if (order.status === 'COMPLETED') throw new BadRequestException('Cannot edit a completed order');
+    // The vendor's bill number is compared as it would be saved (trimmed, '' = none).
+    const billNo = data?.vendorBillNumber === undefined ? undefined : parseVendorBillNumber(data.vendorBillNumber);
+    assertUnlockedEdit(order, billNo === undefined ? data : { ...data, vendorBillNumber: billNo }, LOCKED_PURCHASE_FIELDS, FILL_ONCE_PURCHASE_FIELDS);
 
-    // Only descriptive fields are editable: totals, paidAmount and status are
-    // derived from items and recorded payments, never taken from the request.
-    const edit: any = {};
-    for (const k of ['vendorName', 'vendorContact', 'vendorAddress', 'vendorPanVat', 'notes']) {
-      if (data?.[k] !== undefined) edit[k] = data[k];
-    }
-    if (data?.vendorId !== undefined) {
-      if (data.vendorId) {
-        const vendor = await this.prisma.vendor.findFirst({ where: { id: data.vendorId, companyId, deletedAt: null }, select: { id: true } });
-        if (!vendor) throw new BadRequestException('Vendor not found in this company');
-      }
-      edit.vendorId = data.vendorId || null;
-    }
-    if (data?.dateAd) {
-      edit.dateAd = new Date(data.dateAd);
-      edit.dateBs = adToBs(edit.dateAd);
-    }
+    const edit: Prisma.PurchaseOrderUpdateInput = {};
+    if (data?.notes !== undefined) edit.notes = data.notes;
     if (data?.dueDate !== undefined) {
-      edit.dueDate = parseDueDate(data.dueDate, edit.dateAd ?? order.dateAd);
+      edit.dueDate = parseDueDate(data.dueDate, order.dateAd);
       edit.dueReminder = null; // a new due date: reminders start over
     }
-    if (data?.vendorBillNumber !== undefined) edit.vendorBillNumber = parseVendorBillNumber(data.vendorBillNumber);
     if (data?.orderedBy !== undefined) edit.orderedBy = parseOrderedBy(data.orderedBy);
-    // The bill's ledger entries follow its date and party name (money can't
-    // change here, so nothing else in the ledger needs to). Payments keep
-    // their own dates.
-    return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.purchaseOrder.update({ where: { id }, data: edit });
-      if (edit.dateAd) {
-        await tx.ledgerEntry.updateMany({
-          where: { companyId, referenceType: 'PURCHASE_ORDER', referenceId: id },
-          data: { dateAd: edit.dateAd, dateBs: edit.dateBs },
-        });
-      }
-      if (edit.vendorName !== undefined && edit.vendorName !== order.vendorName) {
-        await tx.ledgerEntry.updateMany({
-          where: { companyId, referenceType: 'PURCHASE_ORDER', referenceId: id, description: `Purchase #${order.orderNumber} — ${order.vendorName}` },
-          data: { description: `Purchase #${order.orderNumber} — ${updated.vendorName}` },
-        });
-      }
-      return updated;
-    });
+    if (billNo && !order.vendorBillNumber) edit.vendorBillNumber = billNo;
+    return this.prisma.purchaseOrder.update({ where: { id }, data: edit });
   }
 
-  async remove(id: string, companyId: string) {
-    const order = await this.prisma.purchaseOrder.findFirst({
-      where: { id, companyId, deletedAt: null },
-      include: { items: true },
-    });
+  // DELETE is gone: an issued bill is cancelled instead (VAT Act s.29).
+  async remove(_id: string, _companyId: string): Promise<never> {
+    throw new BadRequestException("Bills can't be deleted — cancel the bill instead (it stays on record, marked cancelled)");
+  }
+
+  // Cancel a bill not paid yet (a paid one gets a debit note). It stays on
+  // record: status CANCELLED, why / who / when. Its stock goes back out
+  // (refused if already sold), and the ledger gets the exact opposite of its
+  // entries dated today.
+  async cancel(id: string, companyId: string, rawReason: unknown, userId?: string) {
+    const reason = parseCancelReason(rawReason);
+    const order = await this.prisma.purchaseOrder.findFirst({ where: { id, companyId }, include: { items: true } });
     if (!order) throw new NotFoundException('Purchase order not found');
-    if (order.isFixedAsset) throw new BadRequestException('This bill is for a fixed asset — delete it from Fixed Assets');
+    if (order.status === 'CANCELLED') throw new BadRequestException('This bill is already cancelled');
+    if (order.deletedAt) throw new NotFoundException('Purchase order not found');
+    if (order.isFixedAsset) throw new BadRequestException('This bill is for a fixed asset — remove it from Fixed Assets');
     if (['COMPLETED', 'PARTIALLY_PAID'].includes(order.status)) {
-      throw new BadRequestException('Cannot delete an order that has payments recorded');
+      throw new BadRequestException('This bill has payments — give a debit note for it instead');
     }
-    if (await this.prisma.debitNote.count({ where: { companyId, purchaseOrderId: id, status: { not: 'CANCELLED' } } })) {
+    if (await this.prisma.debitNote.count({ where: { companyId, purchaseOrderId: id, status: { notIn: ['CANCELLED', 'CLOSED'] } } })) {
       throw new BadRequestException('This bill has debit notes — cancel them first');
     }
+    if (await this.prisma.payment.count({ where: { companyId, purchaseOrderId: id, voidedAt: null } })) {
+      throw new BadRequestException('This bill has payments — give a debit note for it instead');
+    }
 
-    // Reverse stock, take its ledger entries back out, and soft-delete.
-    // Stock already sold can't be taken back out: the delete is refused.
+    const now = new Date();
+    const day = nepalDay(now);
     const moves: (StockMove | null)[] = [];
-    await this.prisma.$transaction(async (tx) => {
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PURCHASE_ORDER', id);
-      for (const item of order.items) {
-        if (item.inventoryItemId) {
-          moves.push(await moveStockTx(tx, companyId, {
-            itemId: item.inventoryItemId, change: -Number(item.quantity), label: item.description,
-            reason: `Purchase #${order.orderNumber} deleted`,
-          }));
-        }
-      }
-      await tx.purchaseOrder.update({ where: { id }, data: { deletedAt: new Date() } });
-      await binBillMemosTx(tx, companyId, id, true);
-    });
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.cancelBillTx(tx, companyId, order, reason, userId ?? null, now, day, moves);
+      return tx.purchaseOrder.findUniqueOrThrow({ where: { id }, include: { items: true, payments: true } });
+    }, { timeout: 15000 });
     await notifyLowStock(this.notifications, companyId, moves);
+    return result;
+  }
+
+  // The cancel itself, in the caller's transaction (Fixed Assets uses it too).
+  async cancelBillTx(
+    tx: Prisma.TransactionClient, companyId: string,
+    order: { id: string; orderNumber: string; vendorName: string; status: string; items: { inventoryItemId: string | null; quantity: unknown; description: string }[] },
+    reason: string, userId: string | null, now: Date, day: Date, moves: (StockMove | null)[] = [],
+  ) {
+    // Claim it first: two cancels racing can't both run.
+    const claimed = await tx.purchaseOrder.updateMany({
+      where: { id: order.id, companyId, status: order.status as any, deletedAt: null },
+      data: { status: 'CANCELLED', cancelledAt: now, cancelReason: reason, cancelledBy: userId, deletedAt: now },
+    });
+    if (!claimed.count) throw new BadRequestException('This bill changed meanwhile — reload and try again');
+    await this.ledgerPosting.reverseAsOfTx(tx, companyId, 'PURCHASE_ORDER', order.id, day, `Cancelled Purchase #${order.orderNumber} — ${order.vendorName}: ${reason}`);
+    // Stock already sold can't be taken back out: moveStockTx refuses, and the whole cancel with it.
+    for (const item of order.items) {
+      if (item.inventoryItemId) {
+        moves.push(await moveStockTx(tx, companyId, {
+          itemId: item.inventoryItemId, change: -Number(item.quantity), label: item.description,
+          reason: `Purchase #${order.orderNumber} cancelled`, date: day,
+        }));
+      }
+    }
+    // Its papers stay filed in Memo: the bill is kept on record.
   }
 
   // JBL/PO/2083-84/0001, or PO/2083-84/0001 without an abbreviation; restarts each fiscal year.

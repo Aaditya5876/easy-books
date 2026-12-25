@@ -452,20 +452,35 @@ export class ReportsService {
   // the period with taxable amount and VAT, credit / debit notes as minus lines,
   // and VAT to pay (sales VAT − purchase VAT − VAT paid at customs). Exports
   // are zero-rated: their own column, with country and export declaration.
+  //
+  // Cancelled bills and notes (VAT Act s.29: kept, never deleted) stay in
+  // their own period at full value (cancelled: true), and a minus line
+  // (isCancellation: true) goes in the period they were cancelled — a period
+  // already filed never changes. Notes cancelled before cancelledAt was kept
+  // had their entries deleted, so they stay out, as before.
   async getVatRegister(companyId: string, from: string, to: string) {
     requireRange(from, to);
     const window = dayWindow(from, to);
-    const [sales, creditNotes, purchases, debitNotes] = await Promise.all([
-      this.prisma.salesOrder.findMany({ where: { companyId, deletedAt: null, ...window }, orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }] }),
-      this.prisma.creditNote.findMany({ where: { companyId, status: { notIn: ['CANCELLED', 'CLOSED'] }, ...window }, include: { client: { select: { name: true, panVat: true } } }, orderBy: { dateAd: 'asc' } }),
+    const liveOrCancelled = { OR: [{ deletedAt: null }, { status: 'CANCELLED' as const }] };
+    const noteKept = { OR: [{ status: { notIn: ['CANCELLED' as const, 'CLOSED' as const] } }, { status: 'CANCELLED' as const, cancelledAt: { not: null } }] };
+    const cancelledIn = cancelWindow(from, to);
+    const inPeriod = (at: Date | null) => !!at && nepalDayIso(at) >= from.slice(0, 10) && nepalDayIso(at) <= to.slice(0, 10);
+    const [sales, creditNotes, purchases, debitNotes, cancelledSales, cancelledCredits, cancelledPurchases, cancelledDebits] = await Promise.all([
+      this.prisma.salesOrder.findMany({ where: { companyId, ...liveOrCancelled, ...window }, orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }] }),
+      this.prisma.creditNote.findMany({ where: { companyId, ...noteKept, ...window }, include: { client: { select: { name: true, panVat: true } } }, orderBy: { dateAd: 'asc' } }),
 
-      this.prisma.purchaseOrder.findMany({ where: { companyId, deletedAt: null, ...window }, orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }] }),
-      this.prisma.debitNote.findMany({ where: { companyId, status: { notIn: ['CANCELLED', 'CLOSED'] }, ...window }, include: { vendor: { select: { name: true, panVat: true } } }, orderBy: { dateAd: 'asc' } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, ...liveOrCancelled, ...window }, orderBy: [{ dateAd: 'asc' }, { createdAt: 'asc' }] }),
+      this.prisma.debitNote.findMany({ where: { companyId, ...noteKept, ...window }, include: { vendor: { select: { name: true, panVat: true } } }, orderBy: { dateAd: 'asc' } }),
+
+      this.prisma.salesOrder.findMany({ where: { companyId, status: 'CANCELLED', cancelledAt: cancelledIn } }),
+      this.prisma.creditNote.findMany({ where: { companyId, status: 'CANCELLED', cancelledAt: cancelledIn }, include: { client: { select: { name: true, panVat: true } } } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, status: 'CANCELLED', cancelledAt: cancelledIn } }),
+      this.prisma.debitNote.findMany({ where: { companyId, status: 'CANCELLED', cancelledAt: cancelledIn }, include: { vendor: { select: { name: true, panVat: true } } } }),
     ]);
     // The bills the returns were against (they may be outside the period).
     const [noteSales, notePurchases] = await Promise.all([
-      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: creditNotes.map((c) => c.salesOrderId).filter((x): x is string => !!x) } }, select: { id: true, clientName: true, clientPanVat: true, invoiceNumber: true, isExport: true } }),
-      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: debitNotes.map((d) => d.purchaseOrderId).filter((x): x is string => !!x) } }, select: { id: true, vendorName: true, vendorPanVat: true, orderNumber: true } }),
+      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: [...creditNotes, ...cancelledCredits].map((c) => c.salesOrderId).filter((x): x is string => !!x) } }, select: { id: true, clientName: true, clientPanVat: true, invoiceNumber: true, isExport: true } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: [...debitNotes, ...cancelledDebits].map((d) => d.purchaseOrderId).filter((x): x is string => !!x) } }, select: { id: true, vendorName: true, vendorPanVat: true, orderNumber: true } }),
     ]);
     const saleById = new Map(noteSales.map((x) => [x.id, x]));
     const purchaseById = new Map(notePurchases.map((x) => [x.id, x]));
@@ -476,25 +491,52 @@ export class ReportsService {
     });
     // An export (or a return of one): zero-rated, not exempt.
     const asExport = <T extends { exempt: number }>(row: T, extra: Record<string, unknown> = {}) => ({ ...row, exempt: 0, export: row.exempt, ...extra });
+    // sign: 1 = the document itself; -1 = its cancellation line, dated the cancel day.
+    const saleRow = (s: (typeof sales)[number], sign: 1 | -1) => {
+      const cancelLine = sign === -1 ? { isCancellation: true, cancelReason: s.cancelReason } : {};
+      const row = sign === 1
+        ? line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount), s.status === 'CANCELLED' ? { cancelled: true } : {})
+        : line(nepalDayDate(s.cancelledAt!), null, s.invoiceNumber, s.clientName, s.clientPanVat, -Number(s.totalAmount), -Number(s.vatAmount), cancelLine);
+      return s.isExport
+        ? asExport(row, { exportCountry: s.exportCountry, exportDeclarationNumber: s.exportDeclarationNumber, exportDeclarationDate: s.exportDeclarationDate })
+        : row;
+    };
+    const creditRow = (c: (typeof creditNotes)[number], sign: 1 | -1) => {
+      const bill = c.salesOrderId ? saleById.get(c.salesOrderId) : undefined; // a walk-in sale has no client record
+      const party = c.client?.name ?? bill?.clientName ?? null;
+      const pan = c.client?.panVat ?? bill?.clientPanVat ?? null;
+      const extra = { isReturn: true, against: bill?.invoiceNumber ?? null };
+      const row = sign === 1
+        ? line(c.dateAd, c.dateBs, c.creditNoteNumber, party, pan, -Number(c.amount), -Number(c.vatAmount), { ...extra, ...(c.status === 'CANCELLED' ? { cancelled: true } : {}) })
+        : line(nepalDayDate(c.cancelledAt!), null, c.creditNoteNumber, party, pan, Number(c.amount), Number(c.vatAmount), { ...extra, isCancellation: true, cancelReason: c.cancelReason });
+      return bill?.isExport ? asExport(row) : row;
+    };
     const salesRows = [
-      ...sales.map((s) => {
-        const row = line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount));
-        return s.isExport
-          ? asExport(row, { exportCountry: s.exportCountry, exportDeclarationNumber: s.exportDeclarationNumber, exportDeclarationDate: s.exportDeclarationDate })
-          : row;
-      }),
-      ...creditNotes.map((c) => {
-        const bill = c.salesOrderId ? saleById.get(c.salesOrderId) : undefined; // a walk-in sale has no client record
-        const row = line(c.dateAd, c.dateBs, c.creditNoteNumber, c.client?.name ?? bill?.clientName ?? null, c.client?.panVat ?? bill?.clientPanVat ?? null, -Number(c.amount), -Number(c.vatAmount), { isReturn: true, against: bill?.invoiceNumber ?? null });
-        return bill?.isExport ? asExport(row) : row;
-      }),
+      ...sales.map((s) => saleRow(s, 1)),
+      ...creditNotes.map((c) => creditRow(c, 1)),
+      ...cancelledSales.filter((s) => inPeriod(s.cancelledAt)).map((s) => saleRow(s, -1)),
+      ...cancelledCredits.filter((c) => inPeriod(c.cancelledAt)).map((c) => creditRow(c, -1)),
     ].sort((a, b) => a.dateAd.getTime() - b.dateAd.getTime());
+    const purchaseRow = (p: (typeof purchases)[number], sign: 1 | -1) => {
+      const number = p.vendorBillNumber || p.orderNumber;
+      return sign === 1
+        ? line(p.dateAd, p.dateBs, number, p.vendorName, p.vendorPanVat, Number(p.totalAmount), Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: round2(Number(p.customsVat ?? 0)), ...(p.status === 'CANCELLED' ? { cancelled: true } : {}) })
+        : line(nepalDayDate(p.cancelledAt!), null, number, p.vendorName, p.vendorPanVat, -Number(p.totalAmount), -Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: -round2(Number(p.customsVat ?? 0)), isCancellation: true, cancelReason: p.cancelReason });
+    };
+    const debitRow = (d: (typeof debitNotes)[number], sign: 1 | -1) => {
+      const bill = d.purchaseOrderId ? purchaseById.get(d.purchaseOrderId) : undefined;
+      const party = d.vendor?.name ?? bill?.vendorName ?? null;
+      const pan = d.vendor?.panVat ?? bill?.vendorPanVat ?? null;
+      const extra = { isReturn: true, customsVat: 0, against: bill?.orderNumber ?? null };
+      return sign === 1
+        ? line(d.dateAd, d.dateBs, d.debitNoteNumber, party, pan, -Number(d.amount), -Number(d.vatAmount), { ...extra, ...(d.status === 'CANCELLED' ? { cancelled: true } : {}) })
+        : line(nepalDayDate(d.cancelledAt!), null, d.debitNoteNumber, party, pan, Number(d.amount), Number(d.vatAmount), { ...extra, isCancellation: true, cancelReason: d.cancelReason });
+    };
     const purchaseRows = [
-      ...purchases.map((p) => line(p.dateAd, p.dateBs, p.vendorBillNumber || p.orderNumber, p.vendorName, p.vendorPanVat, Number(p.totalAmount), Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: round2(Number(p.customsVat ?? 0)) })),
-      ...debitNotes.map((d) => {
-        const bill = d.purchaseOrderId ? purchaseById.get(d.purchaseOrderId) : undefined;
-        return line(d.dateAd, d.dateBs, d.debitNoteNumber, d.vendor?.name ?? bill?.vendorName ?? null, d.vendor?.panVat ?? bill?.vendorPanVat ?? null, -Number(d.amount), -Number(d.vatAmount), { isReturn: true, customsVat: 0, against: bill?.orderNumber ?? null });
-      }),
+      ...purchases.map((p) => purchaseRow(p, 1)),
+      ...debitNotes.map((d) => debitRow(d, 1)),
+      ...cancelledPurchases.filter((p) => inPeriod(p.cancelledAt)).map((p) => purchaseRow(p, -1)),
+      ...cancelledDebits.filter((d) => inPeriod(d.cancelledAt)).map((d) => debitRow(d, -1)),
     ].sort((a, b) => a.dateAd.getTime() - b.dateAd.getTime());
     const sum = (rows: Record<string, unknown>[], k: string) => round2(rows.reduce((s, r) => s + Number(r[k] ?? 0), 0));
     const salesTotals = { total: sum(salesRows, 'total'), taxable: sum(salesRows, 'taxable'), exempt: sum(salesRows, 'exempt'), export: sum(salesRows, 'export'), vat: sum(salesRows, 'vat') };
@@ -519,6 +561,19 @@ const bsDayIso = (bs: string) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 const todayNepal = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(new Date());
+
+// The Nepal calendar day of a moment, as 'YYYY-MM-DD' / as that day's UTC midnight.
+const nepalDayIso = (at: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu' }).format(at);
+const nepalDayDate = (at: Date) => utcDay(nepalDayIso(at));
+// Moments that can fall on a Nepal day inside from…to (a day either side;
+// the exact Nepal day is checked after).
+function cancelWindow(from: string, to: string) {
+  const start = utcDay(from);
+  start.setUTCDate(start.getUTCDate() - 1);
+  const end = utcDay(to);
+  end.setUTCDate(end.getUTCDate() + 2);
+  return { gte: start, lt: end };
+}
 
 // Whole days: from the start of `from` to the end of `to`.
 function dayWindow(from?: string, to?: string) {

@@ -70,24 +70,24 @@ describe('Stock moves from bills', () => {
       expect(await log(rice)).toHaveLength(n);
     });
 
-    it('deleting a sale puts the stock back, logged', async () => {
+    it('cancelling a sale puts the stock back, logged', async () => {
       const s = await admin.post('/api/v1/sales', { dateAd: today, isVat: false, clientName: 'Ram Kirana', items: riceLine(4, 95) });
       expect(await stockOf(rice)).toBe(6);
-      expect((await admin.del(`/api/v1/sales/${s.body.id}`)).status).toBe(200);
+      expect((await admin.post(`/api/v1/sales/${s.body.id}/cancel`, { reason: 'Wrong customer' })).status).toBe(201);
       expect(await stockOf(rice)).toBe(10);
-      expect((await log(rice))[0].reason).toBe(`Sale #${s.body.invoiceNumber} deleted — stock put back`);
+      expect((await log(rice))[0].reason).toBe(`Sale #${s.body.invoiceNumber} cancelled — stock put back`);
     });
 
-    it('deleting a purchase takes its stock out — refused when that stock is already sold', async () => {
+    it('cancelling a purchase takes its stock out — refused when that stock is already sold', async () => {
       const small = await admin.post('/api/v1/purchases', { dateAd: today, isVat: false, vendorName: 'Himal Traders', items: riceLine(20, 80) });
       expect(await stockOf(rice)).toBe(30);
-      expect((await admin.del(`/api/v1/purchases/${small.body.id}`)).status).toBe(200);
+      expect((await admin.post(`/api/v1/purchases/${small.body.id}/cancel`, { reason: 'Entered twice' })).status).toBe(201);
       expect(await stockOf(rice)).toBe(10);
-      expect((await log(rice))[0].reason).toBe(`Purchase #${small.body.orderNumber} deleted`);
+      expect((await log(rice))[0].reason).toBe(`Purchase #${small.body.orderNumber} cancelled`);
 
       // The first purchase (100 kg) can't be undone: only 10 kg are left.
       const first = (await admin.get('/api/v1/purchases')).body.find((p: any) => Number(p.totalAmount) === 8000);
-      const res = await admin.del(`/api/v1/purchases/${first.id}`);
+      const res = await admin.post(`/api/v1/purchases/${first.id}/cancel`, { reason: 'Entered twice' });
       expect(res.status).toBe(400);
       expect(res.body.message).toMatch(/Not enough stock/);
       expect(await stockOf(rice)).toBe(10);

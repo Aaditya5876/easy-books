@@ -42,6 +42,8 @@ import {
   Search, ChevronRight, ChevronDown, UserCircle, CreditCard, Tags
 } from 'lucide-react';
 
+// Recycle Bin types kept for IRD (VAT Act s.29): restorable, never deleted for good.
+const BIN_KEPT_TYPES = ['sales', 'purchase'];
 const SIDEBAR_PALETTE = ['#1e293b', '#1e3a5f', '#14532d', '#4c1d95', '#881337', '#7c2d12'];
 const TOPBAR_PALETTE = ['#ffffff', '#f8fafc', '#eff6ff', '#f0fdf4', '#0f172a', '#1d4ed8'];
 const FONT_SIZES = [
@@ -1228,8 +1230,14 @@ export default function Settings() {
     loadBinItems();
   }
   async function deleteSelected() {
-    if (!confirm(t('settings.confirmDeleteSelected', { defaultValue: 'Permanently delete {{n}} selected item(s)? This cannot be undone.', n: binSelectedItems.length }))) return;
-    await recycleBinApi.deleteMany(activeCompanyId, binSelectedItems);
+    // Bills are kept for IRD: they are left out of a permanent delete.
+    const deletable = binSelectedItems.filter((i) => !BIN_KEPT_TYPES.includes(i.type));
+    if (!deletable.length) {
+      toast.error(t('settings.billsKept', { defaultValue: 'Bills are kept on record for IRD — they can be restored, not deleted for good.' }));
+      return;
+    }
+    if (!confirm(t('settings.confirmDeleteSelected', { defaultValue: 'Permanently delete {{n}} selected item(s)? This cannot be undone.', n: deletable.length }))) return;
+    try { await recycleBinApi.deleteMany(activeCompanyId, deletable); } catch (err) { toast.error(binError(err)); }
     loadBinItems();
   }
   async function restoreAllBin() {
@@ -2643,7 +2651,7 @@ export default function Settings() {
                 <div className="bg-destructive/10 border border-destructive/30 rounded-xl p-4 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 text-destructive" />
-                    <span className="text-sm font-medium">{t('settings.confirmEmptyBinMessage', { defaultValue: 'Permanently delete ALL items in the bin?' })}</span>
+                    <span className="text-sm font-medium">{t('settings.confirmEmptyBinMessageBills', { defaultValue: 'Permanently delete ALL items in the bin? Bills stay (kept on record for IRD).' })}</span>
                   </div>
                   <div className="flex gap-2">
                     <Button variant="outline" size="sm" onClick={() => setBinConfirmEmpty(false)}>{t('settings.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -2729,14 +2737,17 @@ export default function Settings() {
                               >
                                 <RotateCcw className="w-3 h-3" />{t('settings.restore', { defaultValue: 'Restore' })}
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => permanentDeleteItem(item.id, section.type)}
-                                className="h-7 text-xs text-destructive hover:text-destructive"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </Button>
+                              {/* Bills are kept for IRD (VAT Act s.29): restore only, never deleted for good. */}
+                              {!BIN_KEPT_TYPES.includes(section.type) && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => permanentDeleteItem(item.id, section.type)}
+                                  className="h-7 text-xs text-destructive hover:text-destructive"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </Button>
+                              )}
                             </div>
                           </div>
                         ))}

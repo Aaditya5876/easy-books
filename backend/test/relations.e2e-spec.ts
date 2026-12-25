@@ -43,17 +43,14 @@ describe('Relations between quotations, stock, bills, parties, ledger and workfl
     expect(row.balance.due).toBe(1500);
   });
 
-  it("changing a bill's date moves its ledger entries to that date", async () => {
+  it("a bill's date can't be changed once issued (VAT Act s.29): its ledger entries stay on the bill date", async () => {
     const res = await admin.post('/api/v1/purchases', { vendorName: 'Date Vendor', dateAd: today, items: [{ description: 'Flour', quantity: 1, unitPrice: 100 }] });
-    expect((await admin.put(`/api/v1/purchases/${res.body.id}`, { dateAd: '2026-01-15' })).status).toBe(200);
-    const entries = await ctx.prisma.ledgerEntry.findMany({ where: { companyId, referenceId: res.body.id } });
-    expect(entries.length).toBeGreaterThan(0);
-    expect(entries.every((e) => e.dateAd.toISOString().slice(0, 10) === '2026-01-15')).toBe(true);
-
+    expect((await admin.put(`/api/v1/purchases/${res.body.id}`, { dateAd: '2026-01-15' })).status).toBe(400);
     const s = await admin.post('/api/v1/sales', { clientName: 'Date Client', dateAd: today, items: [{ description: 'Tea', quantity: 1, unitPrice: 50 }] });
-    expect((await admin.put(`/api/v1/sales/${s.body.id}`, { dateAd: '2026-01-16' })).status).toBe(200);
-    const saleEntries = await ctx.prisma.ledgerEntry.findMany({ where: { companyId, referenceId: s.body.id } });
-    expect(saleEntries.every((e) => e.dateAd.toISOString().slice(0, 10) === '2026-01-16')).toBe(true);
+    expect((await admin.put(`/api/v1/sales/${s.body.id}`, { dateAd: '2026-01-16' })).status).toBe(400);
+    const entries = await ctx.prisma.ledgerEntry.findMany({ where: { companyId, referenceId: { in: [res.body.id, s.body.id] } } });
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => e.dateAd.toISOString().slice(0, 10) === today)).toBe(true);
   });
 
   it('a vendor or client who still has money owing cannot be deleted; once settled, they can', async () => {

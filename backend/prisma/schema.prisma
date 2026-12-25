@@ -1231,6 +1231,14 @@ model SalesOrder {
   exportCountry           String?
   exportDeclarationNumber String?
   exportDeclarationDate   DateTime?
+  // Cancelled (VAT Act s.29: an issued bill is never deleted or altered): it
+  // stays on record with status CANCELLED, why, who and when; the ledger got
+  // reversing entries dated the cancel day (SALES_ORDER_CANCEL). deletedAt is
+  // set too, so every "live bills" query leaves it out; it is not in the
+  // Recycle Bin (that holds only bills deleted before cancelling existed).
+  cancelledAt             DateTime?
+  cancelReason            String?
+  cancelledBy             String?
   deletedAt               DateTime?
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
@@ -1334,6 +1342,10 @@ model PurchaseOrder {
   vendorBillNumber         String?
   orderedBy                String?
   notes                    String?
+  // Cancelled: see SalesOrder.cancelledAt (reversal entries: PURCHASE_ORDER_CANCEL).
+  cancelledAt              DateTime?
+  cancelReason             String?
+  cancelledBy              String?
   deletedAt                DateTime?
   createdAt                DateTime      @default(now())
   updatedAt                DateTime      @updatedAt
@@ -1471,6 +1483,9 @@ model CreditNote {
   refundAmount     Decimal          @default(0) @db.Decimal(14, 2)
   refundMethod     String?
   status           CreditNoteStatus @default(OPEN)
+  // Cancelled: kept, with why and when; reversal entries dated that day (CREDIT_NOTE_CANCEL).
+  cancelledAt      DateTime?
+  cancelReason     String?
   notes            String?
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
@@ -1501,6 +1516,9 @@ model DebitNote {
   refundAmount    Decimal          @default(0) @db.Decimal(14, 2)
   refundMethod    String?
   status          CreditNoteStatus @default(OPEN)
+  // Cancelled: kept, with why and when; reversal entries dated that day (DEBIT_NOTE_CANCEL).
+  cancelledAt      DateTime?
+  cancelReason     String?
   notes           String?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt

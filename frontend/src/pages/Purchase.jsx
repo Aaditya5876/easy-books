@@ -397,6 +397,7 @@ export default function Purchase() {
         onOpenChange={(open) => { if (!open) setPaymentBillId(null); }}
         onSaved={loadData}
         canPay={canCreate}
+        canCancel={canReturn}
       />
 
       {/* New Purchase Dialog */}

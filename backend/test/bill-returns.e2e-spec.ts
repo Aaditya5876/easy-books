@@ -90,7 +90,7 @@ describe('Credit and debit notes', () => {
 
     it("can't cancel a note while that would leave the bill over-paid… it can: the bill is simply due again", async () => {
       // Cancel puts back 565 owed; stock goes back out.
-      const c = await admin.patch(`/api/v1/credit-notes/${noteId}/cancel`, {});
+      const c = await admin.patch(`/api/v1/credit-notes/${noteId}/cancel`, { reason: 'Entered by mistake' });
       expect([c.status, c.body.status]).toEqual([200, 'CANCELLED']);
       const s = await sale(saleId);
       expect([Number(s.returnedAmount), s.status]).toEqual([0, 'PARTIALLY_PAID']);
@@ -98,7 +98,7 @@ describe('Credit and debit notes', () => {
       expect(await bal('Sales Returns')).toBe(0);
       expect(await bal('Accounts Receivable')).toBe(565);
       expect(await stock()).toBe(90);
-      expect((await admin.patch(`/api/v1/credit-notes/${noteId}/cancel`, {})).status).toBe(400);
+      expect((await admin.patch(`/api/v1/credit-notes/${noteId}/cancel`, { reason: 'Entered by mistake' })).status).toBe(400);
       await balanced();
     });
   });
@@ -136,13 +136,13 @@ describe('Credit and debit notes', () => {
       await balanced();
     });
 
-    it('a bill with a note can not be deleted until the note is cancelled', async () => {
+    it('a bill with a note can not be cancelled until the note is cancelled', async () => {
       const s = await admin.post('/api/v1/sales', { dateAd: today, isVat: false, clientName: 'Hari', items: riceLine(1, 100) });
       const n = await credit({ salesOrderId: s.body.id, amount: 10 });
-      const del = await admin.del(`/api/v1/sales/${s.body.id}`);
+      const del = await admin.post(`/api/v1/sales/${s.body.id}/cancel`, { reason: 'Wrong customer' });
       expect([del.status, del.body.message]).toEqual([400, 'This bill has credit notes — cancel them first']);
-      await admin.patch(`/api/v1/credit-notes/${n.body.id}/cancel`, {});
-      expect((await admin.del(`/api/v1/sales/${s.body.id}`)).status).toBe(200);
+      await admin.patch(`/api/v1/credit-notes/${n.body.id}/cancel`, { reason: 'Entered by mistake' });
+      expect((await admin.post(`/api/v1/sales/${s.body.id}/cancel`, { reason: 'Wrong customer' })).status).toBe(201);
     });
   });
 
@@ -217,12 +217,12 @@ describe('Credit and debit notes', () => {
       const res = await debit({ purchaseOrderId: paidPo.id, amount: 200, refund: { amount: 200, paymentMethod: 'CASH' } });
       expect(res.status).toBe(201);
       expect(await bal('Cash in Hand')).toBe(cash + 200);
-      expect((await admin.patch(`/api/v1/debit-notes/${res.body.id}/cancel`, {})).status).toBe(200);
+      expect((await admin.patch(`/api/v1/debit-notes/${res.body.id}/cancel`, { reason: 'Entered by mistake' })).status).toBe(200);
       expect(await bal('Cash in Hand')).toBe(cash);
       expect((await purchase(paidPo.id)).status).toBe('COMPLETED');
 
       const s0 = await stock();
-      expect((await admin.patch(`/api/v1/debit-notes/${noteId}/cancel`, {})).status).toBe(200);
+      expect((await admin.patch(`/api/v1/debit-notes/${noteId}/cancel`, { reason: 'Entered by mistake' })).status).toBe(200);
       expect(await stock()).toBe(s0 + 20);
       expect(await bal('Purchase Returns')).toBe(0);
       await balanced();

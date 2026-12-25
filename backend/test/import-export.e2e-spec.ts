@@ -97,12 +97,12 @@ describe('Import / export bills', () => {
       expect((await fail(importBill({ currency: 'USD', exchangeRate: 133, charges: [{ kind: 'FREIGHT', amount: -1, paymentMethod: 'CASH' }] })))[0]).toBe(400);
     });
 
-    it('deleting an unpaid import takes the costs back out of the ledger', async () => {
+    it('cancelling an unpaid import takes the costs back out of the ledger', async () => {
       const cash = await balance('Cash in Hand');
       const b = await ok(importBill({ currency: 'NPR', charges: [{ kind: 'TRANSPORT', amount: 3_000, paymentMethod: 'CASH' }] }));
       expect([Number(b.exchangeRate), b.rateType, Number(b.totalAmount)]).toEqual([1, 'FIXED', 2200]);
       expect(await balance('Cash in Hand')).toBe(cash - 3_000);
-      await ok(admin.del(`/api/v1/purchases/${b.id}`));
+      await ok(admin.post(`/api/v1/purchases/${b.id}/cancel`, { reason: 'Wrong currency' }));
       expect(await balance('Cash in Hand')).toBe(cash);
     });
   });

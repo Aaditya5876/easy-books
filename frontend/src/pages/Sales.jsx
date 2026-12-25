@@ -491,6 +491,7 @@ export default function Sales() {
         onOpenChange={(open) => { if (!open) setPaymentBillId(null); }}
         onSaved={loadData}
         canPay={canCreate}
+        canCancel={canReturn}
       />
 
       {/* New Sale Dialog — two-column layout */}

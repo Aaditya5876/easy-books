@@ -9,6 +9,8 @@ import { VAT_RATE } from '../../domain/vo';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { parseDate } from '../../../core/utils/bill-payment';
 import { resolveClientTx } from '../../../core/utils/bill-party';
+import { parseCancelReason } from '../../../core/utils/bill-lock';
+import { nepalDay } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
 const EPS = 0.005;
@@ -212,16 +214,28 @@ export class BillReturnService {
     return saved;
   }
 
-  // Undo a note: ledger, stock, and the bill's returned / paid amounts.
-  async cancel(kind: ReturnKind, companyId: string, id: string) {
+  // Undo a note (VAT Act s.29: never deleted): it stays on record as
+  // CANCELLED with why and when; its ledger entries stay and the exact
+  // opposite is booked today; stock and the bill's returned / paid amounts go
+  // back to how they were.
+  async cancel(kind: ReturnKind, companyId: string, id: string, rawReason?: unknown) {
     const c = this.cfg(kind);
+    const reason = parseCancelReason(rawReason);
     const moves: (StockMove | null)[] = [];
     const result = await this.prisma.$transaction(async (tx) => {
       const note = await (tx[c.note] as any).findFirst({ where: { id, companyId } });
       if (!note) throw new NotFoundException(`${c.label} not found`);
       if (note.status === 'CANCELLED' || note.status === 'CLOSED') throw new BadRequestException(`This ${c.label.toLowerCase()} is already cancelled`);
+      // Claim it first: two cancels racing can't both run.
+      const now = new Date();
+      const claimed = await (tx[c.note] as any).updateMany({
+        where: { id: note.id, companyId, status: note.status },
+        data: { status: 'CANCELLED', cancelledAt: now, cancelReason: reason },
+      });
+      if (!claimed.count) throw new BadRequestException(`This ${c.label.toLowerCase()} changed meanwhile — reload and try again`);
 
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, kind === 'CREDIT' ? 'CREDIT_NOTE' : 'DEBIT_NOTE', note.id);
+      const referenceType = kind === 'CREDIT' ? 'CREDIT_NOTE' : 'DEBIT_NOTE';
+      await this.ledgerPosting.reverseAsOfTx(tx, companyId, referenceType, note.id, nepalDay(now), `Cancelled ${c.label} #${note[c.numberKey]}: ${reason}`);
 
       // Notes made before returns were tracked on the bill (items = null) only had ledger entries.
       const orderId = note[c.orderKey] as string | null;
@@ -239,11 +253,11 @@ export class BillReturnService {
           if (!l.inventoryItemId) continue;
           moves.push(await moveStockTx(tx, companyId, {
             itemId: l.inventoryItemId, change: -c.stockSign * l.quantity, label: l.description,
-            reason: `${c.label} ${note[c.numberKey]} cancelled`,
+            reason: `${c.label} ${note[c.numberKey]} cancelled`, date: nepalDay(now),
           }));
         }
       }
-      return (tx[c.note] as any).update({ where: { id: note.id }, data: { status: 'CANCELLED' } });
+      return (tx[c.note] as any).findUniqueOrThrow({ where: { id: note.id } });
     }, { timeout: 15000 });
     await notifyLowStock(this.notifications, companyId, moves);
     return result;

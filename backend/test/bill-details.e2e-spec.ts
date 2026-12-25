@@ -60,7 +60,7 @@ describe('Bill details: due date, vendor bill no., ordered by', () => {
       expect([res.body.dueDate, res.body.vendorBillNumber, res.body.orderedBy]).toEqual([null, null, null]);
     });
 
-    it('can be corrected later while money is owed', async () => {
+    it('due date and ordered by can be corrected later; the vendor bill no. can be filled in while empty', async () => {
       const id = (await purchase({})).body.id;
       const res = await admin.put(`/api/v1/purchases/${id}`, { dueDate: plusDays(5), vendorBillNumber: 'HT-9', orderedBy: 'Ram' });
       expect(res.status).toBe(200);
@@ -68,6 +68,9 @@ describe('Bill details: due date, vendor bill no., ordered by', () => {
       expect((await admin.put(`/api/v1/purchases/${id}`, { dueDate: plusDays(-3) })).status).toBe(400);
       const cleared = await admin.put(`/api/v1/purchases/${id}`, { dueDate: null });
       expect(cleared.body.dueDate).toBeNull();
+      // The vendor's bill number is filled in once; after that it is locked (VAT Act s.29).
+      expect((await admin.put(`/api/v1/purchases/${id}`, { vendorBillNumber: 'HT-10' })).status).toBe(400);
+      expect((await admin.put(`/api/v1/purchases/${id}`, { vendorBillNumber: 'HT-9' })).status).toBe(200);
     });
   });
 

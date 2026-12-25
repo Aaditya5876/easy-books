@@ -781,6 +781,31 @@ export class LedgerPostingService {
     });
   }
 
+  // A cancelled bill or note (VAT Act s.29: never deleted or altered): its
+  // entries stay where they are, and the exact opposite of each is booked on
+  // the cancel day under `${referenceType}_CANCEL` (same id). A VAT period
+  // already filed is never rewritten; the ledger shows the document and its
+  // cancellation. Refuses to run twice for the same document.
+  async reverseAsOfTx(tx: Tx, companyId: string, referenceType: string, referenceId: string, date: Date, description: string) {
+    const cancelType = `${referenceType}_CANCEL`;
+    if (await tx.ledgerEntry.count({ where: { companyId, referenceType: cancelType, referenceId } })) {
+      throw new BadRequestException('This document is already cancelled in the ledger');
+    }
+    const entries = await tx.ledgerEntry.findMany({
+      where: { companyId, referenceType, referenceId },
+      include: { account: { select: { accountName: true, accountType: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!entries.length) return;
+    await this.postLines(tx, companyId, {
+      date, description, referenceType: cancelType, referenceId,
+      lines: entries.map((e) => ({
+        account: e.account.accountName, type: e.account.accountType, accountId: e.accountId,
+        debit: Number(e.credit), credit: Number(e.debit), description: `Cancelled — ${e.description}`,
+      })),
+    });
+  }
+
   // ─── Returns (credit note on a sale / debit note on a purchase) ─────────────
   // Credit note:  DR Sales Returns (before VAT) + DR VAT Payable (VAT)  /  CR Accounts Receivable (total)
   //   refund:     DR Accounts Receivable / CR Cash|Bank   (money given back to the customer)

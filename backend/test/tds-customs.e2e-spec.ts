@@ -153,9 +153,9 @@ describe('TDS, customs and the e-TDS report', () => {
       await balanced();
     });
 
-    it('deleting the unpaid import takes the customs entries back out too', async () => {
+    it('cancelling the unpaid import takes the customs entries back out too', async () => {
       const bank = await bankBefore();
-      expect((await admin.del(`/api/v1/purchases/${importId}`)).status).toBe(200);
+      expect((await admin.post(`/api/v1/purchases/${importId}/cancel`, { reason: 'Entered twice' })).status).toBe(201);
       expect(await balanceOf('Bank Account')).toBe(bank + 29_950);
       expect(await balanceOf('VAT Receivable')).toBe(1_300 * 3);
       await balanced();

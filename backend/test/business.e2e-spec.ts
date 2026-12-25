@@ -76,14 +76,16 @@ describe('Business product', () => {
       await balanced();
     });
 
-    it('edits only descriptive fields; money and status come from payments', async () => {
+    it('edits only the notes / due date; money and status come from payments; the party is locked', async () => {
       const res = await admin.put(`/api/v1/sales/${saleId}`, {
-        notes: 'Deliver Friday', clientContact: '9800000001',
+        notes: 'Deliver Friday',
         paidAmount: saleTotal, totalAmount: 1, status: 'COMPLETED', invoiceNumber: 'FAKE-1',
       });
       expect(res.status).toBe(200);
+      expect((await admin.put(`/api/v1/sales/${saleId}`, { clientContact: '9800000001' })).status).toBe(400);
       const sale = (await admin.get(`/api/v1/sales/${saleId}`)).body;
-      expect(sale).toMatchObject({ notes: 'Deliver Friday', clientContact: '9800000001', status: 'PENDING' });
+      expect(sale).toMatchObject({ notes: 'Deliver Friday', status: 'PENDING' });
+      expect(sale.clientContact).not.toBe('9800000001');
       expect(Number(sale.paidAmount)).toBe(0);
       expect(Number(sale.totalAmount)).toBeCloseTo(saleTotal, 2);
       expect(sale.invoiceNumber).not.toBe('FAKE-1');
