@@ -68,9 +68,9 @@ describe('Fixed assets', () => {
       expect((await buy({ usefulLifeYears: 0 })).status).toBe(400);
     });
 
-    it("its bill can't be deleted, returned or a debit note made from Purchases", async () => {
+    it("its bill can't be cancelled, returned or a debit note made from Purchases", async () => {
       const a = await asset(computer);
-      expect((await admin.del(`/api/v1/purchases/${a.purchaseOrderId}`)).body.message).toBe('This bill is for a fixed asset — delete it from Fixed Assets');
+      expect((await admin.post(`/api/v1/purchases/${a.purchaseOrderId}/cancel`, { reason: 'x' })).body.message).toBe('This bill is for a fixed asset — remove it from Fixed Assets');
       expect((await admin.post('/api/v1/debit-notes', { purchaseOrderId: a.purchaseOrderId, dateAd: today, reason: 'x', amount: 10 })).status).toBe(400);
     });
   });
@@ -143,12 +143,15 @@ describe('Fixed assets', () => {
   });
 
   describe('deleting a wrong entry', () => {
-    it('before any depreciation: the asset, its bill and its payment all come out', async () => {
+    it('before any depreciation: the asset comes out; its bill and payment stay on record, cancelled and reversed today', async () => {
       const res = await buy({ assetName: 'Typo bike', purchaseDateAd: today, cost: 50000, isVat: false, payment: { type: 'FULL', paymentMethod: 'BANK_TRANSFER' } });
       const before = await bank();
       expect((await admin.del(`/api/v1/fixed-assets/${res.body.id}`)).status).toBe(200);
       expect(await bank()).toBe(before + 50000);
-      expect((await admin.get('/api/v1/purchases')).body.find((p: any) => p.id === res.body.purchaseOrderId)).toBeUndefined();
+      // VAT Act s.29: the bill is cancelled, not deleted; its payment is voided, not deleted.
+      expect((await admin.get('/api/v1/purchases')).body.find((p: any) => p.id === res.body.purchaseOrderId)?.status).toBe('CANCELLED');
+      const pay = await ctx.prisma.payment.findFirst({ where: { purchaseOrderId: res.body.purchaseOrderId } });
+      expect(pay?.voidedAt).not.toBeNull();
       await balanced();
     });
   });

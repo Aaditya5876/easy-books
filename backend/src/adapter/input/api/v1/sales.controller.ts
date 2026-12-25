@@ -42,6 +42,15 @@ export class SalesController {
     return this.service.printable(id, companyId);
   }
 
+  // Count a print: { printCount } — 1 = the original, more = numbered copies.
+  @Post(':id/printed')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Count one print of a saved bill (first = original, later = numbered copies)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  markPrinted(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.markPrinted(id, companyId);
+  }
+
   // Email a saved bill to the customer — anyone who can make sales.
   @Post(':id/email')
   @RequiresModule('FEATURE_EMAIL_PDF')
@@ -90,9 +99,18 @@ export class SalesController {
     return this.service.update(id, companyId, body);
   }
 
+  @Post(':id/cancel')
+  @Roles('ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Cancel an unpaid sales bill: kept on record as CANCELLED (reason required), stock back, ledger reversed today' })
+  @ApiQuery({ name: 'companyId', required: true })
+  cancel(@Param('id') id: string, @Query('companyId') companyId: string, @Body('reason') reason: unknown, @Req() req: any) {
+    return this.service.cancel(id, companyId, reason, req.user?.sub);
+  }
+
+  // Kept so an old client gets a clear answer: bills are cancelled, not deleted (VAT Act s.29).
   @Delete(':id')
   @Roles('ACCOUNTANT', 'ADMIN')
-  @ApiOperation({ summary: 'Delete a sales order (restores stock, only if not completed)' })
+  @ApiOperation({ summary: 'Refused — issued bills are cancelled (POST /:id/cancel), never deleted' })
   @ApiQuery({ name: 'companyId', required: true })
   remove(@Param('id') id: string, @Query('companyId') companyId: string) {
     return this.service.remove(id, companyId);

@@ -18,9 +18,6 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
 } from "@/components/ui/dialog";
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
-} from "@/components/ui/select";
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import {
@@ -32,13 +29,13 @@ import { CLIENT_FIELDS } from '../components/shared/bulkImportFields';
 import PartyStatementDialog from '../components/shared/PartyStatementDialog';
 import { toast } from 'sonner';
 import { useModules } from '@/lib/useModules';
+import CreditTermsFields, { creditTermsPayload } from '@/components/shared/CreditTermsFields';
 import { apiErrorMessage } from '@/lib/bills';
 
 // Same values as the server's ClientStatus (sent upper-case, shown lower-case).
 const CRM_STATUSES = ['prospect', 'active', 'inactive'];
 const toServerStatus = (s) => String(s || 'active').toUpperCase();
-const PAYMENT_TERMS = ['Immediate', 'NET-15', 'NET-30', 'NET-45', 'NET-60'];
-const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', crm_status: 'active', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', notes: '', attachments: [] };
+const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', crm_status: 'active', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', credit_days: '', credit_agreement_date: '', notes: '', attachments: [] };
 
 export default function Clients() {
   const { t } = useTranslation();
@@ -97,6 +94,7 @@ export default function Clients() {
         crm_status: toServerStatus(form.crm_status),
         opening_balance: form.opening_balance ? parseFloat(form.opening_balance) : 0,
         credit_limit: form.credit_limit ? parseFloat(form.credit_limit) : null,
+        ...creditTermsPayload(form),
       });
       setForm(EMPTY_FORM);
       setShowAdd(false);
@@ -116,6 +114,7 @@ export default function Clients() {
         crm_status: toServerStatus(editClient.crm_status),
         opening_balance: parseFloat(editClient.opening_balance) || 0,
         credit_limit: editClient.credit_limit ? parseFloat(editClient.credit_limit) : null,
+        ...creditTermsPayload(editClient),
       });
       setEditClient(null);
       loadData();
@@ -136,13 +135,6 @@ export default function Clients() {
     inactive: t('clients.statusInactive', { defaultValue: 'Inactive' }),
   };
 
-  const paymentTermLabels = {
-    'Immediate': t('clients.paymentTermImmediate', { defaultValue: 'Immediate' }),
-    'NET-15': 'NET-15',
-    'NET-30': 'NET-30',
-    'NET-45': 'NET-45',
-    'NET-60': 'NET-60',
-  };
 
   const filtered = clients.filter(c =>
     (c.name?.toLowerCase().includes(search.toLowerCase()) ||
@@ -275,17 +267,7 @@ export default function Clients() {
                 </div>
               </div>
 
-              {termsOn && (
-              <div className="space-y-1">
-                <Label className="text-xs font-medium">{t('clients.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
-                <Select value={form.payment_terms} onValueChange={v => setForm({ ...form, payment_terms: v })}>
-                  <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {PAYMENT_TERMS.map(term => <SelectItem key={term} value={term}>{paymentTermLabels[term] || term}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              )}
+              <CreditTermsFields kind="client" termsOn={termsOn} value={form} onChange={setForm} />
             </motion.div>
 
             {/* RIGHT COLUMN */}
@@ -422,17 +404,7 @@ export default function Clients() {
                   </div>
                 </div>
 
-                {termsOn && (
-                <div className="space-y-1">
-                  <Label className="text-xs font-medium">{t('clients.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
-                  <Select value={editClient.payment_terms} onValueChange={v => setEditClient({ ...editClient, payment_terms: v })}>
-                    <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {PAYMENT_TERMS.map(term => <SelectItem key={term} value={term}>{paymentTermLabels[term] || term}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                )}
+                <CreditTermsFields kind="client" termsOn={termsOn} value={editClient} onChange={setEditClient} />
               </motion.div>
 
               {/* RIGHT COLUMN */}

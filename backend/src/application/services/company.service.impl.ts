@@ -5,6 +5,7 @@ import { MODULE_KEYS, ModuleKey } from '../../../core/modules/module-keys';
 import { defaultUnitsFor, normalizeUnits, normalizeItemFields, BILLING_PERIOD_LABELS, PLAN_TIER_LABELS, trialDaysGivenUp, type BillingPeriod, type PlanTier } from '@easy-books/shared';
 import { confirmPassword } from '../../../core/utils/password-confirm';
 import { trialPlanFields } from '../../../core/utils/plan-limits';
+import { nepalToday } from '../../../core/utils/bills-due';
 import { NotificationServiceImpl } from './notification.service.impl';
 
 // Every role a company can have besides SUPER_ADMIN (who never belongs to a
@@ -167,7 +168,7 @@ export class CompanyServiceImpl {
     'name', 'abbreviation', 'address', 'phone', 'email', 'panVat', 'registrationNumber', 'logoUrl',
     // The fiscal year is Nepal's (Shrawan–Asar) everywhere, and the business
     // type picks the product and its price list: neither is the admin's to edit.
-    'currency', 'defaultUnitType', 'isVatRegistered', 'vatSubmissionFreq',
+    'currency', 'defaultUnitType', 'isVatRegistered', 'vatSubmissionFreq', 'irdBillingApprovalNumber', 'irdBillingApprovalDate',
     'autoFeeBilling', 'autoInvoiceRelease', 'autoPayroll', 'autoReconciliation', 'autoLibraryReminders', 'autoPaymentProofReminders',
   ];
 
@@ -469,4 +470,33 @@ function assertCompanyDetails(data: Record<string, unknown>) {
   if (data.panVat && !/^\d{9}$/.test(String(data.panVat))) throw new BadRequestException('PAN / VAT number must be 9 digits');
   if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(data.email))) throw new BadRequestException('Enter a valid email address');
   for (const k of ['panVat', 'email', 'phone'] as const) if (data[k] === '') data[k] = null;
+  assertVatSettings(data);
+}
+
+// VAT filing (monthly, or four-monthly when IRD allows it) and the IRD
+// approval to issue electronic bills (number and date, printed on bills).
+function assertVatSettings(data: Record<string, unknown>) {
+  if (data.vatSubmissionFreq === '') data.vatSubmissionFreq = null;
+  if (data.vatSubmissionFreq != null && !['MONTHLY', 'TRIMESTERLY'].includes(String(data.vatSubmissionFreq))) {
+    throw new BadRequestException('VAT filing must be MONTHLY or TRIMESTERLY');
+  }
+  if (data.irdBillingApprovalNumber !== undefined) {
+    if (data.irdBillingApprovalNumber !== null && typeof data.irdBillingApprovalNumber !== 'string') throw new BadRequestException('IRD approval number must be text');
+    const n = typeof data.irdBillingApprovalNumber === 'string' ? data.irdBillingApprovalNumber.trim() : null;
+    if (n && n.length > 60) throw new BadRequestException('IRD approval number is too long (60 characters at most)');
+    data.irdBillingApprovalNumber = n || null;
+  }
+  if (data.irdBillingApprovalDate !== undefined) {
+    const v = data.irdBillingApprovalDate;
+    if (v === null || v === '') data.irdBillingApprovalDate = null;
+    else {
+      const day = typeof v === 'string' ? v.slice(0, 10) : '';
+      const d = new Date(`${day}T00:00:00Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== day) {
+        throw new BadRequestException('IRD approval date must be a date (YYYY-MM-DD)');
+      }
+      if (day > nepalToday()) throw new BadRequestException('IRD approval date cannot be in the future');
+      data.irdBillingApprovalDate = d;
+    }
+  }
 }

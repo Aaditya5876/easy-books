@@ -41,6 +41,8 @@ import { PaymentProofLinks } from '@/components/shared/PaymentProof';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 import { nepalToday } from '@/lib/nepalToday';
+import { billVatPreview } from '@/lib/bills';
+import VatExemptLine, { VatExemptSummary } from '@/components/shared/VatExemptLine';
 // Status = ACTIVE / CONVERTED (billed) / EXPIRED; remark = where the work stands.
 // These are the backend's values — the page used to send its own
 // (pending/sent/accepted…), which the API rejected.
@@ -190,6 +192,7 @@ export default function Quotations() {
       unit: inv.unit || next[index].unit,
       unit_price: price,
       total: (Number(next[index].quantity) || 0) * price,
+      vat_exempt: !!inv.vat_exempt, // the stock item's VAT setting (changeable on the line)
     };
     return next;
   }
@@ -422,13 +425,14 @@ export default function Quotations() {
 
   const totalLabor = form.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0);
   const itemsSubtotal = form.items.reduce((sum, i) => sum + (i.total || 0), 0);
-  const subtotal = itemsSubtotal + totalLabor;
-  const vatAmount = form.is_vat ? subtotal * 0.13 : 0;
+  // 13% on the taxable lines + labour; VAT-exempt lines carry none.
+  const vatSplit = billVatPreview(form.items, form.items.map((i) => i.total || 0), totalLabor, form.is_vat);
+  const vatAmount = vatSplit.vat;
 
   const editTotalLabor = editQuotation ? editQuotation.labor_items.reduce((s, li) => s + (Number(li.amount) || 0), 0) : 0;
   const editItemsSubtotal = editQuotation ? editQuotation.items.reduce((sum, i) => sum + (i.total || 0), 0) : 0;
-  const editSubtotal = editItemsSubtotal + editTotalLabor;
-  const editVatAmount = editQuotation?.is_vat ? editSubtotal * 0.13 : 0;
+  const editVatSplit = editQuotation ? billVatPreview(editQuotation.items, editQuotation.items.map((i) => i.total || 0), editTotalLabor, editQuotation.is_vat) : { vat: 0, exempt: 0 };
+  const editVatAmount = editVatSplit.vat;
 
   const columns = [
     { key: 'task_id', label: t('workflow.jobColumn', { defaultValue: 'Job' }), render: (row) => <TaskBadge tasks={workflowTasks} taskId={row.task_id} /> },
@@ -535,7 +539,7 @@ export default function Quotations() {
   // Called as a plain function, not used as <DialogBody />: a component made
   // inside the page is a new component on every render, so React rebuilt the
   // whole form on each keystroke and the box being typed in lost focus.
-  function renderDialogBody({ data, setData, onClientSelect, items, onUpdateItem, onPickStock, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat }) {
+  function renderDialogBody({ data, setData, onClientSelect, items, onUpdateItem, onPickStock, onAddItem, onRemoveItem, laborItems, onUpdateLabor, onAddLabor, onRemoveLabor, calcSubtotal, calcLabor, calcVat, calcExempt = 0 }) {
     const lines = missingLines(items, laborItems);
     const noClient = req.invalid('client', !data.client_name?.trim());
     const noDate = req.invalid('date', !data.date_ad);
@@ -696,6 +700,7 @@ export default function Quotations() {
                   <div style={{ width: 110 }}>
                     {idx === 0 && <Label className="text-xs">{t('quotations.total', { defaultValue: 'Total' })}</Label>}
                     <Input value={`NPR ${(item.total || 0).toLocaleString()}`} disabled className="font-mono" />
+                    {data.is_vat && <VatExemptLine checked={item.vat_exempt} onChange={(v) => onUpdateItem(idx, 'vat_exempt', v)} />}
                   </div>
                   <Button size="icon" variant="ghost" onClick={() => onRemoveItem(idx)} disabled={items.length <= 1}>
                     <Trash2 className="w-4 h-4 text-muted-foreground" />
@@ -750,6 +755,7 @@ export default function Quotations() {
                 <span className="font-mono">NPR {calcVat.toLocaleString()}</span>
               </div>
             )}
+            {data.is_vat && <VatExemptSummary exempt={calcExempt} />}
             <div className="flex justify-between font-bold border-t pt-2">
               <span>{t('quotations.total', { defaultValue: 'Total' })}</span>
               <span className="font-mono">NPR {(calcSubtotal + calcLabor + calcVat).toLocaleString()}</span>
@@ -850,6 +856,7 @@ export default function Quotations() {
             calcSubtotal: itemsSubtotal,
             calcLabor: totalLabor,
             calcVat: vatAmount,
+            calcExempt: vatSplit.exempt,
           })}
 
           <DialogFooter>
@@ -885,6 +892,7 @@ export default function Quotations() {
               calcSubtotal: editItemsSubtotal,
               calcLabor: editTotalLabor,
               calcVat: editVatAmount,
+              calcExempt: editVatSplit.exempt,
           })}
 
           <DialogFooter>

@@ -186,6 +186,9 @@ enum NotificationType {
   // GeoInfosys support access: a session opened in the client's data (to its
   // ADMINs), a client allowing access (to SUPER_ADMINs), a login reset.
   SUPPORT_ACCESS
+  // Nightly: a purchase bill's input VAT credit is near its 180-day claim
+  // deadline (VAT Act s.17(9)), or was lost and reversed.
+  VAT_CREDIT
 }
 
 // ─── Models ──────────────────────────────────────────────────────────────────
@@ -271,6 +274,9 @@ model Company {
   defaultUnitType                String? // "pcs", "meter", "tablet", "strip", "bottle", etc.
   isVatRegistered                Boolean   @default(false)
   vatSubmissionFreq              String? // "MONTHLY" | "TRIMESTERLY"
+  // IRD approval to issue electronic bills (Finance Ordinance 2083): printed on bills.
+  irdBillingApprovalNumber       String?
+  irdBillingApprovalDate         DateTime?
   isActive                       Boolean   @default(true)
   // Automatic, time-based access gate — distinct from isActive (the manual
   // suspend switch). Null = no expiry (legacy/unrestricted). Once past, this
@@ -1076,6 +1082,11 @@ model InventoryItem {
   unitPurchasePrice      Decimal   @default(0) @db.Decimal(12, 2) // last purchase price
   unitSellingPrice       Decimal   @default(0) @db.Decimal(12, 2)
   defaultDiscountPercent Decimal   @default(0) @db.Decimal(5, 2)
+  // VAT-exempt goods / services (VAT Act Schedule 1): bill lines with this
+  // item carry no VAT unless changed on the line.
+  vatExempt              Boolean   @default(false)
+  // Harmonized System code, printed on bill lines (IRD invoice notice).
+  hsCode                 String?
   stockLocation          String?
   lowStockThreshold      Decimal   @default(0) @db.Decimal(12, 3)
   agingDays              Int?
@@ -1120,8 +1131,13 @@ model Client {
   // Amount this client already owed us before they were added (posted as
   // Dr Accounts Receivable / Cr Opening Balance Equity, referenceType OPENING_BALANCE).
   openingBalance Decimal      @default(0) @db.Decimal(14, 2)
-  // Immediate | NET-15 | NET-30 | NET-45 | NET-60 — days to pay a bill.
+  // Immediate | NET-15 … NET-180 | CUSTOM — days to pay a bill.
   paymentTerms   String?
+  // CUSTOM terms: the days agreed (1–3650); null for the fixed terms.
+  creditDays          Int?
+  // Date of the written credit agreement. Signed on or before a bill's date,
+  // it lets the VAT credit on that bill wait past 180 days (VAT Act s.17(9)).
+  creditAgreementDate DateTime?
   // Most that may be owed at once.
   creditLimit    Decimal?     @db.Decimal(14, 2)
   notes          String?
@@ -1157,8 +1173,13 @@ model Vendor {
   // Amount we already owed this vendor before they were added (posted as
   // Dr Opening Balance Equity / Cr Accounts Payable, referenceType OPENING_BALANCE).
   openingBalance Decimal   @default(0) @db.Decimal(14, 2)
-  // Immediate | NET-15 | NET-30 | NET-45 | NET-60 — days to pay a bill.
+  // Immediate | NET-15 … NET-180 | CUSTOM — days to pay a bill.
   paymentTerms   String?
+  // CUSTOM terms: the days agreed (1–3650); null for the fixed terms.
+  creditDays          Int?
+  // Date of the written credit agreement. Signed on or before a bill's date,
+  // it lets the VAT credit on that bill wait past 180 days (VAT Act s.17(9)).
+  creditAgreementDate DateTime?
   // Most that may be owed at once.
   creditLimit    Decimal?  @db.Decimal(14, 2)
   notes          String?
@@ -1197,6 +1218,10 @@ model SalesOrder {
   isVat                   Boolean       @default(false)
   subtotal                Decimal       @db.Decimal(14, 2)
   vatAmount               Decimal       @default(0) @db.Decimal(12, 2)
+  // A VAT bill's split (VAT register): amount VAT is charged on, and VAT-
+  // exempt lines. Null on a non-VAT bill and on bills saved before the split.
+  taxableAmount           Decimal?      @db.Decimal(14, 2)
+  exemptAmount            Decimal?      @db.Decimal(14, 2)
   totalAmount             Decimal       @db.Decimal(14, 2)
   paidAmount              Decimal       @default(0) @db.Decimal(14, 2)
   // TDS (tax deducted at source) on this bill, % of the amount before VAT.
@@ -1231,6 +1256,16 @@ model SalesOrder {
   exportCountry           String?
   exportDeclarationNumber String?
   exportDeclarationDate   DateTime?
+  // Cancelled (VAT Act s.29: an issued bill is never deleted or altered): it
+  // stays on record with status CANCELLED, why, who and when; the ledger got
+  // reversing entries dated the cancel day (SALES_ORDER_CANCEL). deletedAt is
+  // set too, so every "live bills" query leaves it out; it is not in the
+  // Recycle Bin (that holds only bills deleted before cancelling existed).
+  cancelledAt             DateTime?
+  cancelReason            String?
+  cancelledBy             String?
+  // Times the bill was printed: 1 = the original, more = numbered copies (IRD invoice notice).
+  printCount              Int           @default(0)
   deletedAt               DateTime?
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
@@ -1260,6 +1295,13 @@ model SalesOrderItem {
   discountPercent  Decimal        @default(0) @db.Decimal(5, 2)
   discountAmount   Decimal        @default(0) @db.Decimal(12, 2)
   lineTotal        Decimal        @db.Decimal(14, 2)
+  // VAT-exempt line (Schedule 1): no VAT on it even on a VAT bill.
+  vatExempt        Boolean        @default(false)
+  // GOODS / SERVICE: an export billed in NPR charges 13% on its services
+  // (Finance Ordinance 2083). Null on lines saved before it was kept.
+  lineType         String?
+  // The stock item's HS code when the bill was made (printed on the line).
+  hsCode           String?
   // Export: the unit price in the invoice's currency (unitPrice is NPR).
   foreignUnitPrice Decimal?       @db.Decimal(14, 4)
 
@@ -1289,6 +1331,9 @@ model PurchaseOrder {
   isVat                    Boolean       @default(false)
   subtotal                 Decimal       @db.Decimal(14, 2)
   vatAmount                Decimal       @default(0) @db.Decimal(12, 2)
+  // A VAT bill's split: see SalesOrder.taxableAmount.
+  taxableAmount            Decimal?      @db.Decimal(14, 2)
+  exemptAmount             Decimal?      @db.Decimal(14, 2)
   totalAmount              Decimal       @db.Decimal(14, 2)
   paidAmount               Decimal       @default(0) @db.Decimal(14, 2)
   // TDS (tax deducted at source) on this bill, % of the amount before VAT.
@@ -1334,6 +1379,18 @@ model PurchaseOrder {
   vendorBillNumber         String?
   orderedBy                String?
   notes                    String?
+  // Cancelled: see SalesOrder.cancelledAt (reversal entries: PURCHASE_ORDER_CANCEL).
+  cancelledAt              DateTime?
+  cancelReason             String?
+  cancelledBy              String?
+  // 180-day input VAT rule (VAT Act s.17(9), from 2026-12-09): unpaid by this
+  // date, the bill's VAT credit is lost. Null = not covered (no VAT, older bill).
+  vatCreditDeadline        DateTime?
+  // Lost credit taken back (Dr VAT Credit Lost / Cr VAT Receivable, INPUT_VAT_REVERSAL).
+  vatCreditReversedAt      DateTime?
+  vatCreditReversedAmount  Decimal       @default(0) @db.Decimal(12, 2)
+  // Last deadline reminder sent: 30 / 15 / 7 (days before); null = none yet.
+  vatCreditReminder        String?
   deletedAt                DateTime?
   createdAt                DateTime      @default(now())
   updatedAt                DateTime      @updatedAt
@@ -1346,6 +1403,7 @@ model PurchaseOrder {
   @@index([taskId])
   @@index([vendorId])
   @@index([companyId, dateAd])
+  @@index([companyId, vatCreditDeadline])
   @@map("purchase_orders")
 }
 
@@ -1362,6 +1420,8 @@ model PurchaseOrderItem {
   discountPercent  Decimal        @default(0) @db.Decimal(5, 2)
   discountAmount   Decimal        @default(0) @db.Decimal(12, 2)
   lineTotal        Decimal        @db.Decimal(14, 2)
+  // VAT-exempt line (Schedule 1): no VAT on it even on a VAT bill.
+  vatExempt        Boolean        @default(false)
   // Import: the unit price in the supplier's currency (unitPrice is NPR), and
   // the cost per unit once duty, freight, insurance and fees are shared in.
   foreignUnitPrice Decimal?       @db.Decimal(14, 4)
@@ -1466,11 +1526,19 @@ model CreditNote {
   // items = returned lines [{orderItemId, inventoryItemId, description, quantity, unitPrice, amount}]
   // (an empty list = an amount-only note; null = an old note made before this).
   vatAmount        Decimal          @default(0) @db.Decimal(14, 2)
+  // Part of the amount that was VAT-exempt goods (no VAT on it).
+  exemptAmount     Decimal          @default(0) @db.Decimal(14, 2)
   items            Json?
   // Money given back on the spot (bill was already paid): CASH or a bank method.
   refundAmount     Decimal          @default(0) @db.Decimal(14, 2)
   refundMethod     String?
+  // Returned after the bill's credit term with the VAT kept on the bill: the
+  // note covers the amount before VAT only (vatAmount 0); the VAT stays owed.
+  vatRetained      Boolean          @default(false)
   status           CreditNoteStatus @default(OPEN)
+  // Cancelled: kept, with why and when; reversal entries dated that day (CREDIT_NOTE_CANCEL).
+  cancelledAt      DateTime?
+  cancelReason     String?
   notes            String?
   createdAt        DateTime         @default(now())
   updatedAt        DateTime         @updatedAt
@@ -1496,11 +1564,19 @@ model DebitNote {
   // items = returned lines [{orderItemId, inventoryItemId, description, quantity, unitPrice, amount}]
   // (an empty list = an amount-only note; null = an old note made before this).
   vatAmount       Decimal          @default(0) @db.Decimal(14, 2)
+  // Part of the amount that was VAT-exempt goods (no VAT on it).
+  exemptAmount    Decimal          @default(0) @db.Decimal(14, 2)
   items           Json?
   // Money given back on the spot (bill was already paid): CASH or a bank method.
   refundAmount    Decimal          @default(0) @db.Decimal(14, 2)
   refundMethod    String?
+  // Returned after the bill's credit term with the VAT kept on the bill: the
+  // note covers the amount before VAT only (vatAmount 0); the VAT stays owed.
+  vatRetained     Boolean          @default(false)
   status          CreditNoteStatus @default(OPEN)
+  // Cancelled: kept, with why and when; reversal entries dated that day (DEBIT_NOTE_CANCEL).
+  cancelledAt      DateTime?
+  cancelReason     String?
   notes           String?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt

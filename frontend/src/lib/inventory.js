@@ -43,6 +43,8 @@ export const updateFormFrom = (item) => ({
   expiry_date: item.expiry_date ? String(item.expiry_date).slice(0, 10) : '',
   expiry_alert_days: item.expiry_alert_days ?? '',
   custom_fields: item.custom_fields || {},
+  vat_exempt: !!item.vat_exempt,
+  hs_code: item.hs_code || '',
 });
 
 // Why the Update dialog can't save yet ('' = fine).
@@ -69,6 +71,8 @@ export const updatePayload = (form, { location = true } = {}) => {
     unit_purchase_price: num(form.unit_purchase_price),
     unit_selling_price: num(form.unit_selling_price),
     image_url: form.image_url || '',
+    vat_exempt: !!form.vat_exempt, // VAT-exempt goods (Schedule 1)
+    hs_code: text(form.hs_code), // printed on bill lines; '' clears it
   };
   if (location) p.stock_location = text(form.stock_location);
   const aging = Math.floor(num(form.aging_days));

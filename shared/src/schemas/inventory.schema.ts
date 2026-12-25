@@ -19,6 +19,10 @@ export const CreateInventoryItemSchema = z.object({
   unitPurchasePrice: z.number().nonnegative().default(0),
   unitSellingPrice: z.number().nonnegative().default(0),
   defaultDiscountPercent: z.number().min(0).max(100).default(0),
+  // VAT-exempt goods / services (VAT Act Schedule 1): no VAT on its bill lines.
+  vatExempt: z.boolean().default(false),
+  // Harmonized System code (e.g. 0902.30), printed on bill lines; '' = none.
+  hsCode: z.string().trim().max(20).regex(/^[0-9.]*$/, 'HS code: digits and dots only (e.g. 0902.30)').transform((v) => v || null).optional().nullable(),
   stockLocation: z.string().optional(),
   lowStockThreshold: z.number().nonnegative().default(0),
   agingDays: z.number().int().positive().optional(),

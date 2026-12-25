@@ -91,7 +91,7 @@ describe('Attachments everywhere', () => {
       expect(all[0].documentUrl).toBeNull();
     });
 
-    it('To Sale: Memo says Billed and the files go to the new bill in Sales Bills; deleting the bill puts it back to Quoted, restoring to Billed', async () => {
+    it('To Sale: Memo says Billed and the files go to the new bill in Sales Bills; cancelling the bill puts the quotation back to Quoted (the bill keeps its files)', async () => {
       const f1 = file();
       const q = await quote({ attachments: [f1] });
       const sale = await ok(admin.post(`/api/v1/quotations/${q.id}/convert`, {}));
@@ -100,12 +100,8 @@ describe('Attachments everywhere', () => {
       expect(billMemo).toMatchObject({ category: 'sales_bill', linkedReference: sale.invoiceNumber, attachments: [f1] });
       expect((await ok(admin.get('/api/v1/sales'))).find((b: any) => b.id === sale.id).billFiles).toEqual([f1]);
 
-      await ok(admin.del(`/api/v1/sales/${sale.id}`));
+      await ok(admin.post(`/api/v1/sales/${sale.id}/cancel`, { reason: 'Customer changed the order' }));
       expect((await memos(q.id))[0].status).toBe('Quoted');
-      expect(await memos(sale.id)).toHaveLength(0);
-
-      await ok(admin.post('/api/v1/recycle-bin/restore', { id: sale.id, type: 'sales', companyId }));
-      expect((await memos(q.id))[0].status).toBe('Billed');
       expect(await memos(sale.id)).toHaveLength(1);
     });
 

@@ -8,7 +8,7 @@ import { nepalDay } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
 
-const SYSTEM_ACCOUNTS = {
+export const SYSTEM_ACCOUNTS = {
   SALES_REVENUE: 'Sales Revenue',
   SALES_RETURNS: 'Sales Returns',
   ACCOUNTS_RECEIVABLE: 'Accounts Receivable',
@@ -17,6 +17,8 @@ const SYSTEM_ACCOUNTS = {
   ACCOUNTS_PAYABLE: 'Accounts Payable',
   VAT_PAYABLE: 'VAT Payable',
   VAT_RECEIVABLE: 'VAT Receivable',
+  // Input VAT that can no longer be claimed (180-day rule, VAT Act s.17(9)): a cost.
+  VAT_CREDIT_LOST: 'VAT Credit Lost',
   SALARY_EXPENSE: 'Salary Expense',
   SSF_EXPENSE: 'SSF Expense',
   SSF_PAYABLE: 'SSF Payable',
@@ -778,6 +780,31 @@ export class LedgerPostingService {
     await this.postLines(tx, companyId, {
       date, description, referenceType: 'PAYMENT_VOID', referenceId: paymentId,
       lines: entries.map((e) => ({ account: e.account.accountName, type: e.account.accountType, accountId: e.accountId, debit: Number(e.credit), credit: Number(e.debit) })),
+    });
+  }
+
+  // A cancelled bill or note (VAT Act s.29: never deleted or altered): its
+  // entries stay where they are, and the exact opposite of each is booked on
+  // the cancel day under `${referenceType}_CANCEL` (same id). A VAT period
+  // already filed is never rewritten; the ledger shows the document and its
+  // cancellation. Refuses to run twice for the same document.
+  async reverseAsOfTx(tx: Tx, companyId: string, referenceType: string, referenceId: string, date: Date, description: string) {
+    const cancelType = `${referenceType}_CANCEL`;
+    if (await tx.ledgerEntry.count({ where: { companyId, referenceType: cancelType, referenceId } })) {
+      throw new BadRequestException('This document is already cancelled in the ledger');
+    }
+    const entries = await tx.ledgerEntry.findMany({
+      where: { companyId, referenceType, referenceId },
+      include: { account: { select: { accountName: true, accountType: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!entries.length) return;
+    await this.postLines(tx, companyId, {
+      date, description, referenceType: cancelType, referenceId,
+      lines: entries.map((e) => ({
+        account: e.account.accountName, type: e.account.accountType, accountId: e.accountId,
+        debit: Number(e.credit), credit: Number(e.debit), description: `Cancelled — ${e.description}`,
+      })),
     });
   }
 

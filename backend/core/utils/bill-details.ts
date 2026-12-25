@@ -28,11 +28,13 @@ export const parseVendorBillNumber = (raw: unknown) => text(raw, "Vendor's bill 
 export const parseOrderedBy = (raw: unknown) => text(raw, 'Ordered by', 100);
 
 // An udharo / part-paid bill with no due date takes one from the party's
-// payment terms (NET-30 = bill date + 30 days). A typed due date, a bill paid
-// in full, or a party without terms keeps what it has.
-export function dueDateFromTerms(dueDate: Date | null, payNowType: string, billDate: Date, terms: string | null | undefined): Date | null {
+// payment terms (NET-30 = bill date + 30 days; CUSTOM = the agreed days). A
+// typed due date, a bill paid in full, or a party without terms keeps what it has.
+export function dueDateFromTerms(
+  dueDate: Date | null, payNowType: string, billDate: Date, terms: string | null | undefined, creditDays?: number | null,
+): Date | null {
   if (dueDate || payNowType === 'FULL') return dueDate;
-  const days = paymentTermsDays(terms);
+  const days = paymentTermsDays(terms, creditDays);
   if (!days) return null;
   const d = new Date(`${billDate.toISOString().slice(0, 10)}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);

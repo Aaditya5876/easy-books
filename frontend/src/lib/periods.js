@@ -67,5 +67,36 @@ export function monthsOfFiscalYear(label) {
   return out;
 }
 
+// Four-monthly (chaumasik) VAT filing — VAT Act s.19, as allowed by the
+// Finance Act 2083: Shrawan–Kartik, Mangsir–Falgun, Chaitra–Ashadh.
+// Key: '<fiscal year>-<1|2|3>'.
+const FOUR_MONTH_STARTS = [4, 8, 12];
+
+export function fourMonthPeriodOf(bs) {
+  const m = Number(bs.split('-')[1]);
+  const n = m >= 4 && m <= 7 ? 1 : m >= 8 && m <= 11 ? 2 : 3;
+  return `${fiscalYearOfBs(bs)}-${n}`;
+}
+
+// The fiscal year's periods that have started, oldest first.
+export function fourMonthPeriods(label) {
+  const start = Number(label.split('-')[0]);
+  const current = todayBs().slice(0, 7);
+  const out = [];
+  FOUR_MONTH_STARTS.forEach((m, i) => {
+    const first = `${start}-${String(m).padStart(2, '0')}`;
+    if (first > current) return;
+    const nextStart = i < 2 ? `${start}-${String(FOUR_MONTH_STARTS[i + 1]).padStart(2, '0')}-01` : `${start + 1}-04-01`;
+    const lastMonth = ((m + 2) % 12) + 1;
+    out.push({
+      key: `${label}-${i + 1}`,
+      from: bsDayToAd(`${first}-01`),
+      to: dayBefore(bsDayToAd(nextStart)),
+      months: [BS_MONTHS[m - 1], BS_MONTHS[lastMonth - 1]],
+    });
+  });
+  return out;
+}
+
 // A period's dates never run past today.
 export const capToToday = (p) => ({ from: p.from, to: p.to > todayAd() ? todayAd() : p.to });

@@ -41,6 +41,7 @@ const CATEGORY_BY_TYPE: Partial<Record<NotificationType, PreferenceCategory>> = 
   BILL_DUE: 'reminders',
   // Settings → Notifications → Transaction Alerts promises expiring bank guarantees.
   BANK_GUARANTEE_EXPIRING: 'transactions',
+  // VAT_CREDIT (180-day VAT rule) is left out on purpose: a legal deadline always sends.
 };
 
 @Injectable()

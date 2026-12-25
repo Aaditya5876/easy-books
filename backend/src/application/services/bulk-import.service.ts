@@ -24,6 +24,9 @@ const dateOrNull = (v: any): Date | null => {
   return isNaN(d.getTime()) ? null : d;
 };
 
+// Yes / No columns: yes, y, true, 1, exempt → true; anything else → false.
+const yes = (v: any): boolean => /^(yes|y|true|1|exempt|हो)$/i.test(String(v ?? '').trim());
+
 const str = (v: any): string | undefined => {
   const s = String(v ?? '').trim();
   return s || undefined;
@@ -265,6 +268,7 @@ export class BulkImportService {
         unitSellingPrice: num(row.unitSellingPrice),
         stockLocation: str(row.stockLocation) ?? null,
         lowStockThreshold: num(row.lowStockThreshold),
+        vatExempt: yes(row.vatExempt),
       });
     });
 

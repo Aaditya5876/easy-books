@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals } from './bills';
+import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals, vatCreditState, canRetainVat, billVatPreview, returnVatPreview } from './bills';
 
 // Rs 10,000 + 13% VAT = 11,300; TDS 1.5% (on 10,000) = 150 kept back when paid.
 const tdsBill = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 150, tds_withheld: 0, paid_amount: 0 };
@@ -130,6 +130,12 @@ describe('payment terms and credit limit', () => {
     expect(dueFromTerms('2026-11-29', 'Immediate')).toBe('');
     expect(dueFromTerms('2026-11-29', null)).toBe('');
   });
+  it('dueFromTerms: NET-90 / NET-180, and custom terms use the agreed days', () => {
+    expect(dueFromTerms('2026-12-25', 'NET-90')).toBe('2027-03-25');
+    expect(dueFromTerms('2026-12-25', 'NET-180')).toBe('2027-06-23');
+    expect(dueFromTerms('2026-12-25', 'CUSTOM', 240)).toBe('2027-08-22');
+    expect(dueFromTerms('2026-12-25', 'CUSTOM', null)).toBe('');
+  });
   it('owedOnBill: what this bill leaves owing', () => {
     expect(owedOnBill({ mode: 'CREDIT' }, 11300)).toBe(11300);
     expect(owedOnBill({ mode: 'PARTIAL', amount: '5000' }, 11300)).toBe(6300);
@@ -186,5 +192,46 @@ describe('bank and cheque on a payment', () => {
     expect(validatePayNow({ mode: 'FULL', method: 'CHEQUE', reference: ' ' }, 100)).toBe('chequeNumberRequired');
     expect(validatePayment({ amount: '100', method: 'CHEQUE', date: '2026-12-01', reference: '' }, 100)).toBe('chequeNumberRequired');
     expect(validatePayment({ amount: '100', method: 'CHEQUE', date: '2026-12-01', reference: 'C1' }, 100)).toBeNull();
+  });
+});
+
+describe('vatCreditState (180-day VAT rule on a purchase bill)', () => {
+  const bill = (extra = {}) => ({ is_vat: true, total_amount: 1130, paid_amount: 0, tds_amount: 0, tds_withheld: 0, returned_amount: 0, vat_amount: 130, returned_vat: 0, vat_credit_deadline: '2027-06-07T00:00:00.000Z', ...extra });
+  it('days left until the deadline; soon within 30 days; lapsed after', () => {
+    expect(vatCreditState(bill(), '2027-01-01')).toMatchObject({ state: 'open', daysLeft: 157, deadline: '2027-06-07' });
+    expect(vatCreditState(bill(), '2027-05-08')).toMatchObject({ state: 'soon', daysLeft: 30 });
+    expect(vatCreditState(bill(), '2027-06-07')).toMatchObject({ state: 'soon', daysLeft: 0 });
+    expect(vatCreditState(bill(), '2027-06-08')).toMatchObject({ state: 'lapsed', daysLeft: -1 });
+  });
+  it('lost once reversed (even if paid later); nothing for a paid, cancelled or non-VAT bill', () => {
+    expect(vatCreditState(bill({ vat_credit_reversed_at: '2027-06-08T01:00:00Z', vat_credit_reversed_amount: 130, paid_amount: 1130 }), '2027-07-01')).toMatchObject({ state: 'lost', amount: 130 });
+    expect(vatCreditState(bill({ paid_amount: 1130 }), '2027-06-01')).toBeNull();
+    expect(vatCreditState(bill({ status: 'CANCELLED' }), '2027-06-01')).toBeNull();
+    expect(vatCreditState(bill({ vat_credit_deadline: null }), '2027-06-01')).toBeNull();
+  });
+});
+
+describe('canRetainVat ("keep VAT" on a late return)', () => {
+  it('a VAT bill once its credit term (due date) is over, or with no due date', () => {
+    expect(canRetainVat({ is_vat: true, due_date: '2027-01-10T00:00:00Z' }, '2027-01-10')).toEqual({ allowed: false, forced: false });
+    expect(canRetainVat({ is_vat: true, due_date: '2027-01-10T00:00:00Z' }, '2027-01-11')).toEqual({ allowed: true, forced: false });
+    expect(canRetainVat({ is_vat: true, due_date: null }, '2027-01-11')).toEqual({ allowed: true, forced: false });
+    expect(canRetainVat({ is_vat: false, due_date: null }, '2027-01-11')).toEqual({ allowed: false, forced: false });
+  });
+  it('forced on for a purchase whose VAT credit was already reversed', () => {
+    expect(canRetainVat({ is_vat: true, due_date: '2030-01-01T00:00:00Z', vat_credit_reversed_at: '2027-01-01T00:00:00Z' }, '2027-01-11')).toEqual({ allowed: true, forced: true });
+  });
+});
+
+describe('VAT-exempt lines in previews', () => {
+  it('bill: VAT on taxable lines + labour only', () => {
+    expect(billVatPreview([{}, { vat_exempt: true }], [1000, 500], 200, true)).toEqual({ taxable: 1200, exempt: 500, vat: 156, total: 1856 });
+    expect(billVatPreview([{}], [1000], 0, false).vat).toBe(0);
+  });
+  it('return: lines by their flag; amount by the taxable share; none when VAT is kept', () => {
+    expect(returnVatPreview({ isVat: true, lines: [{ amount: 100 }, { amount: 50, vatExempt: true }] })).toBe(13);
+    expect(returnVatPreview({ isVat: true, amount: 100, bill: { taxableAmount: 1200, exemptAmount: 500 } })).toBe(9.18);
+    expect(returnVatPreview({ isVat: true, amount: 100, bill: {} })).toBe(13);
+    expect(returnVatPreview({ isVat: true, retain: true, amount: 100 })).toBe(0);
   });
 });

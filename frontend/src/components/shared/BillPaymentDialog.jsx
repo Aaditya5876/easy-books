@@ -12,13 +12,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { formatDate } from '@/lib/utils';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validatePayment } from '@/lib/bills';
-import BillStatusBadge from './BillStatusBadge';
+import BillStatusBadge, { VatCreditDeadline } from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
 import { PaymentProofInput, PaymentProofLinks, proofUrls } from './PaymentProof';
 import { cn } from '@/lib/utils';
 import { chargeLabel, termsLabel } from './TradeFields';
 import { nepalToday } from '@/lib/nepalToday';
+import { askReason } from '@/lib/confirm';
 
 // Money is paid / received in Transactions (one place for all money). This
 // box shows the bill's payments; its old payment form is kept switched off —
@@ -31,13 +32,15 @@ const asRow = (b) => ({
   total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status,
   vat_amount: b?.vatAmount, tds_rate: b?.tdsRate, tds_amount: b?.tdsAmount, tds_withheld: b?.tdsWithheld,
   returned_amount: b?.returnedAmount, returned_vat: b?.returnedVat,
+  vat_credit_deadline: b?.vatCreditDeadline, vat_credit_reversed_at: b?.vatCreditReversedAt, vat_credit_reversed_amount: b?.vatCreditReversedAmount,
 });
 const npr = (n) => `NPR ${round2(n).toLocaleString()}`;
 
 // Opened from a Purchase / Sales row: the bill's Total / Paid / Due, every
 // payment made so far, and (while something is due) a form to record the next
 // one. kind: 'purchase' (Record Payment — we pay) | 'sales' (Receive Payment).
-export default function BillPaymentDialog({ kind, billId, open, onOpenChange, onSaved, canPay }) {
+// canCancel: ADMIN / ACCOUNTANT may cancel an unpaid bill (it is kept on record, VAT Act s.29).
+export default function BillPaymentDialog({ kind, billId, open, onOpenChange, onSaved, canPay, canCancel }) {
   const { t } = useTranslation();
   const isSale = kind === 'sales';
   const api = isSale ? salesApi : purchaseApi;
@@ -64,6 +67,34 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
   }, [open, billId]);
 
   const due = bill ? billDue(asRow(bill)) : 0;
+  // Only a bill nobody has paid and with no return yet (a paid one gets a credit / debit note).
+  const livePayments = (bill?.payments || []).filter((p) => !p.voidedAt);
+  const cancellable = !!bill && canCancel && String(bill.status) !== 'CANCELLED' && !bill.isFixedAsset
+    && livePayments.length === 0 && !(Number(bill.returnedAmount) > 0);
+
+  async function cancelBill() {
+    const number = isSale ? bill.invoiceNumber : bill.orderNumber;
+    const reason = await askReason({
+      title: t('bills.cancelTitle', { number, defaultValue: 'Cancel bill {{number}}?' }),
+      description: t('bills.cancelDescription', { defaultValue: 'A bill is never deleted (IRD rule). It stays on record marked Cancelled, its stock goes back, and the ledger is reversed today. Its number is not used again.' }),
+      reasonLabel: t('bills.cancelReason', { defaultValue: 'Why is it cancelled?' }),
+      confirmLabel: t('bills.cancelBill', { defaultValue: 'Cancel bill' }),
+      cancelLabel: t('common.back', { defaultValue: 'Back' }),
+      variant: 'destructive',
+    });
+    if (!reason) return;
+    setSaving(true);
+    try {
+      await api.cancel(bill.id, reason);
+      toast.success(t('bills.cancelled', { number, defaultValue: 'Bill {{number}} cancelled' }));
+      await load();
+      onSaved?.();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, t('bills.cancelFailed', { defaultValue: 'Could not cancel the bill' })));
+    } finally {
+      setSaving(false);
+    }
+  }
   // A foreign bill at a floating rate is paid in its currency at the day's rate:
   // it clears its share at the bill's rate; the rest is an exchange gain / loss.
   const floating = isFloating(bill);
@@ -158,7 +189,12 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
               </p>
             )}
             <TradeInfo t={t} bill={bill} isSale={isSale} />
-            <div className="flex justify-end"><BillStatusBadge bill={asRow(bill)} /></div>
+            <div className="flex flex-col items-end"><BillStatusBadge bill={asRow(bill)} />{!isSale && <VatCreditDeadline bill={asRow(bill)} />}</div>
+            {String(bill.status) === 'CANCELLED' && (
+              <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+                {t('bills.cancelledNote', { date: bill.cancelledAt ? formatDate(bill.cancelledAt) : '', reason: bill.cancelReason || '', defaultValue: 'Cancelled on {{date}}: {{reason}}. Kept on record; the ledger was reversed that day.' })}
+              </p>
+            )}
 
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">{t('bills.paymentHistory', { defaultValue: 'Payment history' })}</p>
@@ -284,6 +320,11 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
         )}
 
         <DialogFooter>
+          {cancellable && (
+            <Button variant="outline" className="mr-auto text-destructive" onClick={cancelBill} disabled={saving}>
+              {t('bills.cancelBill', { defaultValue: 'Cancel bill' })}
+            </Button>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('bills.close', { defaultValue: 'Close' })}</Button>
           {/* Paid / received in Transactions, with this bill ticked. */}
           {!PAY_HERE && bill && due > 0 && canPay && partyId && Number(bill.totalAmount) > 0 && String(bill.status) !== 'CANCELLED' && (

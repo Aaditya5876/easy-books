@@ -39,14 +39,14 @@ describe('Quotation documents and rules', () => {
     expect([p.quotationNumber, Number(p.totalAmount)]).toEqual([q.quotationNumber, 339]);
   });
 
-  it('Q2/Q3: the bill is dated today (Nepal); deleting it opens the quote again', async () => {
+  it('Q2/Q3: the bill is dated today (Nepal); cancelling it opens the quote again', async () => {
     const q = await ok(quote());
     const sale = await ok(admin.post(`/api/v1/quotations/${q.id}/convert`, {}));
     expect(sale.dateAd).toBe(`${today}T00:00:00.000Z`);
     const billed = await ctx.prisma.quotation.findUnique({ where: { id: q.id } });
     expect([billed!.status, billed!.remark, billed!.salesOrderId]).toEqual(['CONVERTED', 'BILLED', sale.id]);
 
-    await ok(admin.del(`/api/v1/sales/${sale.id}`));
+    await ok(admin.post(`/api/v1/sales/${sale.id}/cancel`, { reason: 'Customer changed the order' }));
     const back = await ctx.prisma.quotation.findUnique({ where: { id: q.id } });
     expect([back!.status, back!.remark, back!.salesOrderId]).toEqual(['ACTIVE', 'QUOTED', null]);
     const again = await ok(admin.post(`/api/v1/quotations/${q.id}/convert`, {}));
@@ -57,7 +57,7 @@ describe('Quotation documents and rules', () => {
     const q = await ok(quote());
     const sale = await ok(admin.post(`/api/v1/quotations/${q.id}/convert`, {}));
     await ctx.prisma.quotation.update({ where: { id: q.id }, data: { salesOrderId: null } });
-    await ok(admin.del(`/api/v1/sales/${sale.id}`));
+    await ok(admin.post(`/api/v1/sales/${sale.id}/cancel`, { reason: 'Wrong items' }));
     expect((await ctx.prisma.quotation.findUnique({ where: { id: q.id } }))!.status).toBe('ACTIVE');
   });
 

@@ -26,14 +26,17 @@ export class RecycleBinServiceImpl {
 
   async list(companyId: string) {
     const where = { companyId, deletedAt: { not: null } };
+    // Bills: only those deleted before cancelling existed. A cancelled bill is
+    // kept on record (Sales / Purchase, marked cancelled), never in the bin.
+    const billWhere = { ...where, status: { not: 'CANCELLED' as const } };
 
     const [clients, vendors, employees, inventory, sales, purchases, tasks, memos] = await Promise.all([
       this.prisma.client.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, name: true, email: true, phone: true, deletedAt: true } }),
       this.prisma.vendor.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, name: true, email: true, phone: true, deletedAt: true } }),
       this.prisma.employee.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, name: true, designation: true, department: true, deletedAt: true } }),
       this.prisma.inventoryItem.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, itemName: true, modelNo: true, brand: true, quantity: true, deletedAt: true } }),
-      this.prisma.salesOrder.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, invoiceNumber: true, clientName: true, totalAmount: true, dateAd: true, deletedAt: true } }),
-      this.prisma.purchaseOrder.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, orderNumber: true, vendorName: true, totalAmount: true, dateAd: true, deletedAt: true } }),
+      this.prisma.salesOrder.findMany({ where: billWhere, orderBy: { deletedAt: 'desc' }, select: { id: true, invoiceNumber: true, clientName: true, totalAmount: true, dateAd: true, deletedAt: true } }),
+      this.prisma.purchaseOrder.findMany({ where: billWhere, orderBy: { deletedAt: 'desc' }, select: { id: true, orderNumber: true, vendorName: true, totalAmount: true, dateAd: true, deletedAt: true } }),
       this.prisma.task.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, title: true, assignedTo: true, status: true, dueDate: true, deletedAt: true } }),
       this.prisma.memoDocument.findMany({ where, orderBy: { deletedAt: 'desc' }, select: { id: true, title: true, documentType: true, dateAd: true, deletedAt: true } }),
     ]);
@@ -68,18 +71,10 @@ export class RecycleBinServiceImpl {
       case 'inventory': return this.prisma.inventoryItem.delete({ where: { id } });
       case 'task':      return this.prisma.task.delete({ where: { id } });
       case 'memo':      return this.prisma.memoDocument.delete({ where: { id } });
-      case 'sales': {
-        const order = await this.prisma.salesOrder.findUnique({ where: { id }, include: { items: true } });
-        if (!order) throw new NotFoundException('Sales order not found');
-        await this.prisma.salesOrder.delete({ where: { id } });
-        return order;
-      }
-      case 'purchase': {
-        const order = await this.prisma.purchaseOrder.findUnique({ where: { id }, include: { items: true } });
-        if (!order) throw new NotFoundException('Purchase order not found');
-        await this.prisma.purchaseOrder.delete({ where: { id } });
-        return order;
-      }
+      // Bills are kept for IRD (VAT Act s.29): restorable, never deleted for good.
+      case 'sales':
+      case 'purchase':
+        throw new BadRequestException('Bills are kept on record for IRD — they can be restored, not deleted for good');
       default: throw new BadRequestException('Unknown item type');
     }
   }
@@ -92,8 +87,8 @@ export class RecycleBinServiceImpl {
       case 'vendor':    found = await this.prisma.vendor.findFirst({ where }); break;
       case 'employee':  found = await this.prisma.employee.findFirst({ where }); break;
       case 'inventory': found = await this.prisma.inventoryItem.findFirst({ where }); break;
-      case 'sales':     found = await this.prisma.salesOrder.findFirst({ where }); break;
-      case 'purchase':  found = await this.prisma.purchaseOrder.findFirst({ where }); break;
+      case 'sales':     found = await this.prisma.salesOrder.findFirst({ where: { ...where, status: { not: 'CANCELLED' } } }); break;
+      case 'purchase':  found = await this.prisma.purchaseOrder.findFirst({ where: { ...where, status: { not: 'CANCELLED' } } }); break;
       case 'task':      found = await this.prisma.task.findFirst({ where }); break;
       case 'memo':      found = await this.prisma.memoDocument.findFirst({ where }); break;
     }
@@ -107,8 +102,6 @@ export class RecycleBinServiceImpl {
       this.prisma.vendor.deleteMany({ where }),
       this.prisma.employee.deleteMany({ where }),
       this.prisma.inventoryItem.deleteMany({ where }),
-      this.prisma.salesOrder.deleteMany({ where }),
-      this.prisma.purchaseOrder.deleteMany({ where }),
       this.prisma.task.deleteMany({ where }),
       this.prisma.memoDocument.deleteMany({ where }),
     ]);
@@ -131,6 +124,10 @@ export class RecycleBinServiceImpl {
   }
 
   async deleteMany(companyId: string, items: RecycleBinRef[]) {
+    // All or nothing: a bill in the list (kept for IRD) refuses the whole request up front.
+    if (items.some((i) => i.type === 'sales' || i.type === 'purchase')) {
+      throw new BadRequestException('Bills are kept on record for IRD — they can be restored, not deleted for good');
+    }
     for (const { id, type } of items) await this.permanentDelete(id, type, companyId);
     return { count: items.length };
   }
@@ -151,9 +148,11 @@ export class RecycleBinServiceImpl {
     ]);
     let count = counts.reduce((s, c) => s + c.count, 0);
     const skipped: { type: RecycleBinItemType; id: string; number: string; reason: string }[] = [];
+    // Cancelled bills are never in the bin (kept on record as cancelled).
+    const billWhere = { ...where, status: { not: 'CANCELLED' as const } };
     const bills = [
-      ...(await this.prisma.purchaseOrder.findMany({ where, select: { id: true, orderNumber: true }, orderBy: { dateAd: 'asc' } })).map((b) => ({ type: 'purchase' as const, id: b.id, number: b.orderNumber })),
-      ...(await this.prisma.salesOrder.findMany({ where, select: { id: true, invoiceNumber: true }, orderBy: { dateAd: 'asc' } })).map((b) => ({ type: 'sales' as const, id: b.id, number: b.invoiceNumber })),
+      ...(await this.prisma.purchaseOrder.findMany({ where: billWhere, select: { id: true, orderNumber: true }, orderBy: { dateAd: 'asc' } })).map((b) => ({ type: 'purchase' as const, id: b.id, number: b.orderNumber })),
+      ...(await this.prisma.salesOrder.findMany({ where: billWhere, select: { id: true, invoiceNumber: true }, orderBy: { dateAd: 'asc' } })).map((b) => ({ type: 'sales' as const, id: b.id, number: b.invoiceNumber })),
     ];
     for (const b of bills) {
       try {
@@ -259,8 +258,6 @@ export async function purgeRecycleBin(prisma: PrismaService, companyId: string, 
     prisma.vendor.deleteMany({ where }),
     prisma.employee.deleteMany({ where }),
     prisma.inventoryItem.deleteMany({ where }),
-    prisma.salesOrder.deleteMany({ where }),
-    prisma.purchaseOrder.deleteMany({ where }),
     prisma.task.deleteMany({ where }),
     prisma.memoDocument.deleteMany({ where }),
   ]);

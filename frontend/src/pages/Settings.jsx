@@ -42,6 +42,8 @@ import {
   Search, ChevronRight, ChevronDown, UserCircle, CreditCard, Tags
 } from 'lucide-react';
 
+// Recycle Bin types kept for IRD (VAT Act s.29): restorable, never deleted for good.
+const BIN_KEPT_TYPES = ['sales', 'purchase'];
 const SIDEBAR_PALETTE = ['#1e293b', '#1e3a5f', '#14532d', '#4c1d95', '#881337', '#7c2d12'];
 const TOPBAR_PALETTE = ['#ffffff', '#f8fafc', '#eff6ff', '#f0fdf4', '#0f172a', '#1d4ed8'];
 const FONT_SIZES = [
@@ -1228,8 +1230,14 @@ export default function Settings() {
     loadBinItems();
   }
   async function deleteSelected() {
-    if (!confirm(t('settings.confirmDeleteSelected', { defaultValue: 'Permanently delete {{n}} selected item(s)? This cannot be undone.', n: binSelectedItems.length }))) return;
-    await recycleBinApi.deleteMany(activeCompanyId, binSelectedItems);
+    // Bills are kept for IRD: they are left out of a permanent delete.
+    const deletable = binSelectedItems.filter((i) => !BIN_KEPT_TYPES.includes(i.type));
+    if (!deletable.length) {
+      toast.error(t('settings.billsKept', { defaultValue: 'Bills are kept on record for IRD — they can be restored, not deleted for good.' }));
+      return;
+    }
+    if (!confirm(t('settings.confirmDeleteSelected', { defaultValue: 'Permanently delete {{n}} selected item(s)? This cannot be undone.', n: deletable.length }))) return;
+    try { await recycleBinApi.deleteMany(activeCompanyId, deletable); } catch (err) { toast.error(binError(err)); }
     loadBinItems();
   }
   async function restoreAllBin() {
@@ -2643,7 +2651,7 @@ export default function Settings() {
                 <div className="bg-destructive/10 border border-destructive/30 rounded-xl p-4 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 text-destructive" />
-                    <span className="text-sm font-medium">{t('settings.confirmEmptyBinMessage', { defaultValue: 'Permanently delete ALL items in the bin?' })}</span>
+                    <span className="text-sm font-medium">{t('settings.confirmEmptyBinMessageBills', { defaultValue: 'Permanently delete ALL items in the bin? Bills stay (kept on record for IRD).' })}</span>
                   </div>
                   <div className="flex gap-2">
                     <Button variant="outline" size="sm" onClick={() => setBinConfirmEmpty(false)}>{t('settings.cancel', { defaultValue: 'Cancel' })}</Button>
@@ -2729,14 +2737,17 @@ export default function Settings() {
                               >
                                 <RotateCcw className="w-3 h-3" />{t('settings.restore', { defaultValue: 'Restore' })}
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => permanentDeleteItem(item.id, section.type)}
-                                className="h-7 text-xs text-destructive hover:text-destructive"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </Button>
+                              {/* Bills are kept for IRD (VAT Act s.29): restore only, never deleted for good. */}
+                              {!BIN_KEPT_TYPES.includes(section.type) && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => permanentDeleteItem(item.id, section.type)}
+                                  className="h-7 text-xs text-destructive hover:text-destructive"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </Button>
+                              )}
                             </div>
                           </div>
                         ))}
@@ -3043,6 +3054,35 @@ export default function Settings() {
                     <Input className="pl-8 h-9 text-sm" value={editingCompany.pan_vat || ''} onChange={e => setEditingCompany({ ...editingCompany, pan_vat: e.target.value })} />
                   </div>
                 </div>
+
+                {/* VAT filing frequency and IRD e-billing approval (businesses; a school bills fees, which carry no VAT). */}
+                {editingCompany.business_type !== 'SCHOOL' && (
+                  <div className="space-y-3 rounded-lg border p-3">
+                    <div className="space-y-1">
+                      <Label>{t('settings.vatFilingLabel', { defaultValue: 'VAT return filing' })}</Label>
+                      <select
+                        className="w-full border rounded-md px-3 py-2 text-sm bg-background focus:outline-none focus:ring-2 focus:ring-ring"
+                        value={editingCompany.vat_submission_freq || 'MONTHLY'}
+                        onChange={e => setEditingCompany({ ...editingCompany, vat_submission_freq: e.target.value })}
+                      >
+                        <option value="MONTHLY">{t('settings.vatFilingMonthly', { defaultValue: 'Monthly' })}</option>
+                        <option value="TRIMESTERLY">{t('settings.vatFilingFourMonthly', { defaultValue: 'Every four months (chaumasik)' })}</option>
+                      </select>
+                      <p className="text-[11px] text-muted-foreground">{t('settings.vatFilingHint', { defaultValue: 'Four-monthly only if IRD has approved it for you. The VAT Register then opens on four-month periods.' })}</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label>{t('settings.irdApprovalNumber', { defaultValue: 'IRD e-billing approval no.' })}</Label>
+                        <Input className="h-9 text-sm" maxLength={60} value={editingCompany.ird_billing_approval_number || ''} onChange={e => setEditingCompany({ ...editingCompany, ird_billing_approval_number: e.target.value })} />
+                      </div>
+                      <div className="space-y-1">
+                        <Label>{t('settings.irdApprovalDate', { defaultValue: 'Approval date' })}</Label>
+                        <Input type="date" className="h-9 text-sm" value={(editingCompany.ird_billing_approval_date || '').slice(0, 10)} onChange={e => setEditingCompany({ ...editingCompany, ird_billing_approval_date: e.target.value || null })} />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">{t('settings.irdApprovalHint', { defaultValue: 'IRD must approve a business before its first electronic bill. Printed on your bills.' })}</p>
+                  </div>
+                )}
               </motion.div>
             </div>
           )}

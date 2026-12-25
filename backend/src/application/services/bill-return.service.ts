@@ -4,11 +4,12 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
-import { adToBs, billTds } from '@easy-books/shared';
-import { VAT_RATE } from '../../domain/vo';
+import { adToBs, billTds, returnVatFor } from '@easy-books/shared';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { parseDate } from '../../../core/utils/bill-payment';
 import { resolveClientTx } from '../../../core/utils/bill-party';
+import { parseCancelReason } from '../../../core/utils/bill-lock';
+import { nepalDay } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
 const EPS = 0.005;
@@ -27,6 +28,8 @@ export interface ReturnInput {
   amount?: number; // before VAT, when no lines
   refund?: { amount: number; paymentMethod: string; bankAccountId?: string } | null;
   notes?: string;
+  // Keep the VAT on the bill (see create()).
+  vatRetained?: boolean;
 }
 
 export interface ReturnLineSaved {
@@ -36,12 +39,14 @@ export interface ReturnLineSaved {
   quantity: number;
   unitPrice: number; // before VAT, after the line's discount
   amount: number;
+  vatExempt?: boolean; // a VAT-exempt line: no VAT comes off with it
 }
 
 type Order = {
   id: string; isVat: boolean; totalAmount: unknown; vatAmount: unknown; tdsRate: unknown; tdsWithheld: unknown;
   paidAmount: unknown; returnedAmount: unknown; returnedVat: unknown;
-  items: { id: string; inventoryItemId: string | null; description: string; quantity: unknown; lineTotal: unknown }[];
+  taxableAmount?: unknown; exemptAmount?: unknown;
+  items: { id: string; inventoryItemId: string | null; description: string; quantity: unknown; lineTotal: unknown; vatExempt?: boolean }[];
 };
 
 // What is left on a bill once returns are taken off, and the status that
@@ -123,7 +128,10 @@ export class BillReturnService {
             throw new BadRequestException(left <= 0 ? `"${item.description}" is already fully returned` : `Only ${left} of "${item.description}" can still be returned`);
           }
           const unitPrice = n(item.lineTotal) / n(item.quantity);
-          lines.push({ orderItemId: item.id, inventoryItemId: item.inventoryItemId, description: item.description, quantity: qty, unitPrice: r2(unitPrice), amount: r2(unitPrice * qty) });
+          lines.push({
+            orderItemId: item.id, inventoryItemId: item.inventoryItemId, description: item.description, quantity: qty,
+            unitPrice: r2(unitPrice), amount: r2(unitPrice * qty), ...(item.vatExempt ? { vatExempt: true } : {}),
+          });
         }
         net = r2(lines.reduce((t, l) => t + l.amount, 0));
       } else {
@@ -131,7 +139,25 @@ export class BillReturnService {
         if (!(net > 0)) throw new BadRequestException('Amount must be more than 0');
         lines = [];
       }
-      let vat = order.isVat ? r2(net * VAT_RATE) : 0;
+      // ── Keep the VAT on the bill? (partner's rule, VAT Act s.17(9)) ──
+      // Returned after the bill's credit term (its due date; none = over), the
+      // user may keep the VAT charged on the bill: only the amount before VAT
+      // comes off and the VAT stays owed. Forced on for a purchase whose input
+      // VAT credit was already taken back under the 180-day rule — taking the
+      // VAT off again would reverse it twice.
+      const forced = kind === 'DEBIT' && !!order.vatCreditReversedAt;
+      const retain = forced || input.vatRetained === true;
+      if (retain && !forced) {
+        if (!order.isVat) throw new BadRequestException('This bill has no VAT — there is no VAT to keep');
+        const due = order.dueDate ? (order.dueDate as Date).toISOString().slice(0, 10) : null;
+        if (due && date.toISOString().slice(0, 10) <= due) {
+          throw new BadRequestException(`The bill is still within its credit term (until ${due}) — the VAT comes off with the return`);
+        }
+      }
+
+      // VAT only on taxable goods: returned lines by their own flag, an
+      // amount-only return by the bill's taxable share.
+      let vat = order.isVat && !retain ? returnVatFor(hasLines ? { lines } : { amount: net, bill: order }) : 0;
       let gross = r2(net + vat);
 
       // ── Never more than what is left of the bill ──
@@ -147,6 +173,25 @@ export class BillReturnService {
           throw new BadRequestException(left <= EPS ? 'This bill is already fully returned' : `More than what is left on the bill (NPR ${left})`);
         }
       }
+      // …nor more goods (before VAT) than are left: VAT kept on the bill by an
+      // earlier return stays owed and can't be "returned" as goods.
+      const goodsLeft = r2(left - (n(order.vatAmount) - n(order.returnedVat)));
+      if (net > goodsLeft + EPS) {
+        if (!(net - goodsLeft <= 0.05 && goodsLeft > 0)) {
+          throw new BadRequestException(goodsLeft <= EPS ? 'This bill is already fully returned' : `More than what is left on the bill (NPR ${goodsLeft} before VAT)`);
+        }
+        // A few paisa of rounding on the last return (VAT kept): exactly what is left.
+        if (retain) {
+          net = goodsLeft;
+          gross = goodsLeft;
+        }
+      }
+      // The VAT-exempt part of the return (VAT register: exempt, not taxable).
+      const billTaxable = order.taxableAmount == null ? null : n(order.taxableAmount);
+      const billExempt = order.exemptAmount == null ? null : n(order.exemptAmount);
+      const exemptPart = !order.isVat ? 0 : Math.min(net, hasLines
+        ? r2(lines.filter((l) => l.vatExempt).reduce((t, l) => t + l.amount, 0))
+        : billTaxable == null || billExempt == null || billTaxable + billExempt <= 0 ? 0 : r2(net * billExempt / (billTaxable + billExempt)));
       const newReturned = r2(returned + gross);
       const newReturnedVat = r2(n(order.returnedVat) + vat);
 
@@ -182,7 +227,7 @@ export class BillReturnService {
       const note = await (tx[c.note] as any).create({
         data: {
           companyId, [c.partyKey]: order[c.partyKey], [c.orderKey]: order.id, [c.numberKey]: number,
-          dateAd: date, dateBs: adToBs(date), reason, amount: gross, vatAmount: vat,
+          dateAd: date, dateBs: adToBs(date), reason, amount: gross, vatAmount: vat, vatRetained: retain, exemptAmount: exemptPart,
           items: lines as unknown as Prisma.InputJsonValue, refundAmount: refund, refundMethod,
           status: 'APPLIED', notes: input.notes,
         },
@@ -212,16 +257,28 @@ export class BillReturnService {
     return saved;
   }
 
-  // Undo a note: ledger, stock, and the bill's returned / paid amounts.
-  async cancel(kind: ReturnKind, companyId: string, id: string) {
+  // Undo a note (VAT Act s.29: never deleted): it stays on record as
+  // CANCELLED with why and when; its ledger entries stay and the exact
+  // opposite is booked today; stock and the bill's returned / paid amounts go
+  // back to how they were.
+  async cancel(kind: ReturnKind, companyId: string, id: string, rawReason?: unknown) {
     const c = this.cfg(kind);
+    const reason = parseCancelReason(rawReason);
     const moves: (StockMove | null)[] = [];
     const result = await this.prisma.$transaction(async (tx) => {
       const note = await (tx[c.note] as any).findFirst({ where: { id, companyId } });
       if (!note) throw new NotFoundException(`${c.label} not found`);
       if (note.status === 'CANCELLED' || note.status === 'CLOSED') throw new BadRequestException(`This ${c.label.toLowerCase()} is already cancelled`);
+      // Claim it first: two cancels racing can't both run.
+      const now = new Date();
+      const claimed = await (tx[c.note] as any).updateMany({
+        where: { id: note.id, companyId, status: note.status },
+        data: { status: 'CANCELLED', cancelledAt: now, cancelReason: reason },
+      });
+      if (!claimed.count) throw new BadRequestException(`This ${c.label.toLowerCase()} changed meanwhile — reload and try again`);
 
-      await this.ledgerPosting.reverseEntriesTx(tx, companyId, kind === 'CREDIT' ? 'CREDIT_NOTE' : 'DEBIT_NOTE', note.id);
+      const referenceType = kind === 'CREDIT' ? 'CREDIT_NOTE' : 'DEBIT_NOTE';
+      await this.ledgerPosting.reverseAsOfTx(tx, companyId, referenceType, note.id, nepalDay(now), `Cancelled ${c.label} #${note[c.numberKey]}: ${reason}`);
 
       // Notes made before returns were tracked on the bill (items = null) only had ledger entries.
       const orderId = note[c.orderKey] as string | null;
@@ -239,11 +296,11 @@ export class BillReturnService {
           if (!l.inventoryItemId) continue;
           moves.push(await moveStockTx(tx, companyId, {
             itemId: l.inventoryItemId, change: -c.stockSign * l.quantity, label: l.description,
-            reason: `${c.label} ${note[c.numberKey]} cancelled`,
+            reason: `${c.label} ${note[c.numberKey]} cancelled`, date: nepalDay(now),
           }));
         }
       }
-      return (tx[c.note] as any).update({ where: { id: note.id }, data: { status: 'CANCELLED' } });
+      return (tx[c.note] as any).findUniqueOrThrow({ where: { id: note.id } });
     }, { timeout: 15000 });
     await notifyLowStock(this.notifications, companyId, moves);
     return result;

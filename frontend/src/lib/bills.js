@@ -1,4 +1,4 @@
-import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns } from '@easy-books/shared';
+import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns, computeBillTotals } from '@easy-books/shared';
 
 // Purchase / sales bill money helpers — shared by the Purchase and Sales
 // pages, the Record Payment dialog and the vendor/client statements.
@@ -31,6 +31,29 @@ export function billOverpaid(row) {
 // A return's amounts the same way the server works them out: before VAT,
 // 13% VAT when the bill is a VAT bill, total.
 export const VAT_RATE = 0.13;
+
+// A bill form's VAT preview, the same way the server works it out: 13% on
+// the taxable lines (NPR line totals) + labour; VAT-exempt lines carry none.
+// → { taxable, exempt, vat, total }
+export function billVatPreview(items, lineTotals, labour, isVat) {
+  return computeBillTotals({
+    lines: (items || []).map((it, n) => ({ lineTotal: Number(lineTotals[n]) || 0, vatExempt: !!it.vat_exempt })),
+    laborCharges: Number(labour) || 0,
+    isVat: !!isVat,
+  });
+}
+
+// A return's VAT, the same way the server works it out: returned lines carry
+// VAT only when taxable; an amount-only return takes the bill's taxable share
+// (a bill without a saved split was all taxable). Keeping the VAT → none.
+export function returnVatPreview({ isVat, retain, lines, amount, bill }) {
+  if (!isVat || retain) return 0;
+  if (lines?.length) return round2(lines.filter((l) => !l.vatExempt).reduce((s, l) => s + (Number(l.amount) || 0), 0) * VAT_RATE);
+  const taxable = bill?.taxableAmount == null ? null : Number(bill.taxableAmount);
+  const exempt = bill?.exemptAmount == null ? null : Number(bill.exemptAmount);
+  const share = taxable == null || exempt == null || taxable + exempt <= 0 ? 1 : taxable / (taxable + exempt);
+  return round2((Number(amount) || 0) * share * VAT_RATE);
+}
 export function returnTotals(net, isVat) {
   const n = round2(net);
   const vat = isVat ? round2(n * VAT_RATE) : 0;
@@ -133,8 +156,9 @@ export function isBillOverdue(row, today = new Date().toLocaleDateString('en-CA'
 // Due date from a vendor's / client's payment terms: bill date + NET days
 // (YYYY-MM-DD), or '' for Immediate / no terms. The server applies the same
 // rule when a udharo bill is saved without a due date.
-export function dueFromTerms(billDate, terms) {
-  const days = paymentTermsDays(terms);
+// CUSTOM terms use the party's agreed creditDays.
+export function dueFromTerms(billDate, terms, creditDays) {
+  const days = paymentTermsDays(terms, creditDays);
   if (!days || !billDate) return '';
   const d = new Date(`${billDate}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
@@ -157,4 +181,32 @@ export function creditCheck(party, owedOnThisBill) {
   const owed = round2(Number(party.balance?.due || 0));
   const after = round2(owed + Number(owedOnThisBill || 0));
   return { limit, owed, after, left: round2(limit - after), over: after > limit + 0.005 };
+}
+
+// 180-day input VAT rule (VAT Act s.17(9)) on a purchase bill: its claim
+// deadline and where it stands. null = nothing to show (no deadline, paid in
+// full, cancelled). 'open' / 'soon' (30 days or less, the last day included) /
+// 'lapsed' (past it, booked by tonight's run) / 'lost' (credit taken back —
+// paying later does not bring it back). `today` is the Nepal day YYYY-MM-DD.
+export const VAT_CREDIT_SOON_DAYS = 30;
+const dayNo = (d) => Math.round(new Date(`${String(d).slice(0, 10)}T00:00:00Z`).getTime() / 86400000);
+export function vatCreditState(bill, today) {
+  if (!bill || billStatusKey(bill) === 'CANCELLED' || bill.status === 'CANCELLED') return null;
+  if (bill.vat_credit_reversed_at) return { state: 'lost', amount: round2(bill.vat_credit_reversed_amount) };
+  if (!bill.vat_credit_deadline || billDue(bill) <= 0.005) return null;
+  const deadline = String(bill.vat_credit_deadline).slice(0, 10);
+  const daysLeft = dayNo(deadline) - dayNo(today);
+  const state = daysLeft < 0 ? 'lapsed' : daysLeft <= VAT_CREDIT_SOON_DAYS ? 'soon' : 'open';
+  return { state, daysLeft, deadline };
+}
+
+// The "keep VAT" choice on a return made after the bill's credit term: only on
+// a VAT bill whose due date has passed (no due date = the term is over).
+// Forced on for a purchase whose VAT credit was already reversed (the server
+// enforces both).
+export function canRetainVat(bill, noteDate) {
+  if (bill?.vat_credit_reversed_at) return { allowed: true, forced: true };
+  if (!bill?.is_vat) return { allowed: false, forced: false };
+  const due = bill.due_date ? String(bill.due_date).slice(0, 10) : null;
+  return { allowed: !due || String(noteDate).slice(0, 10) > due, forced: false };
 }

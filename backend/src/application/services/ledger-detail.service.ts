@@ -79,8 +79,8 @@ export class LedgerDetailService {
     const put = (type: string, id: string, partyName: string | null, documentNumber: string | null = null) => out.set(`${type}:${id}`, { partyName, documentNumber });
 
     const [pos, sos, pays, openingV, openingC, txns, cns, dns, payrolls] = await Promise.all([
-      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: ids('PURCHASE_ORDER') } }, select: { id: true, vendorName: true, orderNumber: true } }),
-      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: ids('SALES_ORDER') } }, select: { id: true, clientName: true, invoiceNumber: true } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: [...ids('PURCHASE_ORDER'), ...ids('PURCHASE_ORDER_CANCEL'), ...ids('INPUT_VAT_REVERSAL'), ...ids('INPUT_VAT_REVERSAL_CANCEL')] } }, select: { id: true, vendorName: true, orderNumber: true } }),
+      this.prisma.salesOrder.findMany({ where: { companyId, id: { in: [...ids('SALES_ORDER'), ...ids('SALES_ORDER_CANCEL')] } }, select: { id: true, clientName: true, invoiceNumber: true } }),
       this.prisma.payment.findMany({
         where: { companyId, id: { in: [...ids('PAYMENT'), ...ids('PAYMENT_VOID')] } },
         select: { id: true, purchaseOrder: { select: { vendorName: true, orderNumber: true } }, salesOrder: { select: { clientName: true, invoiceNumber: true } } },
@@ -88,20 +88,22 @@ export class LedgerDetailService {
       this.prisma.vendor.findMany({ where: { companyId, id: { in: ids('OPENING_BALANCE') } }, select: { id: true, name: true } }),
       this.prisma.client.findMany({ where: { companyId, id: { in: ids('OPENING_BALANCE') } }, select: { id: true, name: true } }),
       this.prisma.transaction.findMany({ where: { companyId, id: { in: [...ids('TRANSACTION'), ...ids('TRANSACTION_PENDING'), ...ids('TRANSACTION_PAYMENT'), ...ids('TRANSACTION_MEMO')] } }, select: { id: true, partyName: true, reference: true } }),
-      this.prisma.creditNote.findMany({ where: { companyId, id: { in: ids('CREDIT_NOTE') } }, select: { id: true, creditNoteNumber: true, client: { select: { name: true } } } }),
-      this.prisma.debitNote.findMany({ where: { companyId, id: { in: ids('DEBIT_NOTE') } }, select: { id: true, debitNoteNumber: true, vendor: { select: { name: true } } } }),
+      this.prisma.creditNote.findMany({ where: { companyId, id: { in: [...ids('CREDIT_NOTE'), ...ids('CREDIT_NOTE_CANCEL')] } }, select: { id: true, creditNoteNumber: true, client: { select: { name: true } } } }),
+      this.prisma.debitNote.findMany({ where: { companyId, id: { in: [...ids('DEBIT_NOTE'), ...ids('DEBIT_NOTE_CANCEL')] } }, select: { id: true, debitNoteNumber: true, vendor: { select: { name: true } } } }),
       this.prisma.payroll.findMany({ where: { companyId, id: { in: [...ids('PAYROLL'), ...ids('PAYROLL_ACCRUAL')] } }, select: { id: true, month: true, employee: { select: { name: true } } } }),
     ]);
-    for (const p of pos) put('PURCHASE_ORDER', p.id, p.vendorName, p.orderNumber);
-    for (const s of sos) put('SALES_ORDER', s.id, s.clientName, s.invoiceNumber);
+    // *_CANCEL = the same document cancelled (its reversing entries);
+    // INPUT_VAT_REVERSAL = the bill's VAT credit lost under the 180-day rule.
+    for (const p of pos) for (const type of ['PURCHASE_ORDER', 'PURCHASE_ORDER_CANCEL', 'INPUT_VAT_REVERSAL', 'INPUT_VAT_REVERSAL_CANCEL']) put(type, p.id, p.vendorName, p.orderNumber);
+    for (const s of sos) for (const type of ['SALES_ORDER', 'SALES_ORDER_CANCEL']) put(type, s.id, s.clientName, s.invoiceNumber);
     for (const p of pays) {
       // PAYMENT_VOID = the same payment undone (its cheque bounced / was cancelled).
       for (const type of ['PAYMENT', 'PAYMENT_VOID']) put(type, p.id, p.purchaseOrder?.vendorName ?? p.salesOrder?.clientName ?? null, p.purchaseOrder?.orderNumber ?? p.salesOrder?.invoiceNumber ?? null);
     }
     for (const v of [...openingV, ...openingC]) put('OPENING_BALANCE', v.id, v.name, null);
     for (const t of txns) for (const type of ['TRANSACTION', 'TRANSACTION_PENDING', 'TRANSACTION_PAYMENT', 'TRANSACTION_MEMO']) put(type, t.id, t.partyName ?? null, t.reference ?? null);
-    for (const c of cns) put('CREDIT_NOTE', c.id, c.client?.name ?? null, c.creditNoteNumber);
-    for (const d of dns) put('DEBIT_NOTE', d.id, d.vendor?.name ?? null, d.debitNoteNumber);
+    for (const c of cns) for (const type of ['CREDIT_NOTE', 'CREDIT_NOTE_CANCEL']) put(type, c.id, c.client?.name ?? null, c.creditNoteNumber);
+    for (const d of dns) for (const type of ['DEBIT_NOTE', 'DEBIT_NOTE_CANCEL']) put(type, d.id, d.vendor?.name ?? null, d.debitNoteNumber);
     for (const p of payrolls) for (const type of ['PAYROLL', 'PAYROLL_ACCRUAL']) put(type, p.id, p.employee.name, p.month);
     for (const id of ids('TAX_DEPOSIT')) put('TAX_DEPOSIT', id, 'Inland Revenue Department');
     return out;

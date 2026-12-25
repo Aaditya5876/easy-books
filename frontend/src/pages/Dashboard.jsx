@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import PageLoader from '../components/PageLoader';
 import BillsDue from '../components/dashboard/BillsDue';
+import VatCreditRisk from '../components/dashboard/VatCreditRisk';
 import { Button } from '@/components/ui/button';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -294,6 +295,9 @@ function Overview() {
         <BillsDue kind="pay" />
         <BillsDue kind="collect" />
       </div>
+
+      {/* 180-day VAT rule: unpaid VAT bills near their claim deadline, credit lost this year */}
+      <VatCreditRisk />
 
       {/* Cash in hand + bank */}
       <div className="grid gap-5 lg:grid-cols-3">

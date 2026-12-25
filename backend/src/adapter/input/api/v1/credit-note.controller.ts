@@ -42,7 +42,7 @@ export class CreditNoteController {
   @RequiresModule('FEATURE_RETURNS')
   @ApiOperation({ summary: 'Cancel a credit note: ledger, stock and the bill go back' })
   @ApiQuery({ name: 'companyId', required: true })
-  cancel(@Param('id') id: string, @Query('companyId') companyId: string) {
-    return this.service.cancel('CREDIT', companyId, id);
+  cancel(@Param('id') id: string, @Query('companyId') companyId: string, @Body('reason') reason: unknown) {
+    return this.service.cancel('CREDIT', companyId, id, reason);
   }
 }

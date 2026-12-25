@@ -221,7 +221,11 @@ export default function TradeSection({ kind, value, onChange, customs, onCustoms
                   })}
                 </>
               ) : (
-                <p className="text-muted-foreground">{t('trade.zeroRated', { defaultValue: 'Zero-rated: no VAT is charged; the VAT register shows it as an export.' })}</p>
+                <>
+                  <p className="text-muted-foreground">{t('trade.zeroRated', { defaultValue: 'Zero-rated: no VAT is charged; the VAT register shows it as an export.' })}</p>
+                  {/* Finance Ordinance 2083: a service exported is zero-rated only when billed in foreign currency. */}
+                  <p className="text-amber-700 dark:text-amber-300">{t('trade.serviceInNpr', { defaultValue: 'Services billed in NPR (not foreign currency) carry 13% VAT; goods stay zero-rated. Billed to or paid by a Nepal office? Then it is not an export.' })}</p>
+                </>
               )}
             </div>
           )}

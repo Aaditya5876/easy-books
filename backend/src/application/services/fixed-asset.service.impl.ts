@@ -5,8 +5,9 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { PurchaseServiceImpl } from './purchase.service.impl';
 import { adToBs } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
-import { nepalToday } from '../../../core/utils/bills-due';
-import { binBillMemosTx } from '../../../core/utils/memo-filing';
+import { nepalDay, nepalToday } from '../../../core/utils/bills-due';
+import { parseCancelReason } from '../../../core/utils/bill-lock';
+import { undoPaymentTx } from '../../../core/utils/cheques';
 
 type Tx = Prisma.TransactionClient;
 
@@ -124,9 +125,12 @@ export class FixedAssetServiceImpl {
     return this.prisma.fixedAsset.update({ where: { id }, data });
   }
 
-  // A wrong entry: only before any depreciation or disposal. Its bill, the
-  // bill's payments and their ledger entries all come out.
-  async remove(id: string, companyId: string) {
+  // A wrong entry: only before any depreciation or disposal. Its bill is
+  // CANCELLED, not deleted (VAT Act s.29): the bill and its payments stay on
+  // record; each payment is voided (opposite entries today), a pending cheque
+  // is cancelled, and the bill's own entries are reversed today.
+  async remove(id: string, companyId: string, reason: unknown = 'Fixed asset entered by mistake', userId?: string) {
+    const why = parseCancelReason(reason);
     return this.prisma.$transaction(async (tx) => {
       const asset = await tx.fixedAsset.findFirst({ where: { id, companyId } });
       if (!asset) throw new NotFoundException('Fixed asset not found');
@@ -134,24 +138,23 @@ export class FixedAssetServiceImpl {
         throw new BadRequestException("Can't delete: it has been depreciated or disposed (undo the depreciation run first)");
       }
       if (asset.purchaseOrderId) {
-        const payments = await tx.payment.findMany({ where: { companyId, purchaseOrderId: asset.purchaseOrderId }, include: { cheque: true } });
+        const payments = await tx.payment.findMany({ where: { companyId, purchaseOrderId: asset.purchaseOrderId, voidedAt: null }, include: { cheque: true } });
         if (payments.some((p) => p.cheque && p.cheque.status === 'CLEARED')) {
           throw new BadRequestException("Can't delete: it was paid by a cheque that has cleared");
         }
         for (const p of payments) {
-          if (p.cheque) await tx.cheque.delete({ where: { id: p.cheque.id } });
-          await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PAYMENT', p.id);
-          await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PAYMENT_VOID', p.id);
-          await tx.payment.delete({ where: { id: p.id } });
+          if (p.cheque) await tx.cheque.update({ where: { id: p.cheque.id }, data: { status: 'CANCELLED' } });
+          await undoPaymentTx(tx, companyId, p.id, (t, cid, pid, date) =>
+            this.ledgerPosting.voidPaymentTx(t, cid, pid, date, `Payment undone — fixed asset ${asset.assetName ?? ''} removed`.trim()));
         }
-        await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'PURCHASE_ORDER', asset.purchaseOrderId);
-        await tx.purchaseOrder.update({ where: { id: asset.purchaseOrderId }, data: { deletedAt: new Date(), paidAmount: 0 } });
-        await binBillMemosTx(tx, companyId, asset.purchaseOrderId, true);
+        const order = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: asset.purchaseOrderId }, include: { items: true } });
+        const now = new Date();
+        await this.purchases.cancelBillTx(tx, companyId, order, why, userId ?? null, now, nepalDay(now));
       } else {
         await this.ledgerPosting.reverseEntriesTx(tx, companyId, 'FIXED_ASSET', asset.id); // made before assets had bills
       }
       return tx.fixedAsset.delete({ where: { id } });
-    });
+    }, { timeout: 15000 });
   }
 
   // What a run up to `asOfDateAd` would book, per asset (nothing is saved).

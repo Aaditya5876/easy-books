@@ -10,6 +10,10 @@ export const SalesOrderItemSchema = z.object({
   unit: z.string().optional(),
   unitPrice: z.number().nonnegative(),
   discountPercent: z.number().min(0).max(100).default(0),
+  // VAT-exempt line (Schedule 1); not sent = the stock item's setting.
+  vatExempt: z.boolean().optional(),
+  // GOODS / SERVICE (matters on an export billed in NPR); not sent = GOODS for a stock item, else SERVICE.
+  lineType: z.enum(['GOODS', 'SERVICE']).optional(),
 });
 
 export const CreateSalesOrderSchema = z.object({
