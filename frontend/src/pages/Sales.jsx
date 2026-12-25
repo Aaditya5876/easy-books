@@ -43,6 +43,7 @@ import BillPaymentDialog from '../components/shared/BillPaymentDialog';
 import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, billVatPreview, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import VatExemptLine, { VatExemptSummary } from '../components/shared/VatExemptLine';
+import { inventoryName } from '@/lib/inventory';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import { printInvoice, invoiceHtml } from '@/lib/printQuotation';
@@ -189,7 +190,7 @@ export default function Sales() {
     items[index] = {
       ...items[index],
       inventory_item_id: itemId,
-      description: invItem.description,
+      description: inventoryName(invItem),
       unit: invItem.unit || UNITS[0],
       unit_price: invItem.unit_selling_price || 0,
       total: (items[index].quantity || 1) * (invItem.unit_selling_price || 0),
@@ -658,7 +659,7 @@ export default function Sales() {
                           <SelectContent>
                             <SelectItem value="custom">{t('sales.customItem', { defaultValue: 'Custom Item' })}</SelectItem>
                             {inventory.map(inv => (
-                              <SelectItem key={inv.id} value={inv.id}>{inv.description} ({inv.quantity} {inv.unit})</SelectItem>
+                              <SelectItem key={inv.id} value={inv.id}>{inventoryName(inv)} ({inv.quantity} {inv.unit})</SelectItem>
                             ))}
                           </SelectContent>
                         </Select>

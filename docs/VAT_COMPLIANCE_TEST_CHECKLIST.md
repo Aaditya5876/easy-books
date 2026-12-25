@@ -25,7 +25,7 @@ Hand-test checklist for the Nepal VAT compliance update (Finance Ordinance 2083,
 1. Open **Vendors → Add vendor**.
 2. Open the **Payment Terms** list.
 
-- [ ] The list includes **Net 90**, **Net 180** and **Custom (agreed days)**.
+- [ ] The list includes **NET-90**, **NET-180** and **Custom (agreed days)**.
 - [ ] Choosing **Custom** shows **Agreed days to pay**. A number outside 1–3650 is refused.
 - [ ] **Written credit agreement date** can be filled in and saves.
 - [ ] Hovering or tapping the ⓘ beside Payment Terms shows the 180-day VAT warning.
@@ -88,7 +88,7 @@ The real deadline is 180 days away, so this test moves a bill's deadline into th
 
 - [ ] The Purchase list shows **"VAT credit lost · NPR 130"** under the bill.
 - [ ] **Ledger**: a new **VAT Credit Lost** expense of NPR 130, and **VAT Receivable** goes down by 130.
-- [ ] **Financial Statements → VAT Register** (today's period): a row taking 130 off purchase VAT, and VAT to pay goes up by 130.
+- [ ] **Financial Statements → VAT Register**: a row marked **"VAT credit lost: 180-day rule"** takes 130 off purchase VAT, and VAT to pay goes up by 130. It is dated the day after the deadline.
 - [ ] The bell shows **"VAT credit lost on 1 purchase bill: NPR 130"**.
 - [ ] The Dashboard card shows the lost amount.
 - [ ] Running the nightly job again books **nothing more**.
@@ -97,7 +97,16 @@ The real deadline is 180 days away, so this test moves a bill's deadline into th
 
 ### 3e. Bills that must not lose the credit
 
-- [ ] A VAT purchase **paid in full before** the deadline keeps its credit after the nightly job (repeat 3d with a paid bill).
+- [ ] A VAT purchase **paid in full before** the deadline keeps its credit after the nightly job. Only payments dated on or before the deadline count, so move the payment back too:
+
+   ```sql
+   UPDATE payments SET "dateAd" = (now() AT TIME ZONE 'Asia/Kathmandu')::date - 3
+   WHERE "purchaseOrderId" = (SELECT id FROM purchase_orders WHERE "orderNumber" = 'PO-0013');
+   UPDATE purchase_orders SET "vatCreditDeadline" = (now() AT TIME ZONE 'Asia/Kathmandu')::date - 2
+   WHERE "orderNumber" = 'PO-0013';
+   ```
+
+   A bill paid today with its deadline moved into the past **does** lose the credit, because it was paid late.
 - [ ] A **part-paid** VAT purchase past its deadline **does** lose the credit.
 - [ ] A **cancelled** bill is never reversed.
 
@@ -129,9 +138,9 @@ The real deadline is 180 days away, so this test moves a bill's deadline into th
 - [ ] Cancelling asks for a **reason**; without one it doesn't cancel.
 - [ ] After cancelling, the bill stays in the list with a red **Cancelled** badge.
 - [ ] **Ledger**: the original entries are still there, plus reversing entries dated today. The net is zero.
-- [ ] **VAT Register**: the bill stays in its own period, and a minus "Cancelled" row appears on today's date.
-- [ ] A bill with a payment can't be cancelled (clear error message).
-- [ ] Editing a saved bill allows only notes and the due date.
+- [ ] **VAT Register**: the bill stays in its own period marked **"Cancelled later"**, and a minus row marked **"Cancellation: \<reason\>"** appears on today's date.
+- [ ] A bill with a payment has no **Cancel bill** button (use a credit note instead).
+- [ ] A saved bill's date, party, PAN and amounts can't be changed anywhere (the server refuses it too).
 - [ ] **Settings → Recycle bin** has no permanent delete for bills.
 - [ ] Repeat the first three checks for a **purchase** bill.
 
@@ -142,6 +151,7 @@ The real deadline is 180 days away, so this test moves a bill's deadline into th
 
 - [ ] A **Keep the VAT on the bill** checkbox is shown, with a "confirm with your accountant" note.
 - [ ] With it ticked, only the amount before VAT comes off, and the VAT stays owed on the bill.
+- [ ] **VAT Register**: that return's row is marked **"VAT kept on bill"**.
 - [ ] On a bill whose due date is still in the future, the checkbox is not offered.
 - [ ] On a purchase whose VAT credit was already lost (section 3d), a debit note has the box **ticked and greyed out**.
 
@@ -203,7 +213,7 @@ The real deadline is 180 days away, so this test moves a bill's deadline into th
 - [ ] **Sales → TDS**: customer deposits it; claim it with their certificate.
 - [ ] **Bill line → VAT-free**: only for goods/services exempt by law.
 - [ ] **Transactions → part payment**: part payment doesn't protect the VAT credit.
-- [ ] **Settings → Close fiscal year**: moves profit/loss to equity and locks the year.
+- [ ] **Settings → Close fiscal year**: moves profit/loss to equity and locks the year. (Shown only once a past fiscal year is still open.)
 - [ ] **Fixed Assets → Run depreciation**: what is posted; running again adds only the days since.
 - [ ] Switch the language to **नेपाली**: every tip shows in Nepali.
 - [ ] On a phone, tapping ⓘ opens the tip and tapping elsewhere closes it.

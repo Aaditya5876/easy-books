@@ -3707,7 +3707,8 @@
     "typeCreditBills": "उधारो (बिल)",
     "noMatch": "यो ट्याब र फिल्टरमा केही छैन।",
     "billTotalLabel": "जम्मा",
-    "tabCheques": "चेकहरू"
+    "tabCheques": "चेकहरू",
+    "billReturned": "फिर्ता भयो"
   },
   "staffAttendance": {
     "title": "उपस्थिति",
@@ -4721,7 +4722,15 @@
     "openingBalances": "सुरु गर्दा राखिएको मौज्दात (बैंक / नगद)",
     "exportAmt": "निर्यात (०%)",
     "byFourMonths": "चार महिना (भ्याट)",
-    "fourMonthPeriod": "भ्याट अवधि (चौमासिक)"
+    "fourMonthPeriod": "भ्याट अवधि (चौमासिक)",
+    "vatRow": {
+      "vatLost": "भ्याट क्रेडिट गुम्यो: १८० दिनको नियम",
+      "vatLostUndone": "गुमेको भ्याट क्रेडिट फिर्ता: बिल रद्द",
+      "cancelledLater": "पछि रद्द गरिएको",
+      "cancellation": "रद्द",
+      "cancellationReason": "रद्द: {{reason}}",
+      "vatKept": "भ्याट बिलमै बाँकी"
+    }
   },
   "analysis": {
     "tabAnalysis": "विश्लेषण",

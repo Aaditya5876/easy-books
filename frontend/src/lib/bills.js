@@ -18,8 +18,9 @@ const tdsLeft = (row) => Math.max(0, round2(Number(row?.tds_amount || 0) - Numbe
 
 // What is still to be paid in cash: total − returns (credit / debit notes)
 // − what payments cleared (cash + TDS) − the TDS that will be kept back from
-// the rest. No TDS, no returns → total − paid.
+// the rest. No TDS, no returns → total − paid. A cancelled bill owes nothing.
 export function billDue(row) {
+  if (String(row?.status || '').toUpperCase() === 'CANCELLED') return 0;
   return Math.max(0, round2(Number(row?.total_amount || 0) - Number(row?.returned_amount || 0) - Number(row?.paid_amount || 0) - tdsLeft(row)));
 }
 
