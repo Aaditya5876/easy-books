@@ -199,10 +199,14 @@ export class LedgerVoucherService {
     // A cancelled bill / note (kept, never deleted): its reversing lines, dated the cancel day.
     const cancelLines = /_CANCEL$/.test(refType) ? [] : await this.lines(companyId, `${refType}_CANCEL`, refId);
     const cancelled = cancelLines.length ? { dateBs: cancelLines[0].dateBs, lines: cancelLines } : null;
+    // A purchase whose input VAT credit was lost (180-day rule): those lines too.
+    const lostLines = refType === 'PURCHASE_ORDER' ? await this.lines(companyId, 'INPUT_VAT_REVERSAL', refId) : [];
+    const vatCreditLost = lostLines.length ? { dateBs: lostLines[0].dateBs, lines: lostLines } : null;
     return {
       refType, refId, partyName: info?.partyName ?? null, documentNumber: info?.documentNumber ?? null,
       lines,
       cancelled,
+      vatCreditLost,
       totals: { debit: n(lines.reduce((t, l) => t + l.debit, 0)), credit: n(lines.reduce((t, l) => t + l.credit, 0)) },
       payments,
       returns,

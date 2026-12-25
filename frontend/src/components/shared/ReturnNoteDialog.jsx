@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { askReason } from '@/lib/confirm';
-import { PAYMENT_METHODS, apiErrorMessage, round2, returnTotals } from '@/lib/bills';
+import { PAYMENT_METHODS, apiErrorMessage, canRetainVat, round2, returnTotals } from '@/lib/bills';
 import { paymentMethodLabel } from './PayNowSection';
 import { BankAccountSelect, useBankAccounts } from './BankAccountSelect';
 
@@ -42,6 +42,8 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
   const banks = useBankAccounts();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // "Keep VAT on the bill" (return after the credit term) — see canRetainVat.
+  const [keepVat, setKeepVat] = useState(false);
 
   async function load() {
     const [b, n] = await Promise.all([billApi.get(billId), noteApi.listForBill(billId)]);
@@ -51,7 +53,7 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
 
   useEffect(() => {
     if (!open || !billId) return;
-    setBill(null); setQty({}); setAmount(''); setReason(''); setDate(localToday()); setError(''); setMode('lines'); setRefundMode('refund');
+    setBill(null); setQty({}); setAmount(''); setReason(''); setDate(localToday()); setError(''); setMode('lines'); setRefundMode('refund'); setKeepVat(false);
     load().catch((err) => toast.error(apiErrorMessage(err, t('returns.loadFailed', { defaultValue: 'Could not load this bill' }))));
   }, [open, billId]);
 
@@ -66,10 +68,14 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
   const net = mode === 'lines'
     ? round2(items.reduce((s, it) => s + (Number(qty[it.id]) || 0) * (Number(it.lineTotal) / Number(it.quantity)), 0))
     : round2(Number(amount) || 0);
-  const ret = returnTotals(net, !!bill?.isVat);
+  const retainRule = canRetainVat({ is_vat: bill?.isVat, due_date: bill?.dueDate, vat_credit_reversed_at: bill?.vatCreditReversedAt }, date);
+  const retain = retainRule.forced || (retainRule.allowed && keepVat);
+  const ret = returnTotals(net, !!bill?.isVat && !retain);
   const total = Number(bill?.totalAmount || 0);
   const returned = Number(bill?.returnedAmount || 0);
   const left = round2(total - returned);
+  // Goods (before VAT) still on the bill: VAT kept by an earlier return stays owed.
+  const goodsLeft = round2(left - (Number(bill?.vatAmount || 0) - Number(bill?.returnedVat || 0)));
   const paid = Number(bill?.paidAmount || 0);
   const leftAfter = round2(left - ret.total);
   // Paid more than what is left once this return is taken off: can be refunded.
@@ -87,6 +93,7 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
       if (mode === 'lines' && q > can + 1e-9) return t('returns.tooManyQty', { name: it.description, can, defaultValue: 'Only {{can}} of "{{name}}" can still be returned.' });
     }
     if (ret.total > left + 0.05) return t('returns.tooMuch', { left: npr(left), defaultValue: 'More than what is left on the bill ({{left}}).' });
+    if (net > goodsLeft + 0.05) return t('returns.tooMuchGoods', { left: npr(Math.max(0, goodsLeft)), defaultValue: 'More than what is left on the bill ({{left}} before VAT).' });
     return '';
   }
 
@@ -103,6 +110,7 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
         ...(mode === 'lines'
           ? { lines: items.filter((it) => Number(qty[it.id]) > 0).map((it) => ({ orderItemId: it.id, quantity: Number(qty[it.id]) })) }
           : { amount: net }),
+        ...(retain ? { vatRetained: true } : {}),
         ...(refund > 0 ? { refund: { amount: refund, paymentMethod: refundMethod, ...(refundMethod !== 'CASH' && refundBank ? { bankAccountId: refundBank } : {}) } } : {}),
       };
       const res = await noteApi.create(body, { idempotencyKey: saveKey.key });
@@ -192,6 +200,7 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
                       <span className="text-xs text-muted-foreground flex-1 truncate">
                         {note.dateBs} · {note.reason}
                         {Number(note.refundAmount) > 0 && ` · ${t('returns.refunded', { amount: npr(note.refundAmount), defaultValue: 'refunded {{amount}}' })}`}
+                        {note.vatRetained && ` · ${t('returns.vatKeptTag', { defaultValue: 'VAT kept on bill' })}`}
                       </span>
                       <span className="font-mono text-xs">{npr(note.amount)}</span>
                       {active(note) ? (
@@ -261,10 +270,28 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
                   </div>
                 </div>
 
+                {bill.isVat && (retainRule.allowed || retainRule.forced) && (
+                  <div className="rounded-md border border-sky-200 bg-sky-50 p-2 text-xs text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100 space-y-1">
+                    <label className="flex items-start gap-2">
+                      <input type="checkbox" className="mt-0.5" checked={retain} disabled={retainRule.forced} onChange={(e) => setKeepVat(e.target.checked)} />
+                      <span>
+                        <span className="font-medium">{t('returns.keepVat', { defaultValue: 'Keep the VAT on the bill' })}</span>
+                        {' — '}
+                        {retainRule.forced
+                          ? t('returns.keepVatForced', { defaultValue: "this bill's input VAT credit was already taken back (not paid within the claim period), so only the amount before VAT comes off." })
+                          : t('returns.keepVatHelp', { defaultValue: 'returned after the credit term: only the amount before VAT comes off; the VAT charged stays owed on the bill.' })}
+                      </span>
+                    </label>
+                    {isSale && !retainRule.forced && (
+                      <p className="text-[11px] text-sky-800 dark:text-sky-200">{t('returns.keepVatAccountant', { defaultValue: 'Confirm with your accountant before using this on a sale.' })}</p>
+                    )}
+                  </div>
+                )}
+
                 {net > 0 && (
                   <div className="rounded-md border bg-background p-2 text-xs space-y-0.5">
                     <div className="flex justify-between"><span>{t('returns.beforeVat', { defaultValue: 'Before VAT' })}</span><span className="font-mono">{npr(ret.net)}</span></div>
-                    {bill.isVat && <div className="flex justify-between"><span>{t('returns.vat', { defaultValue: 'VAT 13%' })}</span><span className="font-mono">{npr(ret.vat)}</span></div>}
+                    {bill.isVat && <div className="flex justify-between"><span>{retain ? t('returns.vatKept', { defaultValue: 'VAT (kept on the bill)' }) : t('returns.vat', { defaultValue: 'VAT 13%' })}</span><span className="font-mono">{npr(ret.vat)}</span></div>}
                     <div className="flex justify-between font-semibold"><span>{isSale ? t('returns.creditTotal', { defaultValue: 'Credit note total' }) : t('returns.debitTotal', { defaultValue: 'Debit note total' })}</span><span className="font-mono">{npr(ret.total)}</span></div>
                     <div className="flex justify-between text-muted-foreground"><span>{t('returns.leftAfter', { defaultValue: 'Left on bill after this' })}</span><span className="font-mono">{npr(Math.max(0, leftAfter))}</span></div>
                   </div>

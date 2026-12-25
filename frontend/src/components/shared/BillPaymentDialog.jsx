@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { formatDate } from '@/lib/utils';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { PAYMENT_METHODS, apiErrorMessage, billDue, round2, tdsPreview, validatePayment } from '@/lib/bills';
-import BillStatusBadge from './BillStatusBadge';
+import BillStatusBadge, { VatCreditDeadline } from './BillStatusBadge';
 import { paymentMethodLabel, payErrorText, ReferenceLabel } from './PayNowSection';
 import { MoneyDetails, useBankAccounts } from './BankAccountSelect';
 import { PaymentProofInput, PaymentProofLinks, proofUrls } from './PaymentProof';
@@ -32,6 +32,7 @@ const asRow = (b) => ({
   total_amount: b?.totalAmount, paid_amount: b?.paidAmount, status: b?.status,
   vat_amount: b?.vatAmount, tds_rate: b?.tdsRate, tds_amount: b?.tdsAmount, tds_withheld: b?.tdsWithheld,
   returned_amount: b?.returnedAmount, returned_vat: b?.returnedVat,
+  vat_credit_deadline: b?.vatCreditDeadline, vat_credit_reversed_at: b?.vatCreditReversedAt, vat_credit_reversed_amount: b?.vatCreditReversedAmount,
 });
 const npr = (n) => `NPR ${round2(n).toLocaleString()}`;
 
@@ -188,7 +189,7 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
               </p>
             )}
             <TradeInfo t={t} bill={bill} isSale={isSale} />
-            <div className="flex justify-end"><BillStatusBadge bill={asRow(bill)} /></div>
+            <div className="flex flex-col items-end"><BillStatusBadge bill={asRow(bill)} />{!isSale && <VatCreditDeadline bill={asRow(bill)} />}</div>
             {String(bill.status) === 'CANCELLED' && (
               <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
                 {t('bills.cancelledNote', { date: bill.cancelledAt ? formatDate(bill.cancelledAt) : '', reason: bill.cancelReason || '', defaultValue: 'Cancelled on {{date}}: {{reason}}. Kept on record; the ledger was reversed that day.' })}

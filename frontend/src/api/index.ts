@@ -70,6 +70,8 @@ export const purchaseApi = {
   list: () => apiClient.get('/api/v1/purchases', { params: { companyId: companyId() } }),
   // Dashboard reminder: overdue and due-this-week bills still to pay.
   toPay: () => apiClient.get('/api/v1/purchases/to-pay', { params: { companyId: companyId() } }),
+  // Dashboard: unpaid VAT bills near their 180-day VAT claim deadline, and credit lost this fiscal year.
+  vatCreditAtRisk: () => apiClient.get('/api/v1/purchases/vat-credit-at-risk', { params: { companyId: companyId() } }),
   get: (id: string) => apiClient.get(`/api/v1/purchases/${id}`, { params: { companyId: companyId() } }),
   create: (data: object, config?: object) => apiClient.post('/api/v1/purchases', data, config),
   update: (id: string, data: object) => apiClient.put(`/api/v1/purchases/${id}`, data, { params: { companyId: companyId() } }),

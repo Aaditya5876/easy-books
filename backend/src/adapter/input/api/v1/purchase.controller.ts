@@ -31,6 +31,14 @@ export class PurchaseController {
     return this.service.toPay(companyId);
   }
 
+  @Get('vat-credit-at-risk')
+  @Roles('ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Unpaid VAT bills near their 180-day VAT claim deadline, and credit lost this fiscal year' })
+  @ApiQuery({ name: 'companyId', required: true })
+  vatCreditAtRisk(@Query('companyId') companyId: string) {
+    return this.service.vatCreditAtRisk(companyId);
+  }
+
   @Get(':id')
   @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
   @ApiOperation({ summary: 'Get a purchase order by id' })

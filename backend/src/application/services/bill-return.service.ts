@@ -29,6 +29,8 @@ export interface ReturnInput {
   amount?: number; // before VAT, when no lines
   refund?: { amount: number; paymentMethod: string; bankAccountId?: string } | null;
   notes?: string;
+  // Keep the VAT on the bill (see create()).
+  vatRetained?: boolean;
 }
 
 export interface ReturnLineSaved {
@@ -133,7 +135,23 @@ export class BillReturnService {
         if (!(net > 0)) throw new BadRequestException('Amount must be more than 0');
         lines = [];
       }
-      let vat = order.isVat ? r2(net * VAT_RATE) : 0;
+      // ── Keep the VAT on the bill? (partner's rule, VAT Act s.17(9)) ──
+      // Returned after the bill's credit term (its due date; none = over), the
+      // user may keep the VAT charged on the bill: only the amount before VAT
+      // comes off and the VAT stays owed. Forced on for a purchase whose input
+      // VAT credit was already taken back under the 180-day rule — taking the
+      // VAT off again would reverse it twice.
+      const forced = kind === 'DEBIT' && !!order.vatCreditReversedAt;
+      const retain = forced || input.vatRetained === true;
+      if (retain && !forced) {
+        if (!order.isVat) throw new BadRequestException('This bill has no VAT — there is no VAT to keep');
+        const due = order.dueDate ? (order.dueDate as Date).toISOString().slice(0, 10) : null;
+        if (due && date.toISOString().slice(0, 10) <= due) {
+          throw new BadRequestException(`The bill is still within its credit term (until ${due}) — the VAT comes off with the return`);
+        }
+      }
+
+      let vat = order.isVat && !retain ? r2(net * VAT_RATE) : 0;
       let gross = r2(net + vat);
 
       // ── Never more than what is left of the bill ──
@@ -147,6 +165,19 @@ export class BillReturnService {
           net = r2(gross - vat);
         } else {
           throw new BadRequestException(left <= EPS ? 'This bill is already fully returned' : `More than what is left on the bill (NPR ${left})`);
+        }
+      }
+      // …nor more goods (before VAT) than are left: VAT kept on the bill by an
+      // earlier return stays owed and can't be "returned" as goods.
+      const goodsLeft = r2(left - (n(order.vatAmount) - n(order.returnedVat)));
+      if (net > goodsLeft + EPS) {
+        if (!(net - goodsLeft <= 0.05 && goodsLeft > 0)) {
+          throw new BadRequestException(goodsLeft <= EPS ? 'This bill is already fully returned' : `More than what is left on the bill (NPR ${goodsLeft} before VAT)`);
+        }
+        // A few paisa of rounding on the last return (VAT kept): exactly what is left.
+        if (retain) {
+          net = goodsLeft;
+          gross = goodsLeft;
         }
       }
       const newReturned = r2(returned + gross);
@@ -184,7 +215,7 @@ export class BillReturnService {
       const note = await (tx[c.note] as any).create({
         data: {
           companyId, [c.partyKey]: order[c.partyKey], [c.orderKey]: order.id, [c.numberKey]: number,
-          dateAd: date, dateBs: adToBs(date), reason, amount: gross, vatAmount: vat,
+          dateAd: date, dateBs: adToBs(date), reason, amount: gross, vatAmount: vat, vatRetained: retain,
           items: lines as unknown as Prisma.InputJsonValue, refundAmount: refund, refundMethod,
           status: 'APPLIED', notes: input.notes,
         },

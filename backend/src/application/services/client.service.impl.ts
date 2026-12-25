@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertCompanyHas, settingNewValue } from '../../../core/utils/plan-features';
 import { assertTaskLink } from '../../../core/utils/task-link';
+import { normalizeCreditTerms } from '../../../core/utils/credit-terms';
 import { CreateClientDTO, UpdateClientDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 import { PartyStatementService, StatementPeriod } from './party-statement.service';
@@ -45,10 +46,11 @@ export class ClientServiceImpl {
   private async assertTermsAllowed(companyId: string, dto: Record<string, unknown>, saved?: Record<string, unknown> | null) {
     // "Immediate" is the form's default and means no terms.
     const terms = dto.paymentTerms === 'Immediate' ? { ...dto, paymentTerms: null } : dto;
-    if (settingNewValue(terms, ['paymentTerms', 'creditLimit'], saved)) await assertCompanyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
+    if (settingNewValue(terms, ['paymentTerms', 'creditDays', 'creditLimit'], saved)) await assertCompanyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
   }
 
-  async create(dto: CreateClientDTO) {
+  async create(input: CreateClientDTO) {
+    const dto = normalizeCreditTerms(input);
     await this.assertTermsAllowed(dto.companyId, dto as Record<string, unknown>);
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     const { attachments, ...data } = dto;
@@ -64,9 +66,10 @@ export class ClientServiceImpl {
     });
   }
 
-  async update(id: string, companyId: string, dto: UpdateClientDTO) {
+  async update(id: string, companyId: string, input: UpdateClientDTO) {
     const client = await this.prisma.client.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!client) throw new NotFoundException('Client not found');
+    const dto = normalizeCreditTerms(input, client);
     await assertTaskLink(this.prisma, companyId, dto.taskId);
     await this.assertTermsAllowed(companyId, dto as Record<string, unknown>, client);
     if (dto.openingBalance !== undefined) await assertOpeningCoversPaid(this.prisma, companyId, 'CLIENT', id, dto.openingBalance);

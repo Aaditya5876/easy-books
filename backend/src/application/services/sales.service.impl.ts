@@ -235,7 +235,7 @@ export class SalesServiceImpl {
           paidAmount: 0,
           tdsRate,
           tdsAmount,
-          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, useTerms ? client.paymentTerms : null),
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, useTerms ? client.paymentTerms : null, client.creditDays),
           status: 'PENDING',
           taskId,
           clientId: client.id,

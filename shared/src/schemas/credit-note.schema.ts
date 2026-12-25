@@ -23,6 +23,9 @@ const returnNote = {
   amount: z.coerce.number().positive().finite().optional(),
   refund: Refund.nullable().optional(),
   notes: z.string().max(500).optional(),
+  // Returned after the bill's credit term with the VAT kept on the bill: only
+  // the amount before VAT comes off (allowed once the term is over).
+  vatRetained: z.boolean().optional(),
 };
 const oneWay = (d: { lines?: unknown[]; amount?: number }) => (d.lines?.length ? 1 : 0) + (d.amount ? 1 : 0) === 1;
 const oneWayMsg = { message: 'Give the returned lines or an amount (one of them)' };

@@ -29,3 +29,4 @@ export * from './print-design';
 export * from './income-tax';
 export * from './tds';
 export * from './payment-terms';
+export * from './vat-credit';

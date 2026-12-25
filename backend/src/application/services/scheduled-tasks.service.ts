@@ -9,6 +9,10 @@ import { PortalNotificationService } from './portal-notification.service';
 import { bsYearMonth, effectiveModules, hasModule, PLAN_TIER_LABELS, type PlanTier } from '@easy-books/shared';
 import { purgeRecycleBin } from './recycle-bin.service.impl';
 import { IDEMPOTENCY_TTL_MS } from '../../modules/interceptors/idempotency.interceptor';
+import { LedgerPostingService, SYSTEM_ACCOUNTS } from './ledger-posting.service';
+import {
+  addDay, BILL_SELECT, dueNow, OPEN_TO_RULE, RuleBill, settledByDeadline, vatLeft, VAT_REMINDER_RANK, vatReminderStage,
+} from '../../../core/utils/vat-credit-rule';
 
 // Fully automatic monthly fee billing + payroll — no button click required.
 // Deliberately runs DAILY rather than "on the 1st of the month": fee/payroll
@@ -33,6 +37,7 @@ export class ScheduledTasksService {
     private readonly payrollEngine: PayrollEngineService,
     private readonly notifications: NotificationServiceImpl,
     private readonly portalNotifications: PortalNotificationService,
+    private readonly ledgerPosting: LedgerPostingService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -166,6 +171,121 @@ export class ScheduledTasksService {
     }
   }
 
+  // ─── 180-day input VAT rule (VAT Act s.17(9)) ───────────────────────────────
+  // A purchase bill not paid in full by its VAT claim deadline loses its input
+  // VAT credit: from the day after, the VAT still claimed on it is taken back —
+  // Dr VAT Credit Lost / Cr VAT Receivable, dated the day after the deadline
+  // (the first period after the 180 days), referenceType INPUT_VAT_REVERSAL.
+  // Once per bill (claimed in the same transaction as the posting); paying
+  // later never gives it back. A legal duty, so every plan gets it. A date in
+  // a closed fiscal year can't be posted: the bill is left for the accountant
+  // (reopen the year) and the admin is told once.
+  async reverseLapsedInputVat(today = nepalToday()): Promise<number> {
+    const todayDate = new Date(`${today}T00:00:00Z`);
+    const lapsed = await this.prisma.purchaseOrder.findMany({
+      where: { ...OPEN_TO_RULE, vatCreditDeadline: { lt: todayDate } },
+      select: BILL_SELECT,
+      orderBy: [{ companyId: 'asc' }, { vatCreditDeadline: 'asc' }],
+    });
+    const lost = new Map<string, (RuleBill & { amount: number })[]>();
+    const closed = new Map<string, RuleBill[]>();
+    for (const bill of lapsed) {
+      try {
+        if (await settledByDeadline(this.prisma, bill, bill.vatCreditDeadline!)) continue;
+        const date = addDay(bill.vatCreditDeadline!);
+        try {
+          await this.ledgerPosting.assertOpenTx(this.prisma, bill.companyId, [date]);
+        } catch {
+          if (bill.vatCreditReminder !== 'CLOSED') {
+            const res = await this.prisma.purchaseOrder.updateMany({ where: { id: bill.id, vatCreditReminder: bill.vatCreditReminder }, data: { vatCreditReminder: 'CLOSED' } });
+            if (res.count) closed.set(bill.companyId, [...(closed.get(bill.companyId) ?? []), bill]);
+          }
+          continue;
+        }
+        const amount = Math.max(0, vatLeft(bill));
+        const done = await this.prisma.$transaction(async (tx) => {
+          const claim = await tx.purchaseOrder.updateMany({
+            where: { id: bill.id, vatCreditReversedAt: null, deletedAt: null },
+            data: { vatCreditReversedAt: new Date(), vatCreditReversedAmount: amount },
+          });
+          if (!claim.count) return false;
+          await this.ledgerPosting.postLines(tx, bill.companyId, {
+            date,
+            description: `Input VAT credit lost — Purchase #${bill.orderNumber} (${bill.vendorName}) not paid within the claim period`,
+            referenceType: 'INPUT_VAT_REVERSAL',
+            referenceId: bill.id,
+            lines: [
+              { account: SYSTEM_ACCOUNTS.VAT_CREDIT_LOST, type: 'EXPENSE', debit: amount },
+              { account: SYSTEM_ACCOUNTS.VAT_RECEIVABLE, type: 'ASSET', credit: amount },
+            ],
+          });
+          return true;
+        });
+        if (done && amount > 0) lost.set(bill.companyId, [...(lost.get(bill.companyId) ?? []), { ...bill, amount }]);
+      } catch (err) {
+        this.logger.error(`Input VAT reversal failed for purchase ${bill.id}: ${(err as Error).message}`);
+      }
+    }
+    const money = (v: number) => `NPR ${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    const list = (bills: { orderNumber: string; vendorName: string }[], extra: (b: any) => string = () => '') => {
+      const shown = bills.slice(0, 5).map((b) => `#${b.orderNumber} ${b.vendorName}${extra(b)}`).join('; ');
+      return bills.length > 5 ? `${shown} and ${bills.length - 5} more` : shown;
+    };
+    for (const [companyId, bills] of lost) {
+      const total = bills.reduce((t, b) => t + b.amount, 0);
+      await this.notifications.notifyRole(companyId, ['ADMIN', 'ACCOUNTANT'], {
+        type: 'VAT_CREDIT',
+        title: `VAT credit lost on ${bills.length} purchase bill${bills.length === 1 ? '' : 's'}: ${money(total)}`,
+        message: `Not paid in full within the claim period (VAT Act s.17(9)), so the input VAT was taken back: ${list(bills, (b) => ` ${money(b.amount)}`)}. Paying them now does not bring it back.`,
+        link: '/purchase',
+        referenceType: 'INPUT_VAT_REVERSAL',
+      });
+    }
+    for (const [companyId, bills] of closed) {
+      await this.notifications.notifyRole(companyId, ['ADMIN', 'ACCOUNTANT'], {
+        type: 'VAT_CREDIT',
+        title: 'VAT credit lost — could not be booked',
+        message: `The VAT claim period of ${list(bills)} ended in a fiscal year that is closed, so the lost input VAT could not be taken back. Reopen the year in Settings → Fiscal Year (it is booked the next night) or ask your accountant.`,
+        link: '/settings',
+        referenceType: 'INPUT_VAT_REVERSAL',
+      });
+    }
+    return [...lost.values()].reduce((t, b) => t + b.length, 0);
+  }
+
+  // Unpaid VAT bills 30, 15 and 7 days before their VAT claim deadline: one
+  // message per company per night, each stage once per bill (claimed first).
+  async notifyVatCreditDeadlines(today = nepalToday()): Promise<void> {
+    const todayDate = new Date(`${today}T00:00:00Z`);
+    const bills = await this.prisma.purchaseOrder.findMany({
+      where: { ...OPEN_TO_RULE, vatCreditDeadline: { gte: todayDate, lte: addDay(todayDate, 30) } },
+      select: BILL_SELECT,
+      orderBy: { vatCreditDeadline: 'asc' },
+    });
+    const byCompany = new Map<string, (RuleBill & { daysLeft: number })[]>();
+    for (const b of bills) {
+      if (dueNow(b) <= 0.005 || vatLeft(b) <= 0) continue;
+      const daysLeft = daysUntil(b.vatCreditDeadline!, today);
+      const stage = vatReminderStage(daysLeft);
+      if (!stage || VAT_REMINDER_RANK[stage] <= (VAT_REMINDER_RANK[b.vatCreditReminder ?? ''] ?? 0)) continue;
+      const res = await this.prisma.purchaseOrder.updateMany({ where: { id: b.id, vatCreditReminder: b.vatCreditReminder }, data: { vatCreditReminder: stage } });
+      if (res.count) byCompany.set(b.companyId, [...(byCompany.get(b.companyId) ?? []), { ...b, daysLeft }]);
+    }
+    const money = (v: number) => `NPR ${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    for (const [companyId, list] of byCompany) {
+      const vat = list.reduce((t, b) => t + vatLeft(b), 0);
+      const when = (d: number) => (d === 0 ? 'last day today' : `${d} day${d === 1 ? '' : 's'} left`);
+      const shown = list.slice(0, 5).map((b) => `#${b.orderNumber} ${b.vendorName} (VAT ${money(vatLeft(b))}, ${when(b.daysLeft)})`).join('; ');
+      await this.notifications.notifyRole(companyId, ['ADMIN', 'ACCOUNTANT'], {
+        type: 'VAT_CREDIT',
+        title: `VAT claim deadline near: ${list.length} unpaid bill${list.length === 1 ? '' : 's'}, VAT ${money(vat)}`,
+        message: `Pay in full by the deadline or the input VAT is lost (VAT Act s.17(9)): ${shown}${list.length > 5 ? ` and ${list.length - 5} more` : ''}.`,
+        link: '/purchase',
+        referenceType: 'VAT_CREDIT_DEADLINE',
+      });
+    }
+  }
+
   // A scheduled downgrade's date has come: switch the tier and tell the admin.
   async applyPendingPlanTiers() {
     const due = await this.prisma.company.findMany({
@@ -242,6 +362,17 @@ export class ScheduledTasksService {
       await this.notifyBankGuarantees();
     } catch (err) {
       this.logger.error(`Bank guarantee reminders failed: ${(err as Error).message}`);
+    }
+    // 180-day input VAT rule: take back lost credit, then warn about the next deadlines.
+    try {
+      await this.reverseLapsedInputVat();
+    } catch (err) {
+      this.logger.error(`Input VAT reversal failed: ${(err as Error).message}`);
+    }
+    try {
+      await this.notifyVatCreditDeadlines();
+    } catch (err) {
+      this.logger.error(`VAT claim deadline reminders failed: ${(err as Error).message}`);
     }
 
     // Idempotency keys only need to outlive a retry — keep a day.

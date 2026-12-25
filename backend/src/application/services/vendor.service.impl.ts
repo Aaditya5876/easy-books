@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { assertCompanyHas, settingNewValue } from '../../../core/utils/plan-features';
 import { assertTaskLink } from '../../../core/utils/task-link';
+import { normalizeCreditTerms, refreshVatCreditDeadlinesTx } from '../../../core/utils/credit-terms';
 import { CreateVendorDTO, UpdateVendorDTO } from '@easy-books/shared';
 import { LedgerPostingService } from './ledger-posting.service';
 import { PartyStatementService, StatementPeriod } from './party-statement.service';
@@ -45,10 +46,11 @@ export class VendorServiceImpl {
   private async assertTermsAllowed(companyId: string, dto: Record<string, unknown>, saved?: Record<string, unknown> | null) {
     // "Immediate" is the form's default and means no terms.
     const terms = dto.paymentTerms === 'Immediate' ? { ...dto, paymentTerms: null } : dto;
-    if (settingNewValue(terms, ['paymentTerms', 'creditLimit'], saved)) await assertCompanyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
+    if (settingNewValue(terms, ['paymentTerms', 'creditDays', 'creditLimit'], saved)) await assertCompanyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
   }
 
-  async create(dto: CreateVendorDTO) {
+  async create(input: CreateVendorDTO) {
+    const dto = normalizeCreditTerms(input);
     await this.assertTermsAllowed(dto.companyId, dto as Record<string, unknown>);
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     const { attachments, ...data } = dto;
@@ -64,9 +66,10 @@ export class VendorServiceImpl {
     });
   }
 
-  async update(id: string, companyId: string, dto: UpdateVendorDTO) {
+  async update(id: string, companyId: string, input: UpdateVendorDTO) {
     const vendor = await this.prisma.vendor.findFirst({ where: { id, companyId, deletedAt: null } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    const dto = normalizeCreditTerms(input, vendor);
     await assertTaskLink(this.prisma, companyId, dto.taskId);
     await this.assertTermsAllowed(companyId, dto as Record<string, unknown>, vendor);
     if (dto.openingBalance !== undefined) await assertOpeningCoversPaid(this.prisma, companyId, 'VENDOR', id, dto.openingBalance);
@@ -76,6 +79,8 @@ export class VendorServiceImpl {
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.vendor.update({ where: { id }, data: data as any });
       const memo = await syncPartyPapersMemoTx(tx, companyId, 'vendor', updated, files);
+      // New terms or a written agreement: the VAT claim deadlines of its open bills follow.
+      if (['paymentTerms', 'creditDays', 'creditAgreementDate'].some((k) => k in dto)) await refreshVatCreditDeadlinesTx(tx, companyId, updated);
       if (dto.openingBalance !== undefined && Number(updated.openingBalance) !== Number(vendor.openingBalance)) {
         await this.ledgerPosting.postOpeningBalanceTx(tx, companyId, {
           party: 'VENDOR', partyId: id, partyName: updated.name, amount: Number(updated.openingBalance), date: vendor.createdAt,

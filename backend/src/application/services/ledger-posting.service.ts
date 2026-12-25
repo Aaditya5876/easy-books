@@ -8,7 +8,7 @@ import { nepalDay } from '../../../core/utils/bills-due';
 
 type Tx = Prisma.TransactionClient;
 
-const SYSTEM_ACCOUNTS = {
+export const SYSTEM_ACCOUNTS = {
   SALES_REVENUE: 'Sales Revenue',
   SALES_RETURNS: 'Sales Returns',
   ACCOUNTS_RECEIVABLE: 'Accounts Receivable',
@@ -17,6 +17,8 @@ const SYSTEM_ACCOUNTS = {
   ACCOUNTS_PAYABLE: 'Accounts Payable',
   VAT_PAYABLE: 'VAT Payable',
   VAT_RECEIVABLE: 'VAT Receivable',
+  // Input VAT that can no longer be claimed (180-day rule, VAT Act s.17(9)): a cost.
+  VAT_CREDIT_LOST: 'VAT Credit Lost',
   SALARY_EXPENSE: 'Salary Expense',
   SSF_EXPENSE: 'SSF Expense',
   SSF_PAYABLE: 'SSF Payable',

@@ -35,7 +35,7 @@ import { TdsField, EMPTY_TDS, EMPTY_CUSTOMS, tdsRateOf, tdsError, customsError, 
 // CIF / import-export is hidden for now (to be released later) — restore the TradeSection import with the box below.
 // import TradeSection from '../components/shared/TradeFields';
 import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradePayload, tradeRate } from '../components/shared/TradeFields';
-import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
+import BillStatusBadge, { BillDueDate, billStatusLabel, VatCreditDeadline } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
 import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
 import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
@@ -45,6 +45,7 @@ import { useFromJob } from '@/lib/useFromJob';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 import { nepalToday } from '@/lib/nepalToday';
+import { termsText } from '@/components/shared/CreditTermsFields';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -323,7 +324,10 @@ export default function Purchase() {
       <span className="text-muted-foreground">{t('purchase.itemsCount', { count: row.items?.length || 0, defaultValue: '{{count}} items' })}</span>
     )},
     { key: 'is_vat', label: t('purchase.vat', { defaultValue: 'VAT' }), render: (row) => (
-      <Badge variant={row.is_vat ? 'default' : 'secondary'}>{row.is_vat ? t('purchase.vatYes', { defaultValue: 'VAT' }) : t('purchase.vatNo', { defaultValue: 'Non-VAT' })}</Badge>
+      <div>
+        <Badge variant={row.is_vat ? 'default' : 'secondary'}>{row.is_vat ? t('purchase.vatYes', { defaultValue: 'VAT' }) : t('purchase.vatNo', { defaultValue: 'Non-VAT' })}</Badge>
+        <VatCreditDeadline bill={row} />
+      </div>
     )},
     { key: 'total_amount', label: t('purchase.total', { defaultValue: 'Total' }), render: (row) => (
       <span className="font-semibold font-mono">NPR {Number(row.total_amount || 0).toLocaleString()}</span>
@@ -433,7 +437,7 @@ export default function Purchase() {
                       vendor_address: vend.address || '',
                       vendor_pan: vend.pan_vat || '',
                       // Their payment terms set the due date (if none typed yet).
-                      due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, vend.payment_terms) : ''),
+                      due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, vend.payment_terms, vend.credit_days) : ''),
                     }));
                   }}>
                     <SelectTrigger className="h-8 text-sm">
@@ -447,7 +451,7 @@ export default function Purchase() {
                   </Select>
                   {pickedVendor && (pickedVendor.payment_terms || vendorCredit) && (
                     <p className={`mt-1 text-[11px] ${vendorCredit?.over ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
-                      {pickedVendor.payment_terms && t('bills.termsLine', { terms: pickedVendor.payment_terms, defaultValue: 'Terms: {{terms}}' })}
+                      {pickedVendor.payment_terms && t('bills.termsLine', { terms: termsText(t, pickedVendor), defaultValue: 'Terms: {{terms}}' })}
                       {pickedVendor.payment_terms && vendorCredit && ' · '}
                       {vendorCredit && (vendorCredit.over
                         ? t('bills.vendorCreditOver', { limit: vendorCredit.limit.toLocaleString('en-IN'), after: vendorCredit.after.toLocaleString('en-IN'), defaultValue: 'Over their credit limit: you would owe NPR {{after}} (limit NPR {{limit}})' })

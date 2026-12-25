@@ -18,9 +18,6 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
 } from "@/components/ui/dialog";
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
-} from "@/components/ui/select";
 import PageLoader from '../components/PageLoader';
 import EmptyState from '../components/EmptyState';
 import {
@@ -32,11 +29,10 @@ import { VENDOR_FIELDS } from '../components/shared/bulkImportFields';
 import PartyStatementDialog from '../components/shared/PartyStatementDialog';
 import { toast } from 'sonner';
 import { useModules } from '@/lib/useModules';
+import CreditTermsFields, { creditTermsPayload } from '@/components/shared/CreditTermsFields';
 import { apiErrorMessage } from '@/lib/bills';
 
-const PAYMENT_TERMS = ['Immediate', 'NET-15', 'NET-30', 'NET-45', 'NET-60'];
-const PAYMENT_TERM_KEYS = { 'Immediate': 'immediate', 'NET-15': 'net15', 'NET-30': 'net30', 'NET-45': 'net45', 'NET-60': 'net60' };
-const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', notes: '', attachments: [] };
+const EMPTY_FORM = { name: '', contact_person: '', phone: '', email: '', address: '', pan_vat: '', opening_balance: '', credit_limit: '', payment_terms: 'Immediate', credit_days: '', credit_agreement_date: '', notes: '', attachments: [] };
 
 export default function Vendors() {
   const { t } = useTranslation();
@@ -93,6 +89,7 @@ export default function Vendors() {
         company_id: companyId,
         opening_balance: form.opening_balance ? parseFloat(form.opening_balance) : 0,
         credit_limit: form.credit_limit ? parseFloat(form.credit_limit) : null,
+        ...creditTermsPayload(form),
       });
       setForm(EMPTY_FORM);
       setShowAdd(false);
@@ -111,6 +108,7 @@ export default function Vendors() {
         attachments: attachmentUrls(editVendor.attachments),
         opening_balance: parseFloat(editVendor.opening_balance) || 0,
         credit_limit: editVendor.credit_limit ? parseFloat(editVendor.credit_limit) : null,
+        ...creditTermsPayload(editVendor),
       });
       setEditVendor(null);
       loadData();
@@ -222,17 +220,7 @@ export default function Vendors() {
                 </div>
               </div>
 
-              {termsOn && (
-              <div className="space-y-1">
-                <Label className="text-xs font-medium">{t('vendors.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
-                <Select value={form.payment_terms} onValueChange={v => setForm({ ...form, payment_terms: v })}>
-                  <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {PAYMENT_TERMS.map(term => <SelectItem key={term} value={term}>{t(`vendors.paymentTerm.${PAYMENT_TERM_KEYS[term]}`, { defaultValue: term })}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-              )}
+              <CreditTermsFields kind="vendor" termsOn={termsOn} value={form} onChange={setForm} />
 
               <div className="space-y-1">
                 <Label className="text-xs font-medium">{t('vendors.notes', { defaultValue: 'Notes' })}</Label>
@@ -355,17 +343,7 @@ export default function Vendors() {
                   </div>
                 </div>
 
-                {termsOn && (
-                <div className="space-y-1">
-                  <Label className="text-xs font-medium">{t('vendors.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
-                  <Select value={editVendor.payment_terms} onValueChange={v => setEditVendor({ ...editVendor, payment_terms: v })}>
-                    <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {PAYMENT_TERMS.map(term => <SelectItem key={term} value={term}>{t(`vendors.paymentTerm.${PAYMENT_TERM_KEYS[term]}`, { defaultValue: term })}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                )}
+                <CreditTermsFields kind="vendor" termsOn={termsOn} value={editVendor} onChange={setEditVendor} />
 
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">{t('vendors.notes', { defaultValue: 'Notes' })}</Label>

@@ -79,7 +79,7 @@ export class LedgerDetailService {
     const put = (type: string, id: string, partyName: string | null, documentNumber: string | null = null) => out.set(`${type}:${id}`, { partyName, documentNumber });
 
     const [pos, sos, pays, openingV, openingC, txns, cns, dns, payrolls] = await Promise.all([
-      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: [...ids('PURCHASE_ORDER'), ...ids('PURCHASE_ORDER_CANCEL')] } }, select: { id: true, vendorName: true, orderNumber: true } }),
+      this.prisma.purchaseOrder.findMany({ where: { companyId, id: { in: [...ids('PURCHASE_ORDER'), ...ids('PURCHASE_ORDER_CANCEL'), ...ids('INPUT_VAT_REVERSAL'), ...ids('INPUT_VAT_REVERSAL_CANCEL')] } }, select: { id: true, vendorName: true, orderNumber: true } }),
       this.prisma.salesOrder.findMany({ where: { companyId, id: { in: [...ids('SALES_ORDER'), ...ids('SALES_ORDER_CANCEL')] } }, select: { id: true, clientName: true, invoiceNumber: true } }),
       this.prisma.payment.findMany({
         where: { companyId, id: { in: [...ids('PAYMENT'), ...ids('PAYMENT_VOID')] } },
@@ -92,8 +92,9 @@ export class LedgerDetailService {
       this.prisma.debitNote.findMany({ where: { companyId, id: { in: [...ids('DEBIT_NOTE'), ...ids('DEBIT_NOTE_CANCEL')] } }, select: { id: true, debitNoteNumber: true, vendor: { select: { name: true } } } }),
       this.prisma.payroll.findMany({ where: { companyId, id: { in: [...ids('PAYROLL'), ...ids('PAYROLL_ACCRUAL')] } }, select: { id: true, month: true, employee: { select: { name: true } } } }),
     ]);
-    // *_CANCEL = the same document cancelled (its reversing entries).
-    for (const p of pos) for (const type of ['PURCHASE_ORDER', 'PURCHASE_ORDER_CANCEL']) put(type, p.id, p.vendorName, p.orderNumber);
+    // *_CANCEL = the same document cancelled (its reversing entries);
+    // INPUT_VAT_REVERSAL = the bill's VAT credit lost under the 180-day rule.
+    for (const p of pos) for (const type of ['PURCHASE_ORDER', 'PURCHASE_ORDER_CANCEL', 'INPUT_VAT_REVERSAL', 'INPUT_VAT_REVERSAL_CANCEL']) put(type, p.id, p.vendorName, p.orderNumber);
     for (const s of sos) for (const type of ['SALES_ORDER', 'SALES_ORDER_CANCEL']) put(type, s.id, s.clientName, s.invoiceNumber);
     for (const p of pays) {
       // PAYMENT_VOID = the same payment undone (its cheque bounced / was cancelled).

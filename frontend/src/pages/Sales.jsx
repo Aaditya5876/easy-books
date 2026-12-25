@@ -50,6 +50,7 @@ import { invoiceLabels } from '@/lib/printLabels';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 import { nepalToday } from '@/lib/nepalToday';
+import { termsText } from '@/components/shared/CreditTermsFields';
 
 const EMPTY_FORM = {
   task_id: '', // Workflow job this record is for (optional)
@@ -174,7 +175,7 @@ export default function Sales() {
         client_address: cl.address || '',
         client_pan: cl.pan_vat || '',
         // Their payment terms set the collect-by date (if none typed yet).
-        due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, cl.payment_terms) : ''),
+        due_date: f.due_date || (f.pay_now.mode !== 'FULL' ? dueFromTerms(f.date_ad, cl.payment_terms, cl.credit_days) : ''),
       }));
     }
   }
@@ -766,7 +767,7 @@ export default function Sales() {
                 </p>
               )}
               {pickedClient?.payment_terms && pickedClient.payment_terms !== 'Immediate' && (
-                <p className="text-[11px] text-muted-foreground">{t('bills.termsLine', { terms: pickedClient.payment_terms, defaultValue: 'Terms: {{terms}}' })}</p>
+                <p className="text-[11px] text-muted-foreground">{t('bills.termsLine', { terms: termsText(t, pickedClient), defaultValue: 'Terms: {{terms}}' })}</p>
               )}
 
               {/* Notes */}

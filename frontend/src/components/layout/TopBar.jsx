@@ -421,6 +421,8 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
     SUBSCRIPTION_RENEWAL_REQUESTED: { Icon: Send, bg: 'bg-blue-50', color: 'text-blue-500' },
     // Bills to pay / money to collect: due soon or overdue (nightly).
     BILL_DUE: { Icon: Clock, bg: 'bg-amber-50', color: 'text-amber-600' },
+    // 180-day VAT rule: claim deadline near, or input VAT credit lost (nightly).
+    VAT_CREDIT: { Icon: AlertTriangle, bg: 'bg-red-50', color: 'text-red-500' },
   };
 
   function timeAgo(iso) {

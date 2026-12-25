@@ -14,9 +14,16 @@ interface PartyInput {
 export interface ResolvedParty {
   id: string | null;
   name: string;
-  // The saved party's payment terms (null for a new / unlinked one).
+  // The saved party's payment terms (null for a new / unlinked one), the days
+  // of CUSTOM terms and the date of a written credit agreement.
   paymentTerms?: string | null;
+  creditDays?: number | null;
+  creditAgreementDate?: Date | null;
 }
+
+const TERMS_SELECT = { id: true, name: true, paymentTerms: true, creditDays: true, creditAgreementDate: true } as const;
+type SavedParty = { id: string; name: string; paymentTerms: string | null; creditDays: number | null; creditAgreementDate: Date | null };
+const terms = (p: SavedParty) => ({ paymentTerms: p.paymentTerms, creditDays: p.creditDays, creditAgreementDate: p.creditAgreementDate });
 
 // Every bill should belong to its vendor/client record, so their balance and
 // statement are complete:
@@ -34,23 +41,23 @@ async function resolveParty(
   const label = model === 'vendor' ? 'Vendor' : 'Client';
   const typedName = (input.name ?? '').trim().replace(/\s+/g, ' ');
   const delegate = (model === 'vendor' ? tx.vendor : tx.client) as unknown as {
-    findFirst(args: unknown): Promise<{ id: string; name: string; paymentTerms: string | null } | null>;
+    findFirst(args: unknown): Promise<SavedParty | null>;
     create(args: unknown): Promise<{ id: string; name: string }>;
   };
 
   if (input.id) {
-    const found = await delegate.findFirst({ where: { id: input.id, companyId, deletedAt: null }, select: { id: true, name: true, paymentTerms: true } });
+    const found = await delegate.findFirst({ where: { id: input.id, companyId, deletedAt: null }, select: TERMS_SELECT });
     if (!found) throw new BadRequestException(`${label} not found in this company`);
-    return { id: found.id, name: typedName || found.name, paymentTerms: found.paymentTerms };
+    return { id: found.id, name: typedName || found.name, ...terms(found) };
   }
   if (!typedName) throw new BadRequestException(`${label} name is required`);
 
   const match = await delegate.findFirst({
     where: { companyId, deletedAt: null, name: { equals: typedName, mode: 'insensitive' } },
-    select: { id: true, name: true, paymentTerms: true },
+    select: TERMS_SELECT,
     orderBy: { createdAt: 'asc' },
   });
-  if (match) return { id: match.id, name: match.name, paymentTerms: match.paymentTerms };
+  if (match) return { id: match.id, name: match.name, ...terms(match) };
   if (!createIfMissing) return { id: null, name: typedName };
 
   const created = await delegate.create({

@@ -7,7 +7,7 @@ import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { adToBs, billTds, netOfReturns } from '@easy-books/shared';
+import { adToBs, billTds, bsFiscalYearOfAd, netOfReturns, vatCreditDaysLeft, vatCreditDeadline } from '@easy-books/shared';
 import { VAT_RATE } from '../../domain/vo';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { billFilesById, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
@@ -16,6 +16,7 @@ import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payN
 import { parseCustoms, parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate, parseOrderedBy, parseVendorBillNumber } from '../../../core/utils/bill-details';
 import { bucketDue, nepalDay, nepalToday, withDue } from '../../../core/utils/bills-due';
+import { addDay, BILL_SELECT, dueNow, OPEN_TO_RULE, vatLeft } from '../../../core/utils/vat-credit-rule';
 import { assertUnlockedEdit, FILL_ONCE_PURCHASE_FIELDS, LOCKED_PURCHASE_FIELDS, parseCancelReason } from '../../../core/utils/bill-lock';
 import { resolveVendorTx } from '../../../core/utils/bill-party';
 import { createBillJobTx } from '../../../core/utils/task-number';
@@ -101,6 +102,44 @@ export class PurchaseServiceImpl {
   // due in the next 7 days (today included, soonest first), and totals incl.
   // bills due later or with no due date. "Due" is the cash still to pay, after
   // TDS still to keep back. Dates are compared as Nepal calendar days.
+  // 180-day VAT rule (VAT Act s.17(9)), for the Dashboard: unpaid VAT bills
+  // within 30 days of their claim deadline (or past it, waiting for tonight's
+  // reversal), soonest first, and the credit already lost this fiscal year.
+  async vatCreditAtRisk(companyId: string, today = nepalToday()) {
+    const todayDate = new Date(`${today}T00:00:00Z`);
+    const [open, reversed] = await Promise.all([
+      this.prisma.purchaseOrder.findMany({
+        where: { companyId, ...OPEN_TO_RULE, vatCreditDeadline: { lte: addDay(todayDate, 30) } },
+        select: BILL_SELECT,
+        orderBy: { vatCreditDeadline: 'asc' },
+      }),
+      this.prisma.purchaseOrder.findMany({
+        where: { companyId, vatCreditReversedAt: { not: null }, vatCreditDeadline: { gte: addDay(todayDate, -400) } },
+        select: { vatCreditDeadline: true, vatCreditReversedAmount: true },
+      }),
+    ]);
+    const atRisk = open
+      .filter((b) => dueNow(b) > 0.005 && vatLeft(b) > 0)
+      .map((b) => ({
+        id: b.id, orderNumber: b.orderNumber, vendorId: b.vendorId, vendorName: b.vendorName,
+        deadline: b.vatCreditDeadline!.toISOString().slice(0, 10),
+        daysLeft: vatCreditDaysLeft(b.vatCreditDeadline!, today),
+        vat: vatLeft(b), due: dueNow(b),
+      }));
+    const fy = bsFiscalYearOfAd(todayDate);
+    const lost = reversed.filter((b) => bsFiscalYearOfAd(addDay(b.vatCreditDeadline!)) === fy);
+    return {
+      atRisk: atRisk.slice(0, 20),
+      totals: {
+        atRiskCount: atRisk.length,
+        atRiskVat: round2(atRisk.reduce((t, b) => t + b.vat, 0)),
+        lostCount: lost.length,
+        lostVat: round2(lost.reduce((t, b) => t + Number(b.vatCreditReversedAmount), 0)),
+        fiscalYear: fy,
+      },
+    };
+  }
+
   async toPay(companyId: string) {
     const bills = await this.prisma.purchaseOrder.findMany({
       where: { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] } },
@@ -229,7 +268,14 @@ export class PurchaseServiceImpl {
           paidAmount: 0,
           tdsRate,
           tdsAmount,
-          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, useTerms ? vendor.paymentTerms : null),
+          dueDate: dueDateFromTerms(dueDate, payNow.type, dateAd, useTerms ? vendor.paymentTerms : null, vendor.creditDays),
+          // 180-day VAT claim deadline (customs VAT is paid to Customs, not
+          // a supplier, so only the supplier's VAT counts). The vendor's
+          // written credit agreement applies whatever the plan.
+          vatCreditDeadline: vatCreditDeadline({
+            billDate: dateAd, vatAmount,
+            agreement: { date: vendor.creditAgreementDate, paymentTerms: vendor.paymentTerms, creditDays: vendor.creditDays },
+          }),
           vendorBillNumber,
           orderedBy,
           customsDuty: customs?.duty ?? 0,
@@ -462,6 +508,13 @@ export class PurchaseServiceImpl {
     });
     if (!claimed.count) throw new BadRequestException('This bill changed meanwhile — reload and try again');
     await this.ledgerPosting.reverseAsOfTx(tx, companyId, 'PURCHASE_ORDER', order.id, day, `Cancelled Purchase #${order.orderNumber} — ${order.vendorName}: ${reason}`);
+    // Its VAT credit was already taken back (180-day rule): with the bill gone,
+    // that is undone too, or VAT Receivable would be reduced twice. Read after
+    // the claim (row locked), so a reversal booked meanwhile is seen.
+    const { vatCreditReversedAt } = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: order.id }, select: { vatCreditReversedAt: true } });
+    if (vatCreditReversedAt) {
+      await this.ledgerPosting.reverseAsOfTx(tx, companyId, 'INPUT_VAT_REVERSAL', order.id, day, `Cancelled Purchase #${order.orderNumber} — lost VAT credit undone`);
+    }
     // Stock already sold can't be taken back out: moveStockTx refuses, and the whole cancel with it.
     for (const item of order.items) {
       if (item.inventoryItemId) {
