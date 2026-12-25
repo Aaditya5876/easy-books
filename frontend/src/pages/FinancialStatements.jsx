@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { apiErrorMessage, round2 } from '@/lib/bills';
 import { cn } from '@/lib/utils';
+import { vatRowHighlighted, vatRowNote } from '@/lib/vatRegister';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { useModules } from '@/lib/useModules';
 import {
@@ -424,9 +425,12 @@ function VatRegister({ t, d }) {
     <tbody>
       {rows.length === 0 && <tr><td colSpan={9} className="py-4 text-center text-muted-foreground">{t('fs.nothing', { defaultValue: 'Nothing in this period.' })}</td></tr>}
       {rows.map((r, i) => (
-        <tr key={i} className={cn('border-b border-border/50', r.isReturn && 'text-red-700 dark:text-red-400')}>
+        <tr key={i} className={cn('border-b border-border/50', vatRowHighlighted(r) && 'text-red-700 dark:text-red-400')}>
           <td className="py-1 text-xs whitespace-nowrap">{r.dateBs}</td>
-          <td className="py-1 text-xs">{r.number}{r.isReturn && r.against ? ` (${t('fs.returnOf', { defaultValue: 'return of' })} ${r.against})` : ''}</td>
+          <td className="py-1 text-xs">
+            {r.number}{r.isReturn && r.against ? ` (${t('fs.returnOf', { defaultValue: 'return of' })} ${r.against})` : ''}
+            {vatRowNote(r, t) && <span className="block text-[10px] font-medium">{vatRowNote(r, t)}</span>}
+          </td>
           <td className="py-1 text-xs">{r.party}</td>
           <td className="py-1 text-xs">{r.pan}</td>
           <td className="n py-1 text-right font-mono">{neg(r.total)}</td>

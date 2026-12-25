@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updateFormError, updatePayload, matchesFilters, EMPTY_FILTERS } from './inventory';
+import { num, isLowStock, itemAgeDays, marginPercent, updateFormFrom, updateFormError, updatePayload, matchesFilters, EMPTY_FILTERS, inventoryName } from './inventory';
 
 describe('inventory helpers', () => {
   it('turns API decimal text into numbers', () => {
@@ -55,5 +55,16 @@ describe('inventory helpers', () => {
     expect(matchesFilters(item, { ...EMPTY_FILTERS, date_from: '30' }, now)).toBe(true);
     expect(matchesFilters(item, { ...EMPTY_FILTERS, date_from: '60' }, now)).toBe(false);
     expect(matchesFilters(item, { ...EMPTY_FILTERS, stock_location: 'admin@x.com' }, now)).toBe(false);
+  });
+});
+
+// Items added from the Inventory form have a name and often no description;
+// the name is what Sales and search must show.
+describe('inventoryName', () => {
+  it('is the item name, falling back to the description', () => {
+    expect(inventoryName({ item_name: 'Rice', description: '' })).toBe('Rice');
+    expect(inventoryName({ item_name: 'Rice', description: 'Long grain' })).toBe('Rice');
+    expect(inventoryName({ item_name: '', description: 'Test goods' })).toBe('Test goods');
+    expect(inventoryName({})).toBe('');
   });
 });

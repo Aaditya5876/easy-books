@@ -26,10 +26,23 @@ describe('partyAllocations', () => {
 });
 
 describe('billRowStatus', () => {
+  const bill = (o) => ({ total_amount: 1000, paid_amount: 0, returned_amount: 0, tds_amount: 0, tds_withheld: 0, status: 'PENDING', ...o });
   it('unpaid / partial / paid / cancelled', () => {
-    expect(billRowStatus(1000, 1000)).toBe('unpaid');
-    expect(billRowStatus(600, 1000)).toBe('partial');
-    expect(billRowStatus(0, 1000)).toBe('paid');
-    expect(billRowStatus(1000, 1000, true)).toBe('cancelled');
+    expect(billRowStatus(bill())).toBe('unpaid');
+    expect(billRowStatus(bill({ paid_amount: 400 }))).toBe('partial');
+    expect(billRowStatus(bill({ paid_amount: 1000 }))).toBe('paid');
+    expect(billRowStatus(bill({ status: 'CANCELLED' }))).toBe('cancelled');
+    expect(billRowStatus(bill({ status: 'cancelled' }))).toBe('cancelled');
+  });
+
+  // TDS to be kept back lowers what is owed in cash; it is not a payment.
+  it('an unpaid bill with TDS to keep back is unpaid, not part paid', () => {
+    expect(billRowStatus(bill({ total_amount: 1130, tds_amount: 15 }))).toBe('unpaid');
+    expect(billRowStatus(bill({ total_amount: 1130, tds_amount: 15, paid_amount: 1130, tds_withheld: 15 }))).toBe('paid');
+  });
+
+  it('a return is not a payment: partly returned and unpaid stays unpaid, fully returned is returned', () => {
+    expect(billRowStatus(bill({ returned_amount: 300 }))).toBe('unpaid');
+    expect(billRowStatus(bill({ returned_amount: 1000 }))).toBe('returned');
   });
 });

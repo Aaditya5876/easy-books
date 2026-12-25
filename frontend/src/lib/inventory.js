@@ -8,6 +8,10 @@ export const num = (v) => {
 };
 
 // At or below its own low-stock level (0 means "warn only when empty").
+// What to call an item: its name; older items made from a purchase line may
+// only have a description.
+export const inventoryName = (item) => String(item?.item_name || item?.description || '');
+
 export const isLowStock = (item) => num(item.quantity) <= num(item.low_stock_threshold);
 
 // Days since the item was added (there is no separate purchase date).

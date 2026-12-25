@@ -27,6 +27,7 @@ import { onCompaniesChanged } from '@/lib/companyEvents';
 import { getTodayBS } from '@/lib/nepaliDate';
 import { useRole } from '@/lib/useRole';
 import OpenClientDialog from '../settings/OpenClientDialog';
+import { inventoryName } from '@/lib/inventory';
 
 // Mirrors Settings.jsx's ROLE_I18N_KEY — kept local since it's the only other
 // place a role label is shown in the chrome.
@@ -404,9 +405,9 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
       .slice(0, 3)
       .forEach(v => results.push({ label: v.name, sub: v.phone || v.email || '', type: 'Vendor', path: '/vendors', Icon: Users }));
     searchData.inventory
-      .filter(i => i.description?.toLowerCase().includes(q))
+      .filter(i => inventoryName(i).toLowerCase().includes(q))
       .slice(0, 3)
-      .forEach(i => results.push({ label: i.description, sub: `Qty: ${i.quantity ?? 0}`, type: 'Inventory', path: '/inventory', Icon: Package }));
+      .forEach(i => results.push({ label: inventoryName(i), sub: `Qty: ${i.quantity ?? 0}`, type: 'Inventory', path: '/inventory', Icon: Package }));
     return results.slice(0, 8);
   }, [searchQuery, searchData]);
 

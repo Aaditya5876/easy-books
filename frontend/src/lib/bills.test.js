@@ -38,6 +38,12 @@ describe('billDue', () => {
     expect(billDue({ total_amount: 100, paid_amount: 100 })).toBe(0);
     expect(billDue({ total_amount: 100 })).toBe(100);
   });
+
+  // A cancelled bill is kept on record but nothing is owed on it.
+  it('is 0 for a cancelled bill, whatever was paid', () => {
+    expect(billDue({ total_amount: 1130, tds_amount: 15, status: 'CANCELLED' })).toBe(0);
+    expect(billDue({ total_amount: 1130, status: 'cancelled' })).toBe(0);
+  });
 });
 
 describe('billStatusKey', () => {

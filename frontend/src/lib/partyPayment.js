@@ -1,3 +1,4 @@
+import { billStatusKey } from './bills';
 // Payment method on the Transactions form → the party-payments API's, and back.
 export const PARTY_METHOD = { cash: 'CASH', bank: 'BANK_TRANSFER', cheque: 'CHEQUE', wallet: 'QR' };
 export const FROM_PARTY_METHOD = { CASH: 'cash', BANK_TRANSFER: 'bank', CHEQUE: 'cheque', QR: 'wallet' };
@@ -37,9 +38,10 @@ export function vatCreditLeftUnpaid(items, picked, plan) {
     .map((i) => ({ number: i.number, deadline: String(i.vatCreditDeadline).slice(0, 10) }));
 }
 
-// Bills as rows in Transactions: what is owed on each and its status.
-export function billRowStatus(due, total, cancelled) {
-  if (cancelled) return 'cancelled';
-  if (due <= 0.005) return 'paid';
-  return due < Number(total) - 0.005 ? 'partial' : 'unpaid';
+// A bill's status as a row in Transactions — the same rule as the Purchase and
+// Sales pages (billStatusKey): TDS still to be kept back and returns lower what
+// is owed, but neither is a payment.
+const ROW_STATUS = { CANCELLED: 'cancelled', RETURNED: 'returned', PENDING: 'unpaid', PARTIAL: 'partial', PAID: 'paid' };
+export function billRowStatus(bill) {
+  return ROW_STATUS[billStatusKey({ ...bill, status: String(bill?.status || '').toUpperCase() })];
 }

@@ -187,7 +187,7 @@ export default function Transactions() {
         description: `${kind === 'purchase' ? t('transactions.purchaseBill', { defaultValue: 'Purchase bill' }) : t('transactions.salesBill', { defaultValue: 'Sales bill' })} ${kind === 'purchase' ? b.order_number : b.invoice_number} · ${t('transactions.billTotalLabel', { defaultValue: 'total' })} NPR ${Number(b.total_amount || 0).toLocaleString()}`,
         party_name: kind === 'purchase' ? b.vendor_name : b.client_name,
         amount: Number(b.total_amount || 0),
-        status: billRowStatus(due, b.total_amount, String(b.status).toUpperCase() === 'CANCELLED'),
+        status: billRowStatus(b),
       };
     };
     const bills = [...purchases.map((b) => billRow(b, 'purchase')), ...sales.map((b) => billRow(b, 'sales'))];
@@ -569,8 +569,8 @@ export default function Transactions() {
     )},
     { key: 'status', label: t('transactions.colStatus', { defaultValue: 'Status' }), filterValue: colFilters.status, onFilterChange: v => setCol('status', v), filterPlaceholder: t('transactions.colStatusFilterPlaceholder', { defaultValue: 'e.g. pending' }), render: (row) => row.bill ? (
       <div className="flex items-center gap-1.5 whitespace-nowrap">
-        <Badge variant="outline" className={row.status === 'paid' ? 'text-green-700' : row.status === 'cancelled' ? 'text-muted-foreground' : 'text-amber-700'}>
-          {{ paid: t('transactions.billPaid', { defaultValue: 'Paid' }), partial: t('transactions.billPartial', { defaultValue: 'Part paid' }), unpaid: t('transactions.billUnpaid', { defaultValue: 'Unpaid' }), cancelled: statusLabels.cancelled }[row.status]}
+        <Badge variant="outline" className={row.status === 'paid' ? 'text-green-700' : row.status === 'cancelled' || row.status === 'returned' ? 'text-muted-foreground' : 'text-amber-700'}>
+          {{ paid: t('transactions.billPaid', { defaultValue: 'Paid' }), partial: t('transactions.billPartial', { defaultValue: 'Part paid' }), unpaid: t('transactions.billUnpaid', { defaultValue: 'Unpaid' }), returned: t('transactions.billReturned', { defaultValue: 'Returned' }), cancelled: statusLabels.cancelled }[row.status]}
         </Badge>
         {row.bill.due > 0 && row.status !== 'cancelled' && (
           <>

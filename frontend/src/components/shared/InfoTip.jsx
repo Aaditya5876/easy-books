@@ -20,8 +20,10 @@ export default function InfoTip({ tip, text, className, side = 'top' }) {
           type="button"
           aria-label={t('tips.moreInfo', { defaultValue: 'More information' })}
           className={cn('inline-flex h-4 w-4 items-center justify-center rounded-full align-middle text-muted-foreground hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-ring', className)}
-          onMouseEnter={() => setOpen(true)}
-          onMouseLeave={() => setOpen(false)}
+          // Hover only for a real mouse: a tap on a phone also fires a mouse
+          // enter, which would open the tip just before the click closes it.
+          onPointerEnter={(e) => { if (e.pointerType === 'mouse') setOpen(true); }}
+          onPointerLeave={(e) => { if (e.pointerType === 'mouse') setOpen(false); }}
           onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen((o) => !o); }}
         >
           <Info className="h-3.5 w-3.5" />
