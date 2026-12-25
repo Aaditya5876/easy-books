@@ -42,6 +42,15 @@ export class SalesController {
     return this.service.printable(id, companyId);
   }
 
+  // Count a print: { printCount } — 1 = the original, more = numbered copies.
+  @Post(':id/printed')
+  @Roles('STAFF', 'ACCOUNTANT', 'ADMIN')
+  @ApiOperation({ summary: 'Count one print of a saved bill (first = original, later = numbered copies)' })
+  @ApiQuery({ name: 'companyId', required: true })
+  markPrinted(@Param('id') id: string, @Query('companyId') companyId: string) {
+    return this.service.markPrinted(id, companyId);
+  }
+
   // Email a saved bill to the customer — anyone who can make sales.
   @Post(':id/email')
   @RequiresModule('FEATURE_EMAIL_PDF')

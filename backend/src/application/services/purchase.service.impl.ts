@@ -8,7 +8,7 @@ import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { adToBs, billTds, bsFiscalYearOfAd, netOfReturns, vatCreditDaysLeft, vatCreditDeadline } from '@easy-books/shared';
-import { VAT_RATE } from '../../domain/vo';
+import { billVat, lineVatExempt } from '../../../core/utils/line-vat';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { billFilesById, fileBillMemoTx, filePaymentProofMemoTx } from '../../../core/utils/memo-filing';
 import { Prisma } from '@prisma/client';
@@ -213,7 +213,9 @@ export class PurchaseServiceImpl {
     const extra = trade ? round2((customs?.duty ?? 0) + trade.charges.reduce((s, c) => s + c.amount, 0)) : 0;
     const nprItems: (ReturnType<PurchaseServiceImpl['computeItems']>['computedItems'][number] & { foreignUnitPrice?: number })[] = conv ? conv.items : local.computedItems;
     const landed = trade ? landedUnitCosts(nprItems, extra) : [];
-    const computedItems = nprItems.map((i, n) => ({ ...i, ...(trade ? { landedUnitCost: landed[n] } : {}) }));
+    // VAT-exempt lines (Schedule 1): the line's choice, else the stock item's.
+    const exempt = await lineVatExempt(this.prisma, companyId, items);
+    const computedItems = nprItems.map((i, n) => ({ ...i, vatExempt: exempt[n], ...(trade ? { landedUnitCost: landed[n] } : {}) }));
 
     // Item ids come straight from the request — confirm every referenced
     // inventory item actually belongs to this company before stock/price
@@ -224,7 +226,7 @@ export class PurchaseServiceImpl {
       if (owned !== inventoryItemIds.length) throw new BadRequestException('One or more items do not belong to this company');
     }
 
-    const vatAmount = isVat ? Number(((subtotal - discountTotal + laborCharges) * VAT_RATE).toFixed(2)) : 0;
+    const { vatAmount, split } = billVat(computedItems.map((i) => ({ lineTotal: Number(i.lineTotal), vatExempt: i.vatExempt })), laborCharges, isVat);
     const totalAmount = Number((subtotal - discountTotal + laborCharges + vatAmount).toFixed(2));
     // TDS is kept back when paying: the vendor is owed the total less the TDS.
     const tdsAmount = billTds({ totalAmount, vatAmount, tdsRate });
@@ -264,6 +266,7 @@ export class PurchaseServiceImpl {
           discountTotal,
           subtotal,
           vatAmount,
+          ...split,
           totalAmount,
           paidAmount: 0,
           tdsRate,

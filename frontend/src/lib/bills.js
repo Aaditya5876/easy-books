@@ -1,4 +1,4 @@
-import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns } from '@easy-books/shared';
+import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns, computeBillTotals } from '@easy-books/shared';
 
 // Purchase / sales bill money helpers — shared by the Purchase and Sales
 // pages, the Record Payment dialog and the vendor/client statements.
@@ -31,6 +31,29 @@ export function billOverpaid(row) {
 // A return's amounts the same way the server works them out: before VAT,
 // 13% VAT when the bill is a VAT bill, total.
 export const VAT_RATE = 0.13;
+
+// A bill form's VAT preview, the same way the server works it out: 13% on
+// the taxable lines (NPR line totals) + labour; VAT-exempt lines carry none.
+// → { taxable, exempt, vat, total }
+export function billVatPreview(items, lineTotals, labour, isVat) {
+  return computeBillTotals({
+    lines: (items || []).map((it, n) => ({ lineTotal: Number(lineTotals[n]) || 0, vatExempt: !!it.vat_exempt })),
+    laborCharges: Number(labour) || 0,
+    isVat: !!isVat,
+  });
+}
+
+// A return's VAT, the same way the server works it out: returned lines carry
+// VAT only when taxable; an amount-only return takes the bill's taxable share
+// (a bill without a saved split was all taxable). Keeping the VAT → none.
+export function returnVatPreview({ isVat, retain, lines, amount, bill }) {
+  if (!isVat || retain) return 0;
+  if (lines?.length) return round2(lines.filter((l) => !l.vatExempt).reduce((s, l) => s + (Number(l.amount) || 0), 0) * VAT_RATE);
+  const taxable = bill?.taxableAmount == null ? null : Number(bill.taxableAmount);
+  const exempt = bill?.exemptAmount == null ? null : Number(bill.exemptAmount);
+  const share = taxable == null || exempt == null || taxable + exempt <= 0 ? 1 : taxable / (taxable + exempt);
+  return round2((Number(amount) || 0) * share * VAT_RATE);
+}
 export function returnTotals(net, isVat) {
   const n = round2(net);
   const vat = isVat ? round2(n * VAT_RATE) : 0;

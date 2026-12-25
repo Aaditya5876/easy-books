@@ -13,8 +13,8 @@ import { cn } from '@/lib/utils';
 import { getActiveCompanyId } from '@/lib/companyContext';
 import { useModules } from '@/lib/useModules';
 import {
-  bsMonthName, capToToday, fiscalYearOfBs, fiscalYearOptions, fiscalYearPeriod, monthPeriod, monthsOfFiscalYear,
-  previousFiscalYear, todayAd, todayBs,
+  bsMonthName, capToToday, fiscalYearOfBs, fiscalYearOptions, fiscalYearPeriod, fourMonthPeriodOf, fourMonthPeriods,
+  monthPeriod, monthsOfFiscalYear, previousFiscalYear, todayAd, todayBs,
 } from '@/lib/periods';
 
 const fmt = (n) => (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -31,9 +31,10 @@ export default function FinancialStatements({ embedded = false }) {
   // Cash flow is a Standard-plan report.
   const { has } = useModules();
   const tabs = TABS.filter((k) => k !== 'cf' || has('FINANCE_ADVANCED'));
-  const [mode, setMode] = useState('fy'); // fy | month | custom
+  const [mode, setMode] = useState('fy'); // fy | month | four (four-monthly VAT period) | custom
   const [fy, setFy] = useState(fiscalYearOfBs(todayBs()));
   const [month, setMonth] = useState(todayBs().slice(0, 7));
+  const [four, setFour] = useState(fourMonthPeriodOf(todayBs()));
   const [custom, setCustom] = useState({ from: fiscalYearPeriod(fiscalYearOfBs(todayBs())).from, to: todayAd() });
   const [compare, setCompare] = useState(false);
   const printRef = useRef(null);
@@ -46,17 +47,32 @@ export default function FinancialStatements({ embedded = false }) {
     staleTime: 5 * 60 * 1000,
   });
 
+  // Four-monthly periods of the last few fiscal years, newest first.
+  const fourOptions = useMemo(() => fiscalYearOptions().flatMap((y) => fourMonthPeriods(y)).sort((a, b) => b.from.localeCompare(a.from)), []);
+  const fourPeriod = fourOptions.find((p) => p.key === four) || fourOptions[0];
+  // A company filing VAT every four months (chaumasik) sees that period first on the VAT tab.
+  const fourMonthly = company?.vatSubmissionFreq === 'TRIMESTERLY';
+  const openTab = (k) => {
+    setTab(k);
+    if (k === 'vat' && fourMonthly && (mode === 'fy' || mode === 'month')) setMode('four');
+  };
+
   const period = useMemo(() => {
     if (mode === 'month') return capToToday(monthPeriod(month));
+    if (mode === 'four' && fourPeriod) return capToToday(fourPeriod);
     if (mode === 'custom') return custom;
     return capToToday(fiscalYearPeriod(fy));
-  }, [mode, fy, month, custom]);
+  }, [mode, fy, month, fourPeriod, custom]);
   // "Compare with last year": the same span one fiscal year earlier.
   const previous = useMemo(() => {
     if (!compare || mode !== 'fy') return null;
     return fiscalYearPeriod(previousFiscalYear(fy));
   }, [compare, mode, fy]);
-  const periodLabel = mode === 'fy' ? `${t('fs.fiscalYear', { defaultValue: 'Fiscal year' })} ${fy}` : mode === 'month' ? bsMonthName(month) : `${period.from} – ${period.to}`;
+  const fourLabel = (p) => `${p.months[0]}–${p.months[1]} ${p.key.slice(0, 7)}`;
+  const periodLabel = mode === 'fy' ? `${t('fs.fiscalYear', { defaultValue: 'Fiscal year' })} ${fy}`
+    : mode === 'month' ? bsMonthName(month)
+      : mode === 'four' && fourPeriod ? fourLabel(fourPeriod)
+        : `${period.from} – ${period.to}`;
 
   const tabTitle = {
     pl: t('fs.pl', { defaultValue: 'Profit & Loss' }),
@@ -125,7 +141,7 @@ export default function FinancialStatements({ embedded = false }) {
 
       <div className="flex flex-wrap gap-1 rounded-lg bg-muted/40 p-1 w-fit">
         {tabs.map((k) => (
-          <button key={k} type="button" onClick={() => setTab(k)}
+          <button key={k} type="button" onClick={() => openTab(k)}
             className={cn('rounded-md px-3 py-1.5 text-xs font-medium', tab === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground')}>
             {tabTitle[k]}
           </button>
@@ -140,6 +156,7 @@ export default function FinancialStatements({ embedded = false }) {
             <SelectContent>
               <SelectItem value="fy">{t('fs.byYear', { defaultValue: 'Fiscal year' })}</SelectItem>
               <SelectItem value="month">{t('fs.byMonth', { defaultValue: 'Month' })}</SelectItem>
+              <SelectItem value="four">{t('fs.byFourMonths', { defaultValue: 'Four months (VAT)' })}</SelectItem>
               <SelectItem value="custom">{t('fs.byDates', { defaultValue: 'Dates' })}</SelectItem>
             </SelectContent>
           </Select>
@@ -161,6 +178,15 @@ export default function FinancialStatements({ embedded = false }) {
               <SelectContent>
                 {fiscalYearOptions().flatMap((y) => monthsOfFiscalYear(y)).sort().reverse().map((m) => <SelectItem key={m} value={m}>{bsMonthName(m)}</SelectItem>)}
               </SelectContent>
+            </Select>
+          </div>
+        )}
+        {mode === 'four' && fourPeriod && (
+          <div>
+            <Label className="text-xs">{t('fs.fourMonthPeriod', { defaultValue: 'VAT period (four-monthly)' })}</Label>
+            <Select value={fourPeriod.key} onValueChange={setFour}>
+              <SelectTrigger className="h-8 w-48 text-xs"><SelectValue /></SelectTrigger>
+              <SelectContent>{fourOptions.map((p) => <SelectItem key={p.key} value={p.key}>{fourLabel(p)}</SelectItem>)}</SelectContent>
             </Select>
           </div>
         )}

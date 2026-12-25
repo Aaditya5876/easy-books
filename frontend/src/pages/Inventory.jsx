@@ -140,8 +140,34 @@ const EMPTY_FORM = {
   unit_purchase_price: '', unit_selling_price: '',
   stock_location: '', low_stock_threshold: '5', aging_days: '90',
   supplier_name: '', image_url: '', expiry_date: '', expiry_alert_days: '',
-  batch_no: '', custom_fields: {},
+  batch_no: '', custom_fields: {}, vat_exempt: false, hs_code: '',
 };
+
+// VAT-exempt goods / services (VAT Act Schedule 1 — e.g. rice, pulses,
+// books, medicines): bill lines with this item carry no VAT.
+// HS code (Harmonized System, e.g. 0902.30): printed on the item's bill lines.
+function HsCodeField({ value, onChange }) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-1">
+      <Label className="text-xs">{t('inventory.hsCode', { defaultValue: 'HS code' })} <span className="text-muted-foreground">({t('inventory.optional', { defaultValue: 'optional' })})</span></Label>
+      <Input className="h-9 text-sm font-mono" maxLength={20} placeholder="0902.30" value={value || ''} onChange={(e) => onChange(e.target.value.replace(/[^0-9.]/g, ''))} />
+    </div>
+  );
+}
+
+function VatExemptCheck({ checked, onChange }) {
+  const { t } = useTranslation();
+  return (
+    <label className="flex items-start gap-2 text-sm">
+      <input type="checkbox" className="mt-1" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        <span className="font-medium">{t('inventory.vatExempt', { defaultValue: 'VAT exempt' })}</span>
+        <span className="block text-xs text-muted-foreground">{t('inventory.vatExemptHint', { defaultValue: 'Goods or services free of VAT by law (e.g. rice, pulses, books, medicines). Bills charge no VAT on them; it can be changed on a bill line.' })}</span>
+      </span>
+    </label>
+  );
+}
 
 export default function Inventory() {
   const { t } = useTranslation();
@@ -645,6 +671,10 @@ export default function Inventory() {
                 <Label className="text-sm font-medium mb-1.5 block">{t('inventory.lowStockAlert', { defaultValue: 'Low Stock Alert' })}</Label>
                 <SmartNumberInput className="h-9 text-sm" value={updateForm.low_stock_threshold ?? ''} onChange={e => setUpdateForm(f => ({ ...f, low_stock_threshold: e.target.value }))} placeholder="0" />
               </div>
+              <div className="sm:col-span-2">
+                <VatExemptCheck checked={!!updateForm.vat_exempt} onChange={(v) => setUpdateForm(f => ({ ...f, vat_exempt: v }))} />
+                <HsCodeField value={updateForm.hs_code} onChange={(v) => setUpdateForm(f => ({ ...f, hs_code: v }))} />
+              </div>
               {f.aging && (
                 <div>
                   <Label className="text-sm font-medium mb-1.5 block">{t('inventory.agingAlertDays', { defaultValue: 'Aging Alert (Days)' })}</Label>
@@ -1134,6 +1164,9 @@ export default function Inventory() {
                     />
                   </div>
                 </div>
+
+                <VatExemptCheck checked={!!form.vat_exempt} onChange={(v) => setForm({ ...form, vat_exempt: v })} />
+                <HsCodeField value={form.hs_code} onChange={(v) => setForm({ ...form, hs_code: v })} />
 
                 {/* Stock Location */}
                 {f.location && (

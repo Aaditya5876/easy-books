@@ -38,6 +38,8 @@ export const inventoryApi = {
 export const salesApi = {
   // A saved bill with the letterhead and print design (reprint / PDF).
   print: (id: string) => apiClient.get(`/api/v1/sales/${id}/print`, { params: { companyId: companyId() } }),
+  // Count a print of the bill: { printCount } — 1 = the original, more = copies.
+  printed: (id: string) => apiClient.post(`/api/v1/sales/${id}/printed`, {}, { params: { companyId: companyId() } }),
   list: () => apiClient.get('/api/v1/sales', { params: { companyId: companyId() } }),
   // Dashboard reminder: overdue and due-this-week money clients still owe.
   toCollect: () => apiClient.get('/api/v1/sales/to-collect', { params: { companyId: companyId() } }),

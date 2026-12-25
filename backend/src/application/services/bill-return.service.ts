@@ -4,8 +4,7 @@ import { PrismaService } from '../../../core/db/psql/prisma.client';
 import { LedgerPostingService } from './ledger-posting.service';
 import { nextDocumentNumber } from '../../../core/utils/doc-number';
 import { NotificationServiceImpl } from './notification.service.impl';
-import { adToBs, billTds } from '@easy-books/shared';
-import { VAT_RATE } from '../../domain/vo';
+import { adToBs, billTds, returnVatFor } from '@easy-books/shared';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
 import { parseDate } from '../../../core/utils/bill-payment';
 import { resolveClientTx } from '../../../core/utils/bill-party';
@@ -40,12 +39,14 @@ export interface ReturnLineSaved {
   quantity: number;
   unitPrice: number; // before VAT, after the line's discount
   amount: number;
+  vatExempt?: boolean; // a VAT-exempt line: no VAT comes off with it
 }
 
 type Order = {
   id: string; isVat: boolean; totalAmount: unknown; vatAmount: unknown; tdsRate: unknown; tdsWithheld: unknown;
   paidAmount: unknown; returnedAmount: unknown; returnedVat: unknown;
-  items: { id: string; inventoryItemId: string | null; description: string; quantity: unknown; lineTotal: unknown }[];
+  taxableAmount?: unknown; exemptAmount?: unknown;
+  items: { id: string; inventoryItemId: string | null; description: string; quantity: unknown; lineTotal: unknown; vatExempt?: boolean }[];
 };
 
 // What is left on a bill once returns are taken off, and the status that
@@ -127,7 +128,10 @@ export class BillReturnService {
             throw new BadRequestException(left <= 0 ? `"${item.description}" is already fully returned` : `Only ${left} of "${item.description}" can still be returned`);
           }
           const unitPrice = n(item.lineTotal) / n(item.quantity);
-          lines.push({ orderItemId: item.id, inventoryItemId: item.inventoryItemId, description: item.description, quantity: qty, unitPrice: r2(unitPrice), amount: r2(unitPrice * qty) });
+          lines.push({
+            orderItemId: item.id, inventoryItemId: item.inventoryItemId, description: item.description, quantity: qty,
+            unitPrice: r2(unitPrice), amount: r2(unitPrice * qty), ...(item.vatExempt ? { vatExempt: true } : {}),
+          });
         }
         net = r2(lines.reduce((t, l) => t + l.amount, 0));
       } else {
@@ -151,7 +155,9 @@ export class BillReturnService {
         }
       }
 
-      let vat = order.isVat && !retain ? r2(net * VAT_RATE) : 0;
+      // VAT only on taxable goods: returned lines by their own flag, an
+      // amount-only return by the bill's taxable share.
+      let vat = order.isVat && !retain ? returnVatFor(hasLines ? { lines } : { amount: net, bill: order }) : 0;
       let gross = r2(net + vat);
 
       // ── Never more than what is left of the bill ──
@@ -180,6 +186,12 @@ export class BillReturnService {
           gross = goodsLeft;
         }
       }
+      // The VAT-exempt part of the return (VAT register: exempt, not taxable).
+      const billTaxable = order.taxableAmount == null ? null : n(order.taxableAmount);
+      const billExempt = order.exemptAmount == null ? null : n(order.exemptAmount);
+      const exemptPart = !order.isVat ? 0 : Math.min(net, hasLines
+        ? r2(lines.filter((l) => l.vatExempt).reduce((t, l) => t + l.amount, 0))
+        : billTaxable == null || billExempt == null || billTaxable + billExempt <= 0 ? 0 : r2(net * billExempt / (billTaxable + billExempt)));
       const newReturned = r2(returned + gross);
       const newReturnedVat = r2(n(order.returnedVat) + vat);
 
@@ -215,7 +227,7 @@ export class BillReturnService {
       const note = await (tx[c.note] as any).create({
         data: {
           companyId, [c.partyKey]: order[c.partyKey], [c.orderKey]: order.id, [c.numberKey]: number,
-          dateAd: date, dateBs: adToBs(date), reason, amount: gross, vatAmount: vat, vatRetained: retain,
+          dateAd: date, dateBs: adToBs(date), reason, amount: gross, vatAmount: vat, vatRetained: retain, exemptAmount: exemptPart,
           items: lines as unknown as Prisma.InputJsonValue, refundAmount: refund, refundMethod,
           status: 'APPLIED', notes: input.notes,
         },

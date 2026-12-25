@@ -10,11 +10,11 @@ import { MailService } from './mail.service';
 import { EMAIL_RE, quotationEmail } from '../../../core/utils/invoice-email';
 import { pdfAttachment } from '../../../core/utils/pdf-attachment';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds, printDesignOf } from '@easy-books/shared';
+import { CreateQuotationDTO, UpdateQuotationDTO, adToBs, billTds, computeBillTotals, printDesignOf } from '@easy-books/shared';
 import { parseDueDate } from '../../../core/utils/bill-details';
 import { parseTdsRate } from '../../../core/utils/tax-input';
 import { nepalToday } from '../../../core/utils/bills-due';
-import { VAT_RATE } from '../../domain/vo';
+import { billVat, lineVatExempt } from '../../../core/utils/line-vat';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { binBillMemosTx, fileBillMemoTx, filesByReference, memoFiles as memoFilesOf, resyncQuotationMemosTx, syncQuotationMemoTx } from '../../../core/utils/memo-filing';
 
@@ -80,22 +80,32 @@ export class QuotationServiceImpl {
   // Totals are always computed here — never trusted from the client.
   // subtotal = gross of the lines; discountTotal is taken off once (the same
   // shape as sales orders, so a converted bill posts the right amounts).
+  // VAT 13% on the taxable lines + labour; VAT-exempt lines carry none.
   private computeTotals(
-    items: Array<{ quantity: unknown; unitPrice: unknown; discountPercent?: unknown }>,
+    items: Array<{ quantity: unknown; unitPrice: unknown; discountPercent?: unknown; vatExempt?: unknown }>,
     laborCharges: number,
     isVat: boolean,
   ) {
     const round = (v: number) => Number(v.toFixed(2));
     let subtotal = 0;
     let discountTotal = 0;
-    for (const item of items) {
-      const gross = Number(item.quantity) * Number(item.unitPrice);
-      subtotal += round(gross);
-      discountTotal += round((gross * Number(item.discountPercent ?? 0)) / 100);
-    }
+    const lines = items.map((item) => {
+      const gross = round(Number(item.quantity) * Number(item.unitPrice));
+      const discount = round((Number(item.quantity) * Number(item.unitPrice) * Number(item.discountPercent ?? 0)) / 100);
+      subtotal += gross;
+      discountTotal += discount;
+      return { lineTotal: round(gross - discount), vatExempt: item.vatExempt === true };
+    });
+    const vatAmount = computeBillTotals({ lines, laborCharges, isVat }).vat;
     const taxable = subtotal - discountTotal + laborCharges;
-    const vatAmount = isVat ? round(taxable * VAT_RATE) : 0;
     return { subtotal: round(subtotal), discountTotal: round(discountTotal), laborCharges: round(laborCharges), vatAmount, totalAmount: round(taxable + vatAmount) };
+  }
+
+  // Each line saved with its VAT-exempt flag worked out (the line's choice,
+  // else the stock item's), so the quotation and its bill never differ.
+  private async withVatFlags<T extends { inventoryItemId?: string | null; vatExempt?: unknown }>(companyId: string, items: T[]): Promise<(T & { vatExempt: boolean })[]> {
+    const flags = await lineVatExempt(this.prisma, companyId, items);
+    return items.map((i, n) => ({ ...i, vatExempt: flags[n] }));
   }
 
   // Labour lines are the source of laborCharges when the form sends them.
@@ -120,7 +130,8 @@ export class QuotationServiceImpl {
     await assertTaskLink(this.prisma, dto.companyId, dto.taskId);
     if (dto.status && dto.status !== 'ACTIVE') throw new BadRequestException('A new quotation starts ACTIVE');
     if (dto.remark === 'BILLED') throw new BadRequestException('"Billed" is set when the quotation is turned into a sale');
-    const totals = this.computeTotals(dto.items, this.laborFrom(dto), !!dto.isVat);
+    const items = await this.withVatFlags(dto.companyId, dto.items);
+    const totals = this.computeTotals(items, this.laborFrom(dto), !!dto.isVat);
     const dates = this.dates(dto);
     this.assertValidity(dates.dateAd, dates.validUntil);
     // The number is the server's — whatever the form typed is ignored.
@@ -129,7 +140,7 @@ export class QuotationServiceImpl {
     return this.prisma.$transaction(async (tx) => {
       const quotationNumber = await this.nextQuotationNumberTx(tx, dto.companyId, dates.dateAd!);
       const quotation = await tx.quotation.create({
-        data: { ...rest, ...totals, ...dates, dateBs: adToBs(dates.dateAd!), quotationNumber, status: 'ACTIVE' } as any,
+        data: { ...rest, items, ...totals, ...dates, dateBs: adToBs(dates.dateAd!), quotationNumber, status: 'ACTIVE' } as any,
       });
       // Listed in Memo → Quotations, with its files.
       await syncQuotationMemoTx(tx, quotation, files);
@@ -183,9 +194,10 @@ export class QuotationServiceImpl {
     this.assertValidity(dates.dateAd ?? existing.dateAd, dates.validUntil !== undefined ? dates.validUntil : existing.validUntil);
     const data: Record<string, unknown> = { ...rest, ...dates, ...(dates.dateAd ? { dateBs: adToBs(dates.dateAd) } : {}) };
     if (changesMoney) {
-      const items = (dto.items ?? (existing.items as any[]) ?? []) as any[];
+      const items = dto.items ? await this.withVatFlags(companyId, dto.items) : ((existing.items as any[]) ?? []);
       const labor = this.laborFrom(dto, Number(existing.laborCharges));
       Object.assign(data, this.computeTotals(items, labor, dto.isVat ?? existing.isVat));
+      if (dto.items) data.items = items;
     }
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.quotation.update({ where: { id }, data: data as any });
@@ -236,6 +248,7 @@ export class QuotationServiceImpl {
       unitPrice?: number;
       discountPercent?: number;
       inventoryItemId?: string;
+      vatExempt?: boolean;
     }>;
 
     if (items.length === 0) throw new BadRequestException('Quotation has no items to convert');
@@ -266,8 +279,11 @@ export class QuotationServiceImpl {
         discountPercent,
         discountAmount,
         lineTotal,
+        // As quoted (a quotation saved before lines had the flag was all taxable).
+        vatExempt: item.vatExempt === true,
       };
     });
+    const { split } = billVat(computedItems, Number(quotation.laborCharges), quotation.isVat);
 
     // Billed today (Nepal date), like any sale — not the server's clock time.
     const dateAd = new Date(`${nepalToday()}T00:00:00Z`);
@@ -306,6 +322,7 @@ export class QuotationServiceImpl {
           discountTotal: quotation.discountTotal,
           subtotal: quotation.subtotal,
           vatAmount: quotation.vatAmount,
+          ...split,
           totalAmount: quotation.totalAmount,
           paidAmount: 0,
           tdsRate,

@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { askReason } from '@/lib/confirm';
-import { PAYMENT_METHODS, apiErrorMessage, canRetainVat, round2, returnTotals } from '@/lib/bills';
+import { PAYMENT_METHODS, apiErrorMessage, canRetainVat, returnVatPreview, round2 } from '@/lib/bills';
 import { paymentMethodLabel } from './PayNowSection';
 import { BankAccountSelect, useBankAccounts } from './BankAccountSelect';
 
@@ -70,7 +70,12 @@ export default function ReturnNoteDialog({ kind, billId, open, onOpenChange, onS
     : round2(Number(amount) || 0);
   const retainRule = canRetainVat({ is_vat: bill?.isVat, due_date: bill?.dueDate, vat_credit_reversed_at: bill?.vatCreditReversedAt }, date);
   const retain = retainRule.forced || (retainRule.allowed && keepVat);
-  const ret = returnTotals(net, !!bill?.isVat && !retain);
+  // VAT only on taxable goods: returned lines by their flag, an amount by the bill's taxable share.
+  const retVat = returnVatPreview({
+    isVat: !!bill?.isVat, retain, amount: net, bill,
+    lines: mode === 'lines' ? items.filter((it) => Number(qty[it.id]) > 0).map((it) => ({ amount: round2(Number(qty[it.id]) * (Number(it.lineTotal) / Number(it.quantity))), vatExempt: !!it.vatExempt })) : null,
+  });
+  const ret = { net, vat: retVat, total: round2(net + retVat) };
   const total = Number(bill?.totalAmount || 0);
   const returned = Number(bill?.returnedAmount || 0);
   const left = round2(total - returned);

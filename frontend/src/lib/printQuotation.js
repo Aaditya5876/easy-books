@@ -5,7 +5,8 @@
 // nothing auto-escapes, so every typed value goes through esc().
 import { adToBs } from './nepaliDate';
 import apiClient from '@/api/client';
-import { DEFAULT_PRINT_DESIGN } from '@easy-books/shared';
+import QRCode from 'qrcode';
+import { DEFAULT_PRINT_DESIGN, amountInWords } from '@easy-books/shared';
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -19,6 +20,30 @@ const day = (v) => (v ? String(v).slice(0, 10) : '');
 const bs = (v) => (v ? adToBs(day(v)).formatted : '');
 // Uploaded logos come back as /uploads/… — the print window needs the API origin.
 const fileUrl = (url = '') => (url.startsWith('http') || url.startsWith('data:') ? url : `${apiClient.defaults.baseURL || ''}${url}`);
+// What the bill's QR code says (IRD invoice notice, 7 Sep 2026: a QR that can
+// be scanned to check the bill). IRD has not published the exact CBMS format,
+// so it lives here, in one place, to change when it does.
+export function invoiceQrText(d) {
+  const two = (n) => num(n).toFixed(2);
+  return [
+    `SellerPAN:${d.company?.panVat || ''}`, `BuyerPAN:${d.clientPanVat || ''}`, `Invoice:${d.invoiceNumber || ''}`,
+    `DateBS:${d.dateBs || bs(d.dateAd)}`, `Total:${two(d.totalAmount)}`, `VAT:${two(d.vatAmount)}`,
+  ].join('|');
+}
+
+// The QR as inline SVG, made synchronously (the page is written in one go).
+function qrSvg(text) {
+  try {
+    const { modules } = QRCode.create(text, { errorCorrectionLevel: 'M' });
+    const n = modules.size;
+    let path = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (modules.get(r, c)) path += `M${c + 2} ${r + 2}h1v1h-1z`;
+    return `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 4} ${n + 4}" width="96" height="96" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+  } catch {
+    return ''; // a bill still prints without its QR
+  }
+}
+
 const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : DEFAULT_PRINT_DESIGN.accentColor);
 
 const DEFAULT_LABELS = {
@@ -26,8 +51,10 @@ const DEFAULT_LABELS = {
   quotationNumber: 'Quotation #', invoiceNumber: 'Invoice #', date: 'Date', validUntil: 'Valid until', due: 'Due',
   to: 'To', billTo: 'Bill to', panVat: 'PAN/VAT', no: '#', description: 'Description', qty: 'Qty', rate: 'Rate',
   discount: 'Disc.', amount: 'Amount', labour: 'Labour', subtotal: 'Subtotal', discountTotal: 'Discount',
-  vat: 'VAT (13%)', total: 'Total', paid: 'Paid', balance: 'Balance due', notes: 'Notes', terms: 'Terms & conditions',
+  vat: 'VAT (13%)', vatExemptLine: 'VAT exempt', taxable: 'Taxable amount', exempt: 'VAT-exempt amount', zeroRatedLine: 'Zero-rated (export)', zeroRated: 'Zero-rated (export) amount', total: 'Total', paid: 'Paid', balance: 'Balance due', notes: 'Notes', terms: 'Terms & conditions',
   bank: 'Payment details', quotationFooter: 'This is a quotation, not a bill.',
+  inWords: 'In words', payment: 'Payment', copyOfOriginal: 'COPY OF ORIGINAL', cancelled: 'CANCELLED', irdApproval: 'IRD approval no.',
+  CASH: 'Cash', BANK_TRANSFER: 'Bank transfer', CHEQUE: 'Cheque', QR: 'QR / wallet', CREDIT: 'Credit',
 };
 
 // Shared page: letterhead, the party, item lines, totals, then the design's
@@ -42,10 +69,21 @@ function documentHtml(kind, d, labels = {}, opts = {}) {
   const items = Array.isArray(d.items) ? d.items : [];
   const showDisc = design.showDiscountColumn && items.some((it) => num(it.discountPercent) > 0);
   const labour = Array.isArray(d.laborItems) ? d.laborItems.filter((l) => num(l.amount) > 0) : [];
-  const rows = items.map((it, i) => {
+  const lineTotalOf = (it) => {
     const gross = num(it.quantity) * num(it.unitPrice);
-    const lineTotal = it.lineTotal !== undefined ? num(it.lineTotal) : gross - gross * num(it.discountPercent) / 100;
-    return `<tr><td>${i + 1}</td><td>${esc(it.description)}</td><td class="r">${esc(num(it.quantity))} ${esc(it.unit || '')}</td>
+    return it.lineTotal !== undefined ? num(it.lineTotal) : gross - gross * num(it.discountPercent) / 100;
+  };
+  // Only a VAT bill has a taxable / exempt split; on a non-VAT bill nothing is charged VAT.
+  const markExempt = !!d.isVat && items.some((it) => it.vatExempt === true);
+  const exemptTotal = !d.isVat ? 0
+    : (d.exemptAmount != null ? num(d.exemptAmount) : items.filter((it) => it.vatExempt === true).reduce((s, it) => s + lineTotalOf(it), 0));
+  const taxableTotal = d.taxableAmount != null ? num(d.taxableAmount) : num(d.totalAmount) - num(d.vatAmount) - exemptTotal;
+  const rows = items.map((it, i) => {
+    const lineTotal = lineTotalOf(it);
+    // On an export, a no-VAT line is zero-rated (goods), not exempt.
+    const note = markExempt && it.vatExempt === true ? ` <small>(${esc(d.isExport ? L.zeroRatedLine : L.vatExemptLine)})</small>` : '';
+    const hs = it.hsCode ? ` <small>HS ${esc(it.hsCode)}</small>` : '';
+    return `<tr><td>${i + 1}</td><td>${esc(it.description)}${note}${hs}</td><td class="r">${esc(num(it.quantity))} ${esc(it.unit || '')}</td>
       <td class="r">${money(it.unitPrice)}</td>${showDisc ? `<td class="r">${num(it.discountPercent) ? `${esc(num(it.discountPercent))}%` : ''}</td>` : ''}<td class="r">${money(lineTotal)}</td></tr>`;
   }).join('');
   const blank = showDisc ? '<td></td><td></td><td></td><td></td>' : '<td></td><td></td><td></td>';
@@ -55,6 +93,11 @@ function documentHtml(kind, d, labels = {}, opts = {}) {
   const paid = num(d.paidAmount);
   const balance = Math.max(0, num(d.totalAmount) - paid - num(d.returnedAmount) - num(d.tdsAmount) + num(d.tdsWithheld));
   const terms = isInvoice ? design.invoiceTerms : design.quotationTerms;
+  // Copies: the first print is the original; reprints are numbered (opts.copyNumber).
+  // opts.copy (older callers) just says COPY.
+  const copyMark = isInvoice && num(opts.copyNumber) > 0 ? `${L.copyOfOriginal} — ${num(opts.copyNumber)}` : opts.copy ? L.copy : '';
+  const cancelled = isInvoice && d.status === 'CANCELLED';
+  const payLabel = isInvoice && d.paymentMethod ? (L[d.paymentMethod] || d.paymentMethod) : '';
   const logo = design.showLogo && c.logoUrl ? `<img src="${esc(fileUrl(c.logoUrl))}" alt="" style="max-height:64px;max-width:160px;margin-bottom:6px">` : '';
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)} ${esc(isInvoice ? d.invoiceNumber : d.quotationNumber)}</title><style>
@@ -67,7 +110,10 @@ function documentHtml(kind, d, labels = {}, opts = {}) {
     .grand td{font-weight:700;font-size:15px;border-top:2px solid ${accent}}.box{margin-top:16px;font-size:12px;color:#333}.box b{display:block;margin-bottom:2px;color:${accent}}
     .sign{margin-top:48px;display:flex;justify-content:flex-end}.sign div{border-top:1px solid #555;padding-top:4px;font-size:12px;min-width:200px;text-align:center}
     .foot{margin-top:28px;font-size:12px;color:#666;text-align:center}@media print{body{padding:0}}
+    .words{margin:4px 0;font-size:12px}.qrbox{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-top:10px}
+    .void{position:fixed;top:40%;left:0;right:0;text-align:center;font-size:96px;font-weight:800;color:rgba(200,0,0,.18);transform:rotate(-24deg);pointer-events:none;letter-spacing:8px}
   </style></head><body>
+    ${cancelled ? `<div class="void">${esc(L.cancelled)}</div>` : ''}
     <div class="top">
       <div>
         ${logo}
@@ -76,9 +122,10 @@ function documentHtml(kind, d, labels = {}, opts = {}) {
         ${c.address ? `<p class="m">${esc(c.address)}</p>` : ''}
         ${c.phone || c.email ? `<p class="m">${esc([c.phone, c.email].filter(Boolean).join(' · '))}</p>` : ''}
         ${c.panVat ? `<p class="m">${esc(L.panVat)}: ${esc(c.panVat)}</p>` : ''}
+        ${isInvoice && c.irdBillingApprovalNumber ? `<p class="m">${esc(L.irdApproval)}: ${esc(c.irdBillingApprovalNumber)}</p>` : ''}
       </div>
       <div style="text-align:right">
-        <h1>${esc(title)}${opts.copy ? `<span class="copy">${esc(L.copy)}</span>` : ''}</h1>
+        <h1>${esc(title)}${copyMark ? `<span class="copy">${esc(copyMark)}</span>` : ''}</h1>
         <p class="m">${esc(isInvoice ? L.invoiceNumber : L.quotationNumber)} <b>${esc(isInvoice ? d.invoiceNumber : d.quotationNumber)}</b></p>
         <p class="m">${esc(L.date)}: ${esc(day(d.dateAd))} (${esc(d.dateBs || bs(d.dateAd))} BS)</p>
         ${!isInvoice && d.validUntil ? `<p class="m">${esc(L.validUntil)}: <b>${esc(day(d.validUntil))}</b> (${esc(bs(d.validUntil))} BS)</p>` : ''}
@@ -97,10 +144,15 @@ function documentHtml(kind, d, labels = {}, opts = {}) {
       <tr><td>${esc(L.subtotal)}</td><td class="r">${money(d.subtotal)}</td></tr>
       ${num(d.discountTotal) > 0 ? `<tr><td>${esc(L.discountTotal)}</td><td class="r">− ${money(d.discountTotal)}</td></tr>` : ''}
       ${num(d.laborCharges) > 0 ? `<tr><td>${esc(L.labour)}</td><td class="r">${money(d.laborCharges)}</td></tr>` : ''}
+      ${d.isVat && exemptTotal > 0 ? `<tr><td>${esc(L.taxable)}</td><td class="r">${money(taxableTotal)}</td></tr><tr><td>${esc(d.isExport ? L.zeroRated : L.exempt)}</td><td class="r">${money(exemptTotal)}</td></tr>` : ''}
       ${d.isVat ? `<tr><td>${esc(L.vat)}</td><td class="r">${money(d.vatAmount)}</td></tr>` : ''}
       <tr class="grand"><td>${esc(L.total)}</td><td class="r">${money(d.totalAmount)}</td></tr>
       ${isInvoice && paid > 0 ? `<tr><td>${esc(L.paid)}</td><td class="r">${money(paid)}</td></tr><tr><td><b>${esc(L.balance)}</b></td><td class="r"><b>${money(balance)}</b></td></tr>` : ''}
     </table>
+    ${isInvoice ? `<div class="qrbox"><div>
+      <p class="words"><b>${esc(L.inWords)}:</b> ${esc(amountInWords(d.totalAmount))}</p>
+      ${payLabel ? `<p class="words"><b>${esc(L.payment)}:</b> ${esc(payLabel)}</p>` : ''}
+    </div>${qrSvg(invoiceQrText(d))}</div>` : ''}
     ${(isInvoice ? d.notes : d.description) ? `<div class="box"><b>${esc(L.notes)}</b>${lines(isInvoice ? d.notes : d.description)}</div>` : ''}
     ${terms ? `<div class="box"><b>${esc(L.terms)}</b>${lines(terms)}</div>` : ''}
     ${design.bankDetails ? `<div class="box"><b>${esc(L.bank)}</b>${lines(design.bankDetails)}</div>` : ''}

@@ -30,6 +30,10 @@ describe('inventory helpers', () => {
     const p = updatePayload({ ...form, item_name: '  Cetamol 500 ' });
     expect(p).toMatchObject({ item_name: 'Cetamol 500', unit: 'Strip', low_stock_threshold: 5, aging_days: 90, unit_purchase_price: 20, unit_selling_price: 0, image_url: '/x.png', stock_location: '', brand: '' });
     expect('quantity' in p).toBe(false);
+    expect([form.vat_exempt, p.vat_exempt]).toEqual([false, false]);
+    expect([form.hs_code, p.hs_code]).toEqual(['', '']);
+    expect(updatePayload(updateFormFrom({ item_name: 'Tea', unit: 'kg', hs_code: ' 0902.30 ' })).hs_code).toBe('0902.30');
+    expect(updatePayload({ ...updateFormFrom({ item_name: 'Rice', unit: 'kg', vat_exempt: true }) }).vat_exempt).toBe(true);
     const q = updatePayload({ ...form, image_url: '', aging_days: '' }, { location: false });
     expect(['stock_location' in q, 'aging_days' in q, q.image_url]).toEqual([false, false, '']);
   });

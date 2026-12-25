@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/api/adapter';
 import { salesApi } from '@/api';
 import { getActiveCompanyId } from '@/lib/companyContext';
+import IrdApprovalNotice from '@/components/shared/IrdApprovalNotice';
 import { adToBs, getCurrentFiscalYear } from '@/lib/nepaliDate';
 import { formatDate } from '@/lib/utils';
 import PageHeader from '../components/shared/PageHeader';
@@ -40,7 +41,8 @@ import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradeP
 import BillStatusBadge, { BillDueDate, billStatusLabel } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
 import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
-import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import { apiErrorMessage, billDue, billStatusKey, billTds, billVatPreview, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import VatExemptLine, { VatExemptSummary } from '../components/shared/VatExemptLine';
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
 import { printInvoice, invoiceHtml } from '@/lib/printQuotation';
@@ -191,6 +193,7 @@ export default function Sales() {
       unit: invItem.unit || UNITS[0],
       unit_price: invItem.unit_selling_price || 0,
       total: (items[index].quantity || 1) * (invItem.unit_selling_price || 0),
+      vat_exempt: !!invItem.vat_exempt, // the stock item's VAT setting (changeable on the line)
     };
     setForm({ ...form, items });
   }
@@ -272,7 +275,7 @@ export default function Sales() {
         date_bs: bsDate.formatted,
         // Received in full: nothing is owed, so no due date.
         due_date: form.pay_now.mode !== 'FULL' && form.due_date ? form.due_date : null,
-        items: form.items.map(i => ({ ...i, unit: i.unit || UNITS[0] })),
+        items: form.items.map(i => ({ ...i, unit: i.unit || UNITS[0], vat_exempt: !!i.vat_exempt })),
         work_description: form.labor_items.map(li => li.description).filter(Boolean).join('; '),
         labor_charges: totalLabor,
         // An export is zero-rated (no VAT).
@@ -311,12 +314,14 @@ export default function Sales() {
     if (shouldPrint && savedSale?.id) printBill(savedSale.id, { win: printWin });
   }
 
-  // Print / PDF a saved bill. A reprint (from the list) is marked COPY.
-  async function printBill(id, { copy = false, win } = {}) {
+  // Print / PDF a saved bill. The server counts every print: the first is the
+  // original, each later one a numbered "copy of original" (IRD invoice rules).
+  async function printBill(id, { win } = {}) {
     const w = win || window.open('', '_blank');
     try {
       const { data } = await salesApi.print(id);
-      printInvoice(data, invoiceLabels(t), { copy, win: w });
+      const { data: counted } = await salesApi.printed(id);
+      printInvoice(data, invoiceLabels(t), { copyNumber: Math.max(0, Number(counted?.printCount ?? 1) - 1), win: w });
     } catch (err) {
       w?.close();
       toast.error(apiErrorMessage(err, t('sales.printFailed', { defaultValue: 'Could not open the bill' })));
@@ -372,7 +377,9 @@ export default function Sales() {
   const foreignSubtotal = round2(form.items.reduce((sum, i) => sum + (i.total || 0), 0));
   const itemsSubtotal = round2(nprLineTotals(form.items, form.trade).reduce((s, x) => s + x, 0));
   const subtotal = itemsSubtotal + totalLabor;
-  const vatAmount = form.is_vat && !exported ? subtotal * 0.13 : 0;
+  // 13% on the taxable lines + labour; VAT-exempt lines carry none (as the server works it out).
+  const vatSplit = billVatPreview(form.items, nprLineTotals(form.items, form.trade), totalLabor, form.is_vat && !exported);
+  const vatAmount = vatSplit.vat;
   // A customer who keeps back TDS pays the total less the TDS (none on an export).
   const tdsAmount = exported ? 0 : billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
   const exportCosts = chargesTotal(form.trade);
@@ -409,7 +416,7 @@ export default function Sales() {
           size="icon" variant="ghost" className="h-7 w-7"
           title={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
           aria-label={t('sales.printCopy', { defaultValue: 'Print / PDF (copy)' })}
-          onClick={(e) => { e.stopPropagation(); printBill(row.id, { copy: true }); }}
+          onClick={(e) => { e.stopPropagation(); printBill(row.id); }}
         ><Printer className="w-3.5 h-3.5" /></Button>
         {billStatusKey(row) !== 'CANCELLED' && (<>
           <Button
@@ -613,6 +620,7 @@ export default function Sales() {
                   <Label>{t('sales.vatBillLabel', { defaultValue: 'VAT Bill (13%)' })}</Label>
                 </div>
               )}
+              <IrdApprovalNotice show={form.is_vat} />
 
               {/* TDS the customer keeps back (e.g. a company paying for a service) — none on an export */}
               {!exported && <TdsField kind="sales" value={form.tds} onChange={tds => setForm(f => ({ ...f, tds }))} tds={tdsAmount} total={round2(subtotal + vatAmount)} />}
@@ -670,6 +678,9 @@ export default function Sales() {
                       <div className="col-span-2">
                         {idx === 0 && <Label className="text-xs">{t('sales.total', { defaultValue: 'Total' })}</Label>}
                         <Input value={`${foreign ? form.trade.currency : 'NPR'} ${(item.total || 0).toLocaleString()}`} disabled className="font-mono" />
+                        {form.is_vat && !exported && (
+                          <VatExemptLine checked={item.vat_exempt} onChange={(v) => updateItem(idx, 'vat_exempt', v)} />
+                        )}
                       </div>
                       <div className="col-span-1 flex justify-end">
                         <Button size="icon" variant="ghost" onClick={() => removeItem(idx)} disabled={form.items.length <= 1}>
@@ -732,6 +743,7 @@ export default function Sales() {
                     <span className="font-mono">NPR {vatAmount.toLocaleString()}</span>
                   </div>
                 )}
+                {form.is_vat && !exported && <VatExemptSummary exempt={vatSplit.exempt} />}
                 <div className="flex justify-between font-bold border-t pt-2">
                   <span>{t('sales.total', { defaultValue: 'Total' })}</span>
                   <span className="font-mono">NPR {(subtotal + vatAmount).toLocaleString()}</span>

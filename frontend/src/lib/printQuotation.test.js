@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { quotationHtml, invoiceHtml, letterHtml, whatsappNumber, whatsappText, whatsappUrl } from './printQuotation';
+import { quotationHtml, invoiceHtml, invoiceQrText, letterHtml, whatsappNumber, whatsappText, whatsappUrl } from './printQuotation';
 import { remarksFor, toQuotationPayload } from './quotations';
 
 const q = {
@@ -70,6 +70,80 @@ describe('invoice print with the company design', () => {
     const html = invoiceHtml({ ...sale, design: { accentColor: 'red;}</style><script>', quotationTerms: 'Quote only' } });
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('Quote only');
+  });
+
+  it('a VAT bill with a VAT-exempt line marks it and shows taxable and exempt totals', () => {
+    const mixed = {
+      ...sale, subtotal: '1500', vatAmount: '130', totalAmount: '1630', taxableAmount: '1000', exemptAmount: '500',
+      items: [...sale.items, { description: 'Rice', quantity: '5', unit: 'kg', unitPrice: '100', discountPercent: '0', lineTotal: '500', vatExempt: true }],
+    };
+    const html = invoiceHtml(mixed);
+    expect(html).toContain('Rice <small>(VAT exempt)</small>');
+    expect(html).not.toContain('Sugar <small>');
+    expect(html).toContain('Taxable amount');
+    expect(html).toContain('NPR 1,000.00');
+    expect(html).toContain('VAT-exempt amount');
+    expect(html).toContain('NPR 500.00');
+    // A bill with nothing exempt keeps today's look.
+    expect(invoiceHtml(sale)).not.toContain('VAT-exempt amount');
+    // A non-VAT bill never marks lines (all of it is outside VAT).
+    expect(invoiceHtml({ ...mixed, isVat: false })).not.toContain('(VAT exempt)');
+  });
+
+  it('an NPR export with a taxed service: its goods print as zero-rated, not exempt', () => {
+    const exp = {
+      ...sale, isExport: true, subtotal: '1500', vatAmount: '65', totalAmount: '1565', taxableAmount: '500', exemptAmount: '1000',
+      items: [{ description: 'Tea', quantity: '2', unitPrice: '500', lineTotal: '1000', vatExempt: true }, { description: 'Packing', quantity: '1', unitPrice: '500', lineTotal: '500' }],
+    };
+    const html = invoiceHtml(exp);
+    expect(html).toContain('Tea <small>(Zero-rated (export))</small>');
+    expect(html).toContain('Zero-rated (export) amount');
+    expect(html).not.toContain('VAT exempt');
+  });
+});
+
+// IRD invoice notice (7 Sep 2026): total in words, payment method, a QR code
+// to check the bill, HS code, original / copy number; a cancelled bill says so.
+describe('invoice requirements (IRD notice)', () => {
+  const sale = {
+    id: 's1', invoiceNumber: 'VAT-0007', clientName: 'Sita', clientPanVat: '601234567', dateAd: '2026-12-05T00:00:00.000Z', dateBs: '2083-08-19',
+    isVat: true, subtotal: '1000', discountTotal: '0', laborCharges: '0', vatAmount: '130', totalAmount: '1130', paidAmount: '0', paymentMethod: 'CASH',
+    items: [{ description: 'Tea', quantity: '2', unit: 'kg', unitPrice: '500', lineTotal: '1000', hsCode: '0902.30' }],
+    company: { name: 'JBL Retail', panVat: '600000001', irdBillingApprovalNumber: 'IRD-EB-2083-118' },
+    design: {},
+  };
+
+  it('prints the total in words and how it was paid', () => {
+    const html = invoiceHtml(sale);
+    expect(html).toContain('Rupees One Thousand One Hundred Thirty Only');
+    expect(html).toContain('Payment:</b> Cash');
+    expect(invoiceHtml({ ...sale, paymentMethod: 'CREDIT' })).toContain('Payment:</b> Credit');
+    expect(invoiceHtml({ ...sale, paymentMethod: 'BANK_TRANSFER' })).toContain('Payment:</b> Bank transfer');
+  });
+
+  it('a QR code carries seller PAN, buyer PAN, number, BS date, total and VAT', () => {
+    expect(invoiceQrText(sale)).toBe('SellerPAN:600000001|BuyerPAN:601234567|Invoice:VAT-0007|DateBS:2083-08-19|Total:1130.00|VAT:130.00');
+    const html = invoiceHtml(sale);
+    expect(html).toMatch(/<svg[^>]*class="qr"/);
+    // A quotation is not a bill: no QR, no words.
+    expect(quotationHtml({ ...sale, quotationNumber: 'Q-1' })).not.toContain('class="qr"');
+  });
+
+  it('a line shows its HS code; the header shows the IRD e-billing approval number', () => {
+    const html = invoiceHtml(sale);
+    expect(html).toContain('HS 0902.30');
+    expect(html).toContain('IRD approval no.: IRD-EB-2083-118');
+    expect(invoiceHtml({ ...sale, company: { name: 'X' } })).not.toContain('IRD approval');
+  });
+
+  it('the first print is the original; later prints are numbered copies', () => {
+    expect(invoiceHtml(sale, {}, { copyNumber: 0 })).not.toContain('COPY');
+    expect(invoiceHtml(sale, {}, { copyNumber: 2 })).toContain('COPY OF ORIGINAL — 2');
+  });
+
+  it('a cancelled bill prints with a CANCELLED mark', () => {
+    expect(invoiceHtml({ ...sale, status: 'CANCELLED' })).toContain('class="void"');
+    expect(invoiceHtml(sale)).not.toContain('class="void"');
   });
 });
 

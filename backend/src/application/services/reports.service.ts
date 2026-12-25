@@ -496,22 +496,31 @@ export class ReportsService {
     const saleById = new Map(noteSales.map((x) => [x.id, x]));
     const purchaseById = new Map(notePurchases.map((x) => [x.id, x]));
     // taxedNoVat: a return with the VAT kept on the bill — taxable, VAT 0.
-    const line = (date: Date, dateBs: string | null, number: string, party: string | null, pan: string | null, total: number, vat: number, extra: Record<string, unknown> = {}, taxedNoVat = false) => {
-      // A VAT bill's amount before VAT is taxable; a non-VAT bill is exempt (returns are minus).
+    // exemptPart: the VAT-exempt goods in it (a VAT bill's split); the rest
+    // before VAT is taxable. Without it, a VAT document is all taxable and a
+    // non-VAT one all exempt (returns are minus).
+    const line = (date: Date, dateBs: string | null, number: string, party: string | null, pan: string | null, total: number, vat: number, extra: Record<string, unknown> = {}, taxedNoVat = false, exemptPart?: number) => {
       const taxed = vat !== 0 || taxedNoVat;
+      const exempt = exemptPart !== undefined ? exemptPart : taxed ? 0 : total;
+      const taxable = exemptPart !== undefined || taxed ? total - vat - exempt : 0;
       return {
         dateAd: date, dateBs: dateBs ?? adToBs(date), number, party: party ?? '', pan: pan ?? '',
-        total: round2(total), taxable: taxed ? round2(total - vat) : 0, exempt: taxed ? 0 : round2(total), export: 0, vat: round2(vat), ...extra,
+        total: round2(total), taxable: round2(taxable), exempt: round2(exempt), export: 0, vat: round2(vat), ...extra,
       };
     };
+    // A VAT bill saved with its split: its exempt lines (signed); else undefined.
+    const billExempt = (b: { isVat: boolean; exemptAmount: unknown }, sign: 1 | -1) => (b.isVat && b.exemptAmount != null ? sign * Number(b.exemptAmount) : undefined);
+    // A note on a VAT bill: its exempt goods (signed); undefined on a non-VAT bill.
+    const noteExempt = (x: { vatAmount: unknown; vatRetained: boolean; exemptAmount: unknown }, sign: 1 | -1) =>
+      (Number(x.vatAmount) !== 0 || x.vatRetained || Number(x.exemptAmount) > 0 ? sign * Number(x.exemptAmount) : undefined);
     // An export (or a return of one): zero-rated, not exempt.
     const asExport = <T extends { exempt: number }>(row: T, extra: Record<string, unknown> = {}) => ({ ...row, exempt: 0, export: row.exempt, ...extra });
     // sign: 1 = the document itself; -1 = its cancellation line, dated the cancel day.
     const saleRow = (s: (typeof sales)[number], sign: 1 | -1) => {
       const cancelLine = sign === -1 ? { isCancellation: true, cancelReason: s.cancelReason } : {};
       const row = sign === 1
-        ? line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount), s.status === 'CANCELLED' ? { cancelled: true } : {})
-        : line(nepalDayDate(s.cancelledAt!), null, s.invoiceNumber, s.clientName, s.clientPanVat, -Number(s.totalAmount), -Number(s.vatAmount), cancelLine);
+        ? line(s.dateAd, s.dateBs, s.invoiceNumber, s.clientName, s.clientPanVat, Number(s.totalAmount), Number(s.vatAmount), s.status === 'CANCELLED' ? { cancelled: true } : {}, false, billExempt(s, 1))
+        : line(nepalDayDate(s.cancelledAt!), null, s.invoiceNumber, s.clientName, s.clientPanVat, -Number(s.totalAmount), -Number(s.vatAmount), cancelLine, false, billExempt(s, -1));
       return s.isExport
         ? asExport(row, { exportCountry: s.exportCountry, exportDeclarationNumber: s.exportDeclarationNumber, exportDeclarationDate: s.exportDeclarationDate })
         : row;
@@ -522,8 +531,8 @@ export class ReportsService {
       const pan = c.client?.panVat ?? bill?.clientPanVat ?? null;
       const extra = { isReturn: true, against: bill?.invoiceNumber ?? null, ...(c.vatRetained ? { vatRetained: true } : {}) };
       const row = sign === 1
-        ? line(c.dateAd, c.dateBs, c.creditNoteNumber, party, pan, -Number(c.amount), -Number(c.vatAmount), { ...extra, ...(c.status === 'CANCELLED' ? { cancelled: true } : {}) }, c.vatRetained)
-        : line(nepalDayDate(c.cancelledAt!), null, c.creditNoteNumber, party, pan, Number(c.amount), Number(c.vatAmount), { ...extra, isCancellation: true, cancelReason: c.cancelReason }, c.vatRetained);
+        ? line(c.dateAd, c.dateBs, c.creditNoteNumber, party, pan, -Number(c.amount), -Number(c.vatAmount), { ...extra, ...(c.status === 'CANCELLED' ? { cancelled: true } : {}) }, c.vatRetained, noteExempt(c, -1))
+        : line(nepalDayDate(c.cancelledAt!), null, c.creditNoteNumber, party, pan, Number(c.amount), Number(c.vatAmount), { ...extra, isCancellation: true, cancelReason: c.cancelReason }, c.vatRetained, noteExempt(c, 1));
       return bill?.isExport ? asExport(row) : row;
     };
     const salesRows = [
@@ -535,8 +544,8 @@ export class ReportsService {
     const purchaseRow = (p: (typeof purchases)[number], sign: 1 | -1) => {
       const number = p.vendorBillNumber || p.orderNumber;
       return sign === 1
-        ? line(p.dateAd, p.dateBs, number, p.vendorName, p.vendorPanVat, Number(p.totalAmount), Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: round2(Number(p.customsVat ?? 0)), ...(p.status === 'CANCELLED' ? { cancelled: true } : {}) })
-        : line(nepalDayDate(p.cancelledAt!), null, number, p.vendorName, p.vendorPanVat, -Number(p.totalAmount), -Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: -round2(Number(p.customsVat ?? 0)), isCancellation: true, cancelReason: p.cancelReason });
+        ? line(p.dateAd, p.dateBs, number, p.vendorName, p.vendorPanVat, Number(p.totalAmount), Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: round2(Number(p.customsVat ?? 0)), ...(p.status === 'CANCELLED' ? { cancelled: true } : {}) }, false, billExempt(p, 1))
+        : line(nepalDayDate(p.cancelledAt!), null, number, p.vendorName, p.vendorPanVat, -Number(p.totalAmount), -Number(p.vatAmount), { ourNumber: p.orderNumber, customsVat: -round2(Number(p.customsVat ?? 0)), isCancellation: true, cancelReason: p.cancelReason }, false, billExempt(p, -1));
     };
     const debitRow = (d: (typeof debitNotes)[number], sign: 1 | -1) => {
       const bill = d.purchaseOrderId ? purchaseById.get(d.purchaseOrderId) : undefined;
@@ -544,8 +553,8 @@ export class ReportsService {
       const pan = d.vendor?.panVat ?? bill?.vendorPanVat ?? null;
       const extra = { isReturn: true, customsVat: 0, against: bill?.orderNumber ?? null, ...(d.vatRetained ? { vatRetained: true } : {}) };
       return sign === 1
-        ? line(d.dateAd, d.dateBs, d.debitNoteNumber, party, pan, -Number(d.amount), -Number(d.vatAmount), { ...extra, ...(d.status === 'CANCELLED' ? { cancelled: true } : {}) }, d.vatRetained)
-        : line(nepalDayDate(d.cancelledAt!), null, d.debitNoteNumber, party, pan, Number(d.amount), Number(d.vatAmount), { ...extra, isCancellation: true, cancelReason: d.cancelReason }, d.vatRetained);
+        ? line(d.dateAd, d.dateBs, d.debitNoteNumber, party, pan, -Number(d.amount), -Number(d.vatAmount), { ...extra, ...(d.status === 'CANCELLED' ? { cancelled: true } : {}) }, d.vatRetained, noteExempt(d, -1))
+        : line(nepalDayDate(d.cancelledAt!), null, d.debitNoteNumber, party, pan, Number(d.amount), Number(d.vatAmount), { ...extra, isCancellation: true, cancelReason: d.cancelReason }, d.vatRetained, noteExempt(d, 1));
     };
     // Lost input VAT: VAT only (no amount), minus; its undoing (bill cancelled) plus.
     const reversalRow = (p: (typeof vatReversals)[number], sign: 1 | -1) => {

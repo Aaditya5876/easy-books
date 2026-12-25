@@ -19,7 +19,7 @@ describe('quotation payload', () => {
       clientName: 'Hari Stores', clientContact: '980', clientAddress: null, clientPanVat: '123',
       // No quotationNumber: the server numbers quotations.
       dateAd: '2026-11-16', paymentMethod: 'CHEQUE', isVat: true,
-      items: [{ description: 'Brake pad', quantity: 2, unit: 'Piece', unitPrice: 500 }],
+      items: [{ description: 'Brake pad', quantity: 2, unit: 'Piece', unitPrice: 500, vatExempt: false }],
       laborItems: [{ description: 'Fitting', amount: 300 }],
       totalAmount: 1469,
       attachments: [], // no files picked

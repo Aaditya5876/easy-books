@@ -6,6 +6,7 @@
 //            except "mark expired / reactivate".
 //   remark — where the work stands: Quoted, Work done, Revised, Billed, Cancelled.
 
+import { computeBillTotals } from '@easy-books/shared';
 import { attachmentUrls } from './attachments';
 
 export const QUOTATION_STATUSES = ['ACTIVE', 'CONVERTED', 'EXPIRED'];
@@ -27,6 +28,7 @@ export function quotationItems(items) {
       ...(i.unit ? { unit: i.unit } : {}),
       unitPrice: Number(i.unit_price) || 0,
       ...(Number(i.discount_percent) ? { discountPercent: Number(i.discount_percent) } : {}),
+      vatExempt: !!i.vat_exempt, // VAT-exempt line (Schedule 1)
     }));
 }
 
@@ -37,11 +39,11 @@ export function quotationLabor(laborItems) {
 }
 
 // Preview only — the server always recomputes.
+// VAT 13% on the taxable lines + labour; VAT-exempt lines carry none.
 export function quotationTotal(form) {
-  const items = quotationItems(form.items).reduce((s, i) => s + i.quantity * i.unitPrice * (1 - (i.discountPercent || 0) / 100), 0);
+  const lines = quotationItems(form.items).map((i) => ({ lineTotal: i.quantity * i.unitPrice * (1 - (i.discountPercent || 0) / 100), vatExempt: i.vatExempt }));
   const labor = quotationLabor(form.labor_items).reduce((s, l) => s + l.amount, 0);
-  const taxable = items + labor;
-  return Math.round((form.is_vat ? taxable * 1.13 : taxable) * 100) / 100;
+  return computeBillTotals({ lines, laborCharges: labor, isVat: !!form.is_vat }).total;
 }
 
 // "Billed" is set by turning the quotation into a sale, never picked by hand.

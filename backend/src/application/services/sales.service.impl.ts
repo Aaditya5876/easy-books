@@ -11,13 +11,13 @@ import { MailService } from './mail.service';
 import { EMAIL_RE, invoiceEmail } from '../../../core/utils/invoice-email';
 import { pdfAttachment } from '../../../core/utils/pdf-attachment';
 import { moveStockTx, notifyLowStock, StockMove } from '../../../core/utils/stock-moves';
-import { printDesignOf, adToBs, billTds, netOfReturns } from '@easy-books/shared';
-import { VAT_RATE } from '../../domain/vo';
+import { printDesignOf, adToBs, billTds, netOfReturns, exportLineVat } from '@easy-books/shared';
 import { billAttachmentUrls } from '../../../core/utils/bill-attachments';
 import { billFilesById, fileBillMemoTx, filePaymentProofMemoTx, resyncQuotationMemosTx } from '../../../core/utils/memo-filing';
 import { BillPayment, billStatus, parseBillPayment, parseDate, parsePayNow, payNowAmount, round2 } from '../../../core/utils/bill-payment';
 import { parseTdsRate, tdsForBillPayment } from '../../../core/utils/tax-input';
 import { dueDateFromTerms, parseDueDate } from '../../../core/utils/bill-details';
+import { billVat, lineHsCodes, lineTypes, lineVatExempt } from '../../../core/utils/line-vat';
 import { bucketDue, nepalDay, nepalToday, withDue } from '../../../core/utils/bills-due';
 import { assertUnlockedEdit, LOCKED_SALE_FIELDS, parseCancelReason } from '../../../core/utils/bill-lock';
 import { resolveClientTx } from '../../../core/utils/bill-party';
@@ -116,11 +116,23 @@ export class SalesServiceImpl {
     if (!order) throw new NotFoundException('Sales order not found');
     const company = await this.prisma.company.findUnique({
       where: { id: order.companyId },
-      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true, isVatRegistered: true, printDesign: true },
+      select: { name: true, address: true, phone: true, email: true, panVat: true, logoUrl: true, isVatRegistered: true, irdBillingApprovalNumber: true, printDesign: true },
     });
     const { printDesign, ...letterhead } = company ?? ({} as any);
     const { payments, ...bill } = order;
     return { ...bill, company: letterhead, design: printDesignOf(printDesign) };
+  }
+
+  // Count one print of a bill (IRD invoice notice): the first is the original,
+  // every later one a numbered copy. Atomic, so two prints at once never share a number.
+  async markPrinted(id: string, companyId: string) {
+    const { count } = await this.prisma.salesOrder.updateMany({
+      where: { id, companyId, OR: [{ deletedAt: null }, { status: 'CANCELLED' }] },
+      data: { printCount: { increment: 1 } },
+    });
+    if (!count) throw new NotFoundException('Sales order not found');
+    const { printCount } = await this.prisma.salesOrder.findUniqueOrThrow({ where: { id }, select: { printCount: true } });
+    return { printCount };
   }
 
   // Email a saved bill to the customer (to the address typed, which the page
@@ -150,7 +162,8 @@ export class SalesServiceImpl {
   // callers that must change something together with the bill (closing a
   // Space) do it there, so both happen or neither does.
   async create(dto: CreateSalesOrderInput, inTx?: (tx: Prisma.TransactionClient, order: { id: string; totalAmount: unknown }) => Promise<void>) {
-    const { companyId, items, isVat, laborCharges = 0, ...rest } = dto;
+    const { companyId, items, laborCharges = 0, ...rest } = dto;
+    let isVat = dto.isVat;
 
     if (!items || items.length === 0) throw new BadRequestException('Order must have at least one item');
     if (dto.createJob && rest.taskId) throw new BadRequestException('Link an existing job or create a new one — not both');
@@ -167,8 +180,7 @@ export class SalesServiceImpl {
     const useTerms = await companyHas(this.prisma, companyId, 'FEATURE_PARTY_TERMS');
     const foreign = !!trade && trade.currency !== 'NPR';
     if (trade) {
-      // Exports are zero-rated (no VAT); a foreign customer keeps back no Nepal TDS.
-      if (isVat) throw new BadRequestException('An export is zero-rated — switch VAT off for it');
+      // A foreign customer keeps back no Nepal TDS. (VAT on an export: see exportLineVat below.)
       if (tdsRate > 0) throw new BadRequestException('No TDS is kept back on an export');
       if (foreign && laborCharges > 0) throw new BadRequestException('Add service charges of an export as invoice lines');
     }
@@ -184,8 +196,22 @@ export class SalesServiceImpl {
     // Export priced in a foreign currency: lines converted to NPR at the bill's rate.
     const local = this.computeItems(items);
     const conv = foreign ? toNprItems(local.computedItems, trade!.exchangeRate) : null;
-    const { computedItems, subtotal, discountTotal } = conv ? { ...conv, computedItems: conv.items } : local;
-    const vatAmount = isVat ? Number(((subtotal - discountTotal + laborCharges) * VAT_RATE).toFixed(2)) : 0;
+    const { computedItems: priced, subtotal, discountTotal } = conv ? { ...conv, computedItems: conv.items } : local;
+    // VAT 13% on the taxable lines + labour; VAT-exempt lines (Schedule 1) carry none.
+    const types = lineTypes(items);
+    let exempt = await lineVatExempt(this.prisma, companyId, items);
+    if (trade) {
+      // Goods exported are zero-rated; services only when billed in foreign
+      // currency (Finance Ordinance 2083) — an NPR export charges 13% on them.
+      const ex = exportLineVat({ foreign, billDate: dateAd, lines: types.map((t, n) => ({ service: t === 'SERVICE', vatExempt: exempt[n] })), labour: laborCharges });
+      if (isVat && !ex.isVat) throw new BadRequestException('An export is zero-rated — switch VAT off for it');
+      isVat = ex.isVat;
+      // On an export VAT bill, a zero-rated line carries no VAT, like an exempt one.
+      if (ex.isVat) exempt = ex.noVat;
+    }
+    const hsCodes = await lineHsCodes(this.prisma, companyId, items);
+    const computedItems = priced.map((i, n) => ({ ...i, vatExempt: exempt[n], lineType: types[n], hsCode: hsCodes[n] }));
+    const { vatAmount, split } = billVat(computedItems.map((i) => ({ lineTotal: Number(i.lineTotal), vatExempt: i.vatExempt })), laborCharges, isVat);
     const totalAmount = Number((subtotal - discountTotal + laborCharges + vatAmount).toFixed(2));
     // A customer who keeps back TDS pays the total less the TDS.
     const tdsAmount = billTds({ totalAmount, vatAmount, tdsRate });
@@ -231,6 +257,7 @@ export class SalesServiceImpl {
           discountTotal,
           subtotal,
           vatAmount,
+          ...split,
           totalAmount,
           paidAmount: 0,
           tdsRate,

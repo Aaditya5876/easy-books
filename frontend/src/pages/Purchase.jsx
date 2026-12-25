@@ -38,7 +38,8 @@ import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradeP
 import BillStatusBadge, { BillDueDate, billStatusLabel, VatCreditDeadline } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
 import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
-import { apiErrorMessage, billDue, billStatusKey, billTds, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import { apiErrorMessage, billDue, billStatusKey, billTds, billVatPreview, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import VatExemptLine, { VatExemptSummary } from '../components/shared/VatExemptLine';
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
 import { useFromJob } from '@/lib/useFromJob';
@@ -79,6 +80,16 @@ export default function Purchase() {
   const [colFilters, setColFilters] = useState({ vendor_name: '', order_number: '', status: '' });
   const setCol = (key, val) => setColFilters(f => ({ ...f, [key]: val }));
   const [showNew, setShowNew] = useState(false);
+  // Stock items' VAT-exempt setting by name: a typed line matching an exempt
+  // item starts VAT-free (the line can change it).
+  const [exemptByName, setExemptByName] = useState(new Map());
+  useEffect(() => {
+    if (!showNew) return;
+    api.InventoryItem.filter({ company_id: companyId })
+      .then((stock) => setExemptByName(new Map(stock.map((i) => [String(i.item_name || i.description || '').trim().toLowerCase(), !!i.vat_exempt]))))
+      .catch(() => {});
+  }, [showNew]);
+  const lineExempt = (item) => item.vat_exempt ?? exemptByName.get(String(item.description || '').trim().toLowerCase()) ?? false;
   const [vendors, setVendors] = useState([]);
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [saving, setSaving] = useState(false);
@@ -197,6 +208,7 @@ export default function Purchase() {
           quantity: 0, // the purchase itself adds the stock
           unit: item.unit && item.unit !== '__custom__' ? item.unit : UNITS[0],
           unit_purchase_price: round2((Number(item.unit_price) || 0) * tradeRate(form.trade)), // NPR (the server sets the landed cost)
+          vat_exempt: lineExempt(item), // a new item takes the line's VAT setting
         });
         byName.set(name.toLowerCase(), match);
       }
@@ -223,6 +235,7 @@ export default function Purchase() {
       const items = (await linkLinesToStock())
         .map(({ selling_price, ...i }) => ({
           ...i, unit: i.unit && i.unit !== '__custom__' ? i.unit : UNITS[0],
+          vat_exempt: lineExempt(i), // what the preview showed
           // Typed: the stock item's selling price is set with the purchase.
           ...(Number(selling_price) > 0 ? { selling_price: Number(selling_price) } : {}),
         }));
@@ -291,7 +304,9 @@ export default function Purchase() {
   const foreignSubtotal = round2(form.items.reduce((sum, i) => sum + (i.total || 0), 0));
   const itemsSubtotal = round2(nprLineTotals(form.items, form.trade).reduce((s, x) => s + x, 0));
   const subtotal = itemsSubtotal + totalLabor;
-  const vatAmount = form.is_vat && !imported ? subtotal * 0.13 : 0;
+  // 13% on the taxable lines + labour; VAT-exempt lines carry none (as the server works it out).
+  const vatSplit = billVatPreview(form.items.map((i) => ({ vat_exempt: lineExempt(i) })), nprLineTotals(form.items, form.trade), totalLabor, form.is_vat && !imported);
+  const vatAmount = vatSplit.vat;
   // TDS is kept back when paying: the vendor is owed the total less the TDS.
   const tdsAmount = imported ? 0 : billTds({ total: subtotal + vatAmount, vat: vatAmount, rate: tdsRateOf(form.tds) });
   const netTotal = round2(subtotal + vatAmount - tdsAmount);
@@ -705,6 +720,9 @@ export default function Purchase() {
                           onChange={e => updateItem(i, 'selling_price', e.target.value)}
                           className="h-8 text-sm"
                         />
+                        {form.is_vat && !imported && (
+                          <VatExemptLine checked={lineExempt(item)} onChange={(v) => updateItem(i, 'vat_exempt', v)} />
+                        )}
                       </div>
                       <div className="col-span-1">
                         <Button
@@ -792,6 +810,9 @@ export default function Purchase() {
                     <span className="text-muted-foreground">{t('purchase.vatPercent', { defaultValue: 'VAT (13%)' })}</span>
                     <span className="font-mono">NPR {vatAmount.toLocaleString()}</span>
                   </div>
+                )}
+                {form.is_vat && !imported && (
+                  <VatExemptSummary exempt={vatSplit.exempt} className="flex justify-between" />
                 )}
                 <div className="flex justify-between font-bold border-t pt-2">
                   <span>{t('purchase.total', { defaultValue: 'Total' })}</span>

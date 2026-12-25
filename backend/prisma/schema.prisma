@@ -274,6 +274,9 @@ model Company {
   defaultUnitType                String? // "pcs", "meter", "tablet", "strip", "bottle", etc.
   isVatRegistered                Boolean   @default(false)
   vatSubmissionFreq              String? // "MONTHLY" | "TRIMESTERLY"
+  // IRD approval to issue electronic bills (Finance Ordinance 2083): printed on bills.
+  irdBillingApprovalNumber       String?
+  irdBillingApprovalDate         DateTime?
   isActive                       Boolean   @default(true)
   // Automatic, time-based access gate — distinct from isActive (the manual
   // suspend switch). Null = no expiry (legacy/unrestricted). Once past, this
@@ -1079,6 +1082,11 @@ model InventoryItem {
   unitPurchasePrice      Decimal   @default(0) @db.Decimal(12, 2) // last purchase price
   unitSellingPrice       Decimal   @default(0) @db.Decimal(12, 2)
   defaultDiscountPercent Decimal   @default(0) @db.Decimal(5, 2)
+  // VAT-exempt goods / services (VAT Act Schedule 1): bill lines with this
+  // item carry no VAT unless changed on the line.
+  vatExempt              Boolean   @default(false)
+  // Harmonized System code, printed on bill lines (IRD invoice notice).
+  hsCode                 String?
   stockLocation          String?
   lowStockThreshold      Decimal   @default(0) @db.Decimal(12, 3)
   agingDays              Int?
@@ -1210,6 +1218,10 @@ model SalesOrder {
   isVat                   Boolean       @default(false)
   subtotal                Decimal       @db.Decimal(14, 2)
   vatAmount               Decimal       @default(0) @db.Decimal(12, 2)
+  // A VAT bill's split (VAT register): amount VAT is charged on, and VAT-
+  // exempt lines. Null on a non-VAT bill and on bills saved before the split.
+  taxableAmount           Decimal?      @db.Decimal(14, 2)
+  exemptAmount            Decimal?      @db.Decimal(14, 2)
   totalAmount             Decimal       @db.Decimal(14, 2)
   paidAmount              Decimal       @default(0) @db.Decimal(14, 2)
   // TDS (tax deducted at source) on this bill, % of the amount before VAT.
@@ -1252,6 +1264,8 @@ model SalesOrder {
   cancelledAt             DateTime?
   cancelReason            String?
   cancelledBy             String?
+  // Times the bill was printed: 1 = the original, more = numbered copies (IRD invoice notice).
+  printCount              Int           @default(0)
   deletedAt               DateTime?
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
@@ -1281,6 +1295,13 @@ model SalesOrderItem {
   discountPercent  Decimal        @default(0) @db.Decimal(5, 2)
   discountAmount   Decimal        @default(0) @db.Decimal(12, 2)
   lineTotal        Decimal        @db.Decimal(14, 2)
+  // VAT-exempt line (Schedule 1): no VAT on it even on a VAT bill.
+  vatExempt        Boolean        @default(false)
+  // GOODS / SERVICE: an export billed in NPR charges 13% on its services
+  // (Finance Ordinance 2083). Null on lines saved before it was kept.
+  lineType         String?
+  // The stock item's HS code when the bill was made (printed on the line).
+  hsCode           String?
   // Export: the unit price in the invoice's currency (unitPrice is NPR).
   foreignUnitPrice Decimal?       @db.Decimal(14, 4)
 
@@ -1310,6 +1331,9 @@ model PurchaseOrder {
   isVat                    Boolean       @default(false)
   subtotal                 Decimal       @db.Decimal(14, 2)
   vatAmount                Decimal       @default(0) @db.Decimal(12, 2)
+  // A VAT bill's split: see SalesOrder.taxableAmount.
+  taxableAmount            Decimal?      @db.Decimal(14, 2)
+  exemptAmount             Decimal?      @db.Decimal(14, 2)
   totalAmount              Decimal       @db.Decimal(14, 2)
   paidAmount               Decimal       @default(0) @db.Decimal(14, 2)
   // TDS (tax deducted at source) on this bill, % of the amount before VAT.
@@ -1396,6 +1420,8 @@ model PurchaseOrderItem {
   discountPercent  Decimal        @default(0) @db.Decimal(5, 2)
   discountAmount   Decimal        @default(0) @db.Decimal(12, 2)
   lineTotal        Decimal        @db.Decimal(14, 2)
+  // VAT-exempt line (Schedule 1): no VAT on it even on a VAT bill.
+  vatExempt        Boolean        @default(false)
   // Import: the unit price in the supplier's currency (unitPrice is NPR), and
   // the cost per unit once duty, freight, insurance and fees are shared in.
   foreignUnitPrice Decimal?       @db.Decimal(14, 4)
@@ -1500,6 +1526,8 @@ model CreditNote {
   // items = returned lines [{orderItemId, inventoryItemId, description, quantity, unitPrice, amount}]
   // (an empty list = an amount-only note; null = an old note made before this).
   vatAmount        Decimal          @default(0) @db.Decimal(14, 2)
+  // Part of the amount that was VAT-exempt goods (no VAT on it).
+  exemptAmount     Decimal          @default(0) @db.Decimal(14, 2)
   items            Json?
   // Money given back on the spot (bill was already paid): CASH or a bank method.
   refundAmount     Decimal          @default(0) @db.Decimal(14, 2)
@@ -1536,6 +1564,8 @@ model DebitNote {
   // items = returned lines [{orderItemId, inventoryItemId, description, quantity, unitPrice, amount}]
   // (an empty list = an amount-only note; null = an old note made before this).
   vatAmount       Decimal          @default(0) @db.Decimal(14, 2)
+  // Part of the amount that was VAT-exempt goods (no VAT on it).
+  exemptAmount    Decimal          @default(0) @db.Decimal(14, 2)
   items           Json?
   // Money given back on the spot (bill was already paid): CASH or a bank method.
   refundAmount    Decimal          @default(0) @db.Decimal(14, 2)

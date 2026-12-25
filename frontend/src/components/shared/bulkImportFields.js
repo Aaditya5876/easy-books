@@ -73,4 +73,5 @@ export const INVENTORY_FIELDS = [
   { key: 'unitSellingPrice', label: 'Selling Price', aliases: ['price', 'rate'], example: '520' },
   { key: 'stockLocation', label: 'Stock Location', aliases: ['location'], example: '' },
   { key: 'lowStockThreshold', label: 'Low Stock Threshold', aliases: ['min stock', 'reorder level'], example: '5' },
+  { key: 'vatExempt', label: 'VAT Exempt (Yes/No)', aliases: ['vat exempt', 'exempt', 'vat free'], example: 'No' },
 ];

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals, vatCreditState, canRetainVat } from './bills';
+import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals, vatCreditState, canRetainVat, billVatPreview, returnVatPreview } from './bills';
 
 // Rs 10,000 + 13% VAT = 11,300; TDS 1.5% (on 10,000) = 150 kept back when paid.
 const tdsBill = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 150, tds_withheld: 0, paid_amount: 0 };
@@ -220,5 +220,18 @@ describe('canRetainVat ("keep VAT" on a late return)', () => {
   });
   it('forced on for a purchase whose VAT credit was already reversed', () => {
     expect(canRetainVat({ is_vat: true, due_date: '2030-01-01T00:00:00Z', vat_credit_reversed_at: '2027-01-01T00:00:00Z' }, '2027-01-11')).toEqual({ allowed: true, forced: true });
+  });
+});
+
+describe('VAT-exempt lines in previews', () => {
+  it('bill: VAT on taxable lines + labour only', () => {
+    expect(billVatPreview([{}, { vat_exempt: true }], [1000, 500], 200, true)).toEqual({ taxable: 1200, exempt: 500, vat: 156, total: 1856 });
+    expect(billVatPreview([{}], [1000], 0, false).vat).toBe(0);
+  });
+  it('return: lines by their flag; amount by the taxable share; none when VAT is kept', () => {
+    expect(returnVatPreview({ isVat: true, lines: [{ amount: 100 }, { amount: 50, vatExempt: true }] })).toBe(13);
+    expect(returnVatPreview({ isVat: true, amount: 100, bill: { taxableAmount: 1200, exemptAmount: 500 } })).toBe(9.18);
+    expect(returnVatPreview({ isVat: true, amount: 100, bill: {} })).toBe(13);
+    expect(returnVatPreview({ isVat: true, retain: true, amount: 100 })).toBe(0);
   });
 });
