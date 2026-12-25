@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { PAYMENT_TERMS, CREDIT_DAYS_MAX, CREDIT_DAYS_MIN } from '@easy-books/shared';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import InfoTip from '@/components/shared/InfoTip';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 // i18n keys of each term (vendors.paymentTerm.* — shared by vendors and clients).
@@ -31,7 +32,7 @@ export default function CreditTermsFields({ value, onChange, termsOn, kind = 've
     <>
       {termsOn && (
         <div className="space-y-1">
-          <Label className="text-xs font-medium">{t('vendors.paymentTerms', { defaultValue: 'Payment Terms' })}</Label>
+          <Label className="text-xs font-medium">{t('vendors.paymentTerms', { defaultValue: 'Payment Terms' })} <InfoTip tip={kind === 'vendor' ? 'vendorTerms' : 'clientTerms'} /></Label>
           <Select value={value.payment_terms || 'Immediate'} onValueChange={(v) => set({ payment_terms: v, ...(v === 'CUSTOM' ? {} : { credit_days: '' }) })}>
             <SelectTrigger className="h-9 text-sm"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -52,7 +53,7 @@ export default function CreditTermsFields({ value, onChange, termsOn, kind = 've
         </div>
       )}
       <div className="space-y-1">
-        <Label className="text-xs font-medium" htmlFor={`${kind}-agreement-date`}>{t('vendors.creditAgreementDate', { defaultValue: 'Written credit agreement date' })} <span className="text-muted-foreground">({t('vendors.optional', { defaultValue: 'optional' })})</span></Label>
+        <Label className="text-xs font-medium" htmlFor={`${kind}-agreement-date`}>{t('vendors.creditAgreementDate', { defaultValue: 'Written credit agreement date' })} <span className="text-muted-foreground">({t('vendors.optional', { defaultValue: 'optional' })})</span> <InfoTip tip="creditAgreement" /></Label>
         <Input
           id={`${kind}-agreement-date`} type="date" className="h-9 text-sm"
           value={value.credit_agreement_date ? String(value.credit_agreement_date).slice(0, 10) : ''}

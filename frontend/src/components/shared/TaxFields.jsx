@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { TDS_RATE_PRESETS, TDS_MAX_RATE } from '@easy-books/shared';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import InfoTip from '@/components/shared/InfoTip';
 import { SmartNumberInput } from '@/components/ui/smart-number-input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -37,6 +38,7 @@ export function TdsField({ kind, value, onChange, tds, total }) {
         {isSale
           ? t('bills.tdsSaleLabel', { defaultValue: 'TDS kept back by the customer' })
           : t('bills.tdsPurchaseLabel', { defaultValue: 'TDS to keep back (tax deducted at source)' })}
+        {' '}<InfoTip tip={isSale ? 'tdsSale' : 'tdsPurchase'} />
       </Label>
       <div className="flex gap-2">
         <Select value={value.choice} onValueChange={(choice) => onChange({ ...value, choice, touched: true })}>

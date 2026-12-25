@@ -27,6 +27,16 @@ export function partyAllocations(items, picked, mode, amount) {
   return { amount: a, total, allocations };
 }
 
+// Ticked VAT purchases this payment leaves unpaid (in part or whole): they
+// keep their input VAT credit only if paid in full by the deadline.
+export function vatCreditLeftUnpaid(items, picked, plan) {
+  if (!plan || plan.error || !plan.allocations) return [];
+  const paid = new Map(plan.allocations.map((a) => [a.billId, Number(a.amount)]));
+  return (items || [])
+    .filter((i) => (picked || []).includes(i.id) && i.vatCreditDeadline && (paid.get(i.id) ?? 0) < Number(i.due) - 0.005)
+    .map((i) => ({ number: i.number, deadline: String(i.vatCreditDeadline).slice(0, 10) }));
+}
+
 // Bills as rows in Transactions: what is owed on each and its status.
 export function billRowStatus(due, total, cancelled) {
   if (cancelled) return 'cancelled';

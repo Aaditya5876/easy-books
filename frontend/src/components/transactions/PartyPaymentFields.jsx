@@ -6,9 +6,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { RequiredNote } from '@/lib/useRequiredFields';
 import { cn } from '@/lib/utils';
-import { partyAllocations } from '@/lib/partyPayment';
+import { partyAllocations, vatCreditLeftUnpaid } from '@/lib/partyPayment';
 import { LockMark } from '@/components/PlanLock';
 import { useModules } from '@/lib/useModules';
+import InfoTip from '@/components/shared/InfoTip';
 
 const npr = (v) => `NPR ${Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 
@@ -39,6 +40,8 @@ export default function PartyPaymentFields({ kind, form, setForm, req }) {
   }, [owed, form.picked, setForm, multi]);
   const mode = form.pay_mode || 'FULL';
   const plan = partyAllocations(items, form.picked || [], mode, form.amount);
+  // VAT purchases this payment leaves unpaid keep their VAT credit only if paid in full by their deadline.
+  const vatAtRisk = isVendor ? vatCreditLeftUnpaid(items, form.picked || [], plan) : [];
   // Full: the amount is what the ticked bills owe.
   useEffect(() => {
     if (mode === 'FULL' && owed && plan.total !== undefined && String(plan.total) !== String(form.amount)) {
@@ -121,6 +124,12 @@ export default function PartyPaymentFields({ kind, form, setForm, req }) {
               </div>
               {mode === 'PART' && !plan.error && (
                 <p className="text-[11px] text-muted-foreground">{t('partyPay.partSpread', { defaultValue: 'Goes to the ticked bills, oldest first.' })}</p>
+              )}
+              {isVendor && vatAtRisk.length > 0 && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {t('partyPay.vatAtRisk', { bills: vatAtRisk.map((b) => `${b.number} (${b.deadline})`).join(', '), defaultValue: 'Still not paid in full after this: {{bills}}. Pay each in full by the date shown to keep its VAT credit.' })}
+                  {' '}<InfoTip tip="partPayVat" />
+                </p>
               )}
               {plan.error === 'pickBill' && <p className="text-[11px] text-red-600">{t('partyPay.pickBill', { defaultValue: 'Tick at least one bill.' })}</p>}
               {plan.error === 'over' && (

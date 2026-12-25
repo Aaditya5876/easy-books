@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import PayNowSection, { EMPTY_PAY_NOW, payErrorText } from '../components/shared/PayNowSection';
 import { BankAccountSelect, useBankAccounts } from '../components/shared/BankAccountSelect';
 import { apiErrorMessage, buildPayNow, round2, validatePayNow } from '@/lib/bills';
+import InfoTip from '@/components/shared/InfoTip';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { cn } from '@/lib/utils';
 import { FileAttachmentZone } from '@/components/ui/file-attachment-zone';
@@ -222,9 +223,12 @@ export default function FixedAssets() {
             <SelectItem value="DISPOSED">{t('assets.showDisposed', { defaultValue: 'Disposed' })}</SelectItem>
           </SelectContent>
         </Select>
-        <Button size="sm" variant="outline" className="h-8" onClick={() => { setRunDate(localToday()); setRunning(true); }} disabled={!active.length}>
-          {t('assets.runDepreciation', { defaultValue: 'Run depreciation' })}
-        </Button>
+        <span className="inline-flex items-center gap-1.5">
+          <Button size="sm" variant="outline" className="h-8" onClick={() => { setRunDate(localToday()); setRunning(true); }} disabled={!active.length}>
+            {t('assets.runDepreciation', { defaultValue: 'Run depreciation' })}
+          </Button>
+          <InfoTip tip="runDepreciation" />
+        </span>
         {lastRun && (
           <span className="text-xs text-muted-foreground">
             {t('assets.lastRun', { date: day(lastRun.asOfDate), amount: npr(lastRun.total), defaultValue: 'Last run: up to {{date}} · {{amount}}' })}

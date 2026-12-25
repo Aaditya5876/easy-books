@@ -1,4 +1,4 @@
-import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns, computeBillTotals } from '@easy-books/shared';
+import { billTds as billTdsShared, tdsForPayment, paymentTermsDays, netOfReturns, computeBillTotals, vatCreditDeadline } from '@easy-books/shared';
 
 // Purchase / sales bill money helpers — shared by the Purchase and Sales
 // pages, the Record Payment dialog and the vendor/client statements.
@@ -198,6 +198,25 @@ export function vatCreditState(bill, today) {
   const daysLeft = dayNo(deadline) - dayNo(today);
   const state = daysLeft < 0 ? 'lapsed' : daysLeft <= VAT_CREDIT_SOON_DAYS ? 'soon' : 'open';
   return { state, daysLeft, deadline };
+}
+
+// Purchase form: the VAT claim deadline (YYYY-MM-DD) a new VAT bill will get
+// when not paid in full now — the server's rule (shared vatCreditDeadline),
+// with the vendor's written agreement when it has one. null = none.
+export function newBillVatDeadline({ isVat, vatAmount, billDate, payMode, vendor }) {
+  if (!isVat || payMode === 'FULL' || !billDate) return null;
+  const agreement = vendor?.credit_agreement_date
+    ? { date: String(vendor.credit_agreement_date).slice(0, 10), paymentTerms: vendor.payment_terms, creditDays: vendor.credit_days }
+    : null;
+  const d = vatCreditDeadline({ billDate: String(billDate).slice(0, 10), vatAmount: Number(vatAmount) || 0, agreement });
+  return d ? d.toISOString().slice(0, 10) : null;
+}
+
+// Paying less than what is due on a VAT purchase still inside its deadline:
+// the credit is kept only when the bill is paid in full by then.
+export function partPayLeavesVatAtRisk(bill, amount) {
+  if (!bill?.vat_credit_deadline || bill.vat_credit_reversed_at) return false;
+  return Number(amount) < billDue(bill) - 0.005;
 }
 
 // The "keep VAT" choice on a return made after the bill's credit term: only on
