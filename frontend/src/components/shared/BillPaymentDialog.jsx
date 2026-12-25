@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils';
 import { chargeLabel, termsLabel } from './TradeFields';
 import { nepalToday } from '@/lib/nepalToday';
 import { askReason } from '@/lib/confirm';
+import InfoTip from '@/components/shared/InfoTip';
 
 // Money is paid / received in Transactions (one place for all money). This
 // box shows the bill's payments; its old payment form is kept switched off —
@@ -321,9 +322,12 @@ export default function BillPaymentDialog({ kind, billId, open, onOpenChange, on
 
         <DialogFooter>
           {cancellable && (
-            <Button variant="outline" className="mr-auto text-destructive" onClick={cancelBill} disabled={saving}>
-              {t('bills.cancelBill', { defaultValue: 'Cancel bill' })}
-            </Button>
+            <span className="mr-auto inline-flex items-center gap-1.5">
+              <Button variant="outline" className="text-destructive" onClick={cancelBill} disabled={saving}>
+                {t('bills.cancelBill', { defaultValue: 'Cancel bill' })}
+              </Button>
+              <InfoTip tip="cancelBill" />
+            </span>
           )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('bills.close', { defaultValue: 'Close' })}</Button>
           {/* Paid / received in Transactions, with this bill ticked. */}

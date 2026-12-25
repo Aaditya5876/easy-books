@@ -26,6 +26,9 @@ export interface OutstandingItem {
   total: number;
   due: number; // cash still to pay / receive (TDS kept back already taken off)
   tds: number; // TDS still to keep back on it (goes to IRD)
+  // A VAT purchase: the last day to pay it in full and keep the input VAT
+  // credit (VAT Act s.17(9)); null when none, or the credit is already lost.
+  vatCreditDeadline?: Date | null;
 }
 
 // Money paid to a vendor / received from a client from the Transactions page
@@ -215,7 +218,8 @@ export class PartyPaymentService {
     const where = { companyId, deletedAt: null, status: { in: ['PENDING', 'PARTIALLY_PAID'] as any } };
     const order = [{ dateAd: 'asc' as const }, { createdAt: 'asc' as const }];
     const bills = kind === 'VENDOR'
-      ? (await db.purchaseOrder.findMany({ where: { ...where, vendorId: party.id }, select: { ...select, orderNumber: true }, orderBy: order })).map((b) => ({ ...b, number: b.orderNumber }))
+      ? (await db.purchaseOrder.findMany({ where: { ...where, vendorId: party.id }, select: { ...select, orderNumber: true, vatCreditDeadline: true, vatCreditReversedAt: true }, orderBy: order }))
+        .map((b) => ({ ...b, number: b.orderNumber, vatCreditDeadline: b.vatCreditReversedAt ? null : b.vatCreditDeadline }))
       : (await db.salesOrder.findMany({ where: { ...where, clientId: party.id }, select: { ...select, invoiceNumber: true }, orderBy: order })).map((b) => ({ ...b, number: b.invoiceNumber }));
     return [
       ...(openingLeft > EPS ? [{ id: OPENING, number: null, dateAd: null, dateBs: null, total: round2(Number(party.openingBalance)), due: openingLeft, tds: 0 }] : []),
@@ -223,7 +227,11 @@ export class PartyPaymentService {
         .map((b) => {
           const due = tdsForBillPayment(b, 0).netDue;
           const left = round2(Number(b.totalAmount) - Number(b.returnedAmount ?? 0) - Number(b.paidAmount));
-          return { id: b.id, number: b.number, dateAd: b.dateAd, dateBs: b.dateBs, total: round2(Number(b.totalAmount)), due, tds: Math.max(0, round2(left - due)) };
+          const deadline = 'vatCreditDeadline' in b ? b.vatCreditDeadline : undefined;
+          return {
+            id: b.id, number: b.number, dateAd: b.dateAd, dateBs: b.dateBs, total: round2(Number(b.totalAmount)), due, tds: Math.max(0, round2(left - due)),
+            ...(deadline !== undefined ? { vatCreditDeadline: deadline } : {}),
+          };
         })
         .filter((b) => b.due > EPS),
     ];

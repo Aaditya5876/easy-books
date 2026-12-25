@@ -82,6 +82,16 @@ describe('180-day input VAT rule and credit terms', () => {
       expect(plain.vatCreditDeadline).toBeNull();
     });
 
+    it('a vendor\'s outstanding bills (Transactions → pay) carry the deadline, so a part payment can warn', async () => {
+      const v = await ok(admin.post('/api/v1/vendors', { name: 'Outstanding Traders' }));
+      const p = await vatPurchase({ vendorId: v.id, vendorName: v.name });
+      await ok(admin.post('/api/v1/purchases', { dateAd: today, isVat: false, vendorId: v.id, vendorName: v.name, items: line() }));
+      const owed = await ok(admin.get('/api/v1/party-payments/outstanding', { kind: 'VENDOR', partyId: v.id }));
+      const byId = new Map(owed.items.map((i: any) => [i.id, i]));
+      expect(day((byId.get(p.id) as any).vatCreditDeadline)).toBe(plus(today, 180));
+      expect(owed.items.filter((i: any) => i.id !== p.id).every((i: any) => i.vatCreditDeadline == null)).toBe(true);
+    });
+
     it('a written agreement made before the bill with a longer period moves the deadline to that period', async () => {
       const v = await ok(admin.post('/api/v1/vendors', { name: 'Year Credit Co', paymentTerms: 'CUSTOM', creditDays: 365, creditAgreementDate: plus(today, -5) }));
       const p = await vatPurchase({ vendorId: v.id, vendorName: v.name });

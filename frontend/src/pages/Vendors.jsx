@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SmartNumberInput } from "@/components/ui/smart-number-input";
 import { Label } from "@/components/ui/label";
+import InfoTip from '@/components/shared/InfoTip';
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
@@ -276,7 +277,7 @@ export default function Vendors() {
               </div>
 
               <div className="space-y-1">
-                <Label className="text-xs font-medium">{t('vendors.openingBalance', { defaultValue: 'Opening Balance' })}</Label>
+                <Label className="text-xs font-medium">{t('vendors.openingBalance', { defaultValue: 'Opening Balance' })} <InfoTip tip="openingBalance" /></Label>
                 <div className="flex items-stretch">
                   <span className="flex items-center px-2.5 text-xs font-bold text-muted-foreground bg-muted border border-r-0 border-input rounded-l-md select-none shrink-0">NPR</span>
                   <SmartNumberInput className="rounded-l-none h-9 text-sm flex-1" placeholder="0.00" value={form.opening_balance} onChange={e => setForm({ ...form, opening_balance: e.target.value })} />
@@ -399,7 +400,7 @@ export default function Vendors() {
                 </div>
 
                 <div className="space-y-1">
-                  <Label className="text-xs font-medium">{t('vendors.openingBalance', { defaultValue: 'Opening Balance' })}</Label>
+                  <Label className="text-xs font-medium">{t('vendors.openingBalance', { defaultValue: 'Opening Balance' })} <InfoTip tip="openingBalance" /></Label>
                   <div className="flex items-stretch">
                     <span className="flex items-center px-2.5 text-xs font-bold text-muted-foreground bg-muted border border-r-0 border-input rounded-l-md select-none shrink-0">NPR</span>
                     <SmartNumberInput className="rounded-l-none h-9 text-sm flex-1" placeholder="0.00" value={editVendor.opening_balance || ''} onChange={e => setEditVendor({ ...editVendor, opening_balance: e.target.value })} />

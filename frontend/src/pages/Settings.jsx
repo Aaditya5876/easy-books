@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SmartNumberInput } from "@/components/ui/smart-number-input";
 import { Label } from "@/components/ui/label";
+import InfoTip from '@/components/shared/InfoTip';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter
@@ -2234,9 +2235,12 @@ export default function Settings() {
                             </div>
                           </div>
                         ) : (
-                          <Button size="sm" variant="outline" onClick={() => setConfirmingClose(true)}>
-                            {t('settings.closeFiscalYearButton', { defaultValue: 'Close Fiscal Year {{fy}}', fy: fiscalYearStatus.preview.fiscalYear })}
-                          </Button>
+                          <span className="inline-flex items-center gap-1.5">
+                            <Button size="sm" variant="outline" onClick={() => setConfirmingClose(true)}>
+                              {t('settings.closeFiscalYearButton', { defaultValue: 'Close Fiscal Year {{fy}}', fy: fiscalYearStatus.preview.fiscalYear })}
+                            </Button>
+                            <InfoTip tip="closeYear" />
+                          </span>
                         )
                       )}
                     </div>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals, vatCreditState, canRetainVat, billVatPreview, returnVatPreview } from './bills';
+import { billDue, billStatusKey, buildPayNow, validatePayNow, validatePayment, apiErrorMessage, partyPayload, billTds, tdsPreview, isBillOverdue, dueFromTerms, owedOnBill, creditCheck, billOverpaid, returnTotals, vatCreditState, canRetainVat, billVatPreview, returnVatPreview, newBillVatDeadline, partPayLeavesVatAtRisk } from './bills';
 
 // Rs 10,000 + 13% VAT = 11,300; TDS 1.5% (on 10,000) = 150 kept back when paid.
 const tdsBill = { total_amount: 11300, vat_amount: 1300, tds_rate: 1.5, tds_amount: 150, tds_withheld: 0, paid_amount: 0 };
@@ -233,5 +233,34 @@ describe('VAT-exempt lines in previews', () => {
     expect(returnVatPreview({ isVat: true, amount: 100, bill: { taxableAmount: 1200, exemptAmount: 500 } })).toBe(9.18);
     expect(returnVatPreview({ isVat: true, amount: 100, bill: {} })).toBe(13);
     expect(returnVatPreview({ isVat: true, retain: true, amount: 100 })).toBe(0);
+  });
+});
+
+// Purchase form: the VAT claim deadline a new VAT bill on credit will get, and
+// a part payment that leaves the credit at risk (same rule as the server).
+describe('VAT credit hints on purchases', () => {
+  it('a VAT bill on credit dated from 9 Dec 2026: deadline 180 days on', () => {
+    expect(newBillVatDeadline({ isVat: true, vatAmount: 130, billDate: '2026-12-20', payMode: 'CREDIT' })).toBe('2027-06-18');
+    expect(newBillVatDeadline({ isVat: true, vatAmount: 130, billDate: '2026-12-20', payMode: 'PART' })).toBe('2027-06-18');
+  });
+
+  it('none when paid in full now, not a VAT bill, or dated before the rule', () => {
+    expect(newBillVatDeadline({ isVat: true, vatAmount: 130, billDate: '2026-12-20', payMode: 'FULL' })).toBeNull();
+    expect(newBillVatDeadline({ isVat: false, vatAmount: 0, billDate: '2026-12-20', payMode: 'CREDIT' })).toBeNull();
+    expect(newBillVatDeadline({ isVat: true, vatAmount: 130, billDate: '2026-12-01', payMode: 'CREDIT' })).toBeNull();
+  });
+
+  it("a vendor's written agreement signed on or before the bill gives the longer term", () => {
+    const vendor = { payment_terms: 'CUSTOM', credit_days: 240, credit_agreement_date: '2026-12-01' };
+    expect(newBillVatDeadline({ isVat: true, vatAmount: 130, billDate: '2026-12-20', payMode: 'CREDIT', vendor })).toBe('2027-08-17');
+    expect(newBillVatDeadline({ isVat: true, vatAmount: 130, billDate: '2026-12-20', payMode: 'CREDIT', vendor: { ...vendor, credit_agreement_date: '2026-12-25' } })).toBe('2027-06-18');
+  });
+
+  it('a part payment on a VAT bill still inside its deadline leaves the credit at risk', () => {
+    const bill = { is_vat: true, total_amount: 1130, paid_amount: 0, vat_credit_deadline: '2027-06-18' };
+    expect(partPayLeavesVatAtRisk(bill, 500)).toBe(true);
+    expect(partPayLeavesVatAtRisk(bill, 1130)).toBe(false);
+    expect(partPayLeavesVatAtRisk({ ...bill, vat_credit_deadline: null }, 500)).toBe(false);
+    expect(partPayLeavesVatAtRisk({ ...bill, vat_credit_reversed_at: '2027-06-19' }, 500)).toBe(false);
   });
 });

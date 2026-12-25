@@ -38,7 +38,7 @@ import { EMPTY_TRADE, chargesTotal, isForeign, nprLineTotals, tradeError, tradeP
 import BillStatusBadge, { BillDueDate, billStatusLabel, VatCreditDeadline } from '../components/shared/BillStatusBadge';
 import BillPaymentDialog from '../components/shared/BillPaymentDialog';
 import ReturnNoteDialog from '../components/shared/ReturnNoteDialog';
-import { apiErrorMessage, billDue, billStatusKey, billTds, billVatPreview, buildPayNow, creditCheck, dueFromTerms, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
+import { apiErrorMessage, billDue, billStatusKey, billTds, billVatPreview, buildPayNow, creditCheck, dueFromTerms, newBillVatDeadline, owedOnBill, partyPayload, round2, validatePayNow } from '@/lib/bills';
 import VatExemptLine, { VatExemptSummary } from '../components/shared/VatExemptLine';
 
 import { useCompanyUnits } from '@/lib/useCompanyUnits';
@@ -46,6 +46,7 @@ import { useFromJob } from '@/lib/useFromJob';
 import { prefillParty } from '@/lib/tasks';
 import { useRequiredFields, RequiredNote, missingLines } from '@/lib/useRequiredFields';
 import { nepalToday } from '@/lib/nepalToday';
+import InfoTip from '@/components/shared/InfoTip';
 import { termsText } from '@/components/shared/CreditTermsFields';
 
 const EMPTY_FORM = {
@@ -317,6 +318,8 @@ export default function Purchase() {
   // The picked vendor's terms and how much credit JBL has left with them.
   const pickedVendor = form.vendor_id ? vendors.find(v => v.id === form.vendor_id) : null;
   const vendorCredit = pickedVendor ? creditCheck(pickedVendor, owedOnBill(form.pay_now, netTotal)) : null;
+  // A VAT bill not paid in full now: the last day to pay it and keep the input VAT credit (VAT Act s.17(9)).
+  const vatDeadline = newBillVatDeadline({ isVat: form.is_vat && !imported, vatAmount, billDate: form.date_ad, payMode: form.pay_now.mode, vendor: pickedVendor });
 
   const columns = [
     { key: 'task_id', label: t('workflow.jobColumn', { defaultValue: 'Job' }), render: (row) => <TaskBadge tasks={workflowTasks} taskId={row.task_id} /> },
@@ -568,6 +571,12 @@ export default function Purchase() {
                       onChange={e => setForm({ ...form, due_date: e.target.value })}
                     />
                   </div>
+                )}
+                {vatDeadline && vatAmount > 0 && (
+                  <p className="col-span-2 text-[11px] text-amber-700 dark:text-amber-300">
+                    {t('purchase.vatDeadlineHint', { date: vatDeadline, vat: round2(vatAmount).toLocaleString(), defaultValue: 'Pay this bill in full by {{date}} to keep NPR {{vat}} VAT credit.' })}
+                    {' '}<InfoTip tip="vendorTerms" />
+                  </p>
                 )}
                 <div>
                   <Label className="text-xs">{t('purchase.orderedBy', { defaultValue: 'Ordered By' })} <span className="text-muted-foreground">({t('purchase.optional', { defaultValue: 'optional' })})</span></Label>
