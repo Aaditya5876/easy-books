@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { BookOpen, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getPortalSession, setPortalSession } from '@/lib/portalSession';
+import InstallAppButton from '@/components/shared/InstallAppButton';
 
 export default function PortalLogin() {
   const { t } = useTranslation();
@@ -144,6 +145,7 @@ export default function PortalLogin() {
                 ? t('portal.signingIn', { defaultValue: 'Signing in…' })
                 : t('portal.signIn', { defaultValue: 'Sign In' })}
             </motion.button>
+            <InstallAppButton variant="login" portal className="h-12 rounded-xl" />
           </form>
         </div>
 

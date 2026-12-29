@@ -191,11 +191,30 @@ export const GUIDE_SECTIONS = [
         ['Question mark', 'This guide, and the option to replay the tour.'],
         ['Gear', 'Settings (admins only).'],
         ['Magnifier', 'Quick search across the app.'],
+        ['Install (download arrow)', 'Puts OneBook on your desktop or home screen as its own app. Shown only until it is installed.'],
         ['Globe (EN / NE)', 'Switch the whole app between English and Nepali.'],
         ['Moon / Sun', 'Dark mode on or off.'],
         ['Bell', 'Your notifications: reminders, approvals and the nightly automation summary.'],
         ['Your name', 'Your account and logout.'],
       ] },
+    ],
+  },
+
+  {
+    id: 'install-app', group: 'start', for: ['school', 'business', 'platform'], icon: 'Monitor',
+    title: 'Open OneBook like a program (Install OneBook)',
+    summary: 'Put an OneBook icon on your desktop or phone, so you open it with one click instead of typing the address in a browser.',
+    blocks: [
+      { p: 'After installing, OneBook opens in its own window, with no address bar or tabs, straight to your login. It is the same OneBook with the same data; updates arrive by themselves.' },
+      { steps: [
+        'Open OneBook in Google Chrome or Microsoft Edge, on a computer or an Android phone.',
+        'Click "Install OneBook" on the login page, or "Install" at the top of the screen.',
+        'Click "Install" in the box that opens.',
+        'An OneBook icon appears on your desktop, in the Start menu and on the taskbar (on a phone: on the home screen). Use it from now on.',
+      ] },
+      { p: 'On an iPhone or iPad: open OneBook in Safari, tap the Share button, then "Add to Home Screen", then "Add".' },
+      { p: 'Parents and students: install the portal the same way from the portal login page ("Install the Portal app"). It gets its own icon.' },
+      { tip: 'No Install button? It is already installed (look for the OneBook icon), or your browser cannot install apps; use Chrome or Edge. OneBook still needs the internet: without it you see a "No internet connection" page.' },
     ],
   },
 

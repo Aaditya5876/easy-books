@@ -7,6 +7,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
 import { ThemeProvider } from 'next-themes'
 import { BrowserRouter as Router, Navigate, Route, Routes } from 'react-router-dom';
+import { AppManifest } from '@/components/shared/InstallAppButton';
 import PageNotFound from './lib/PageNotFound';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import PageLoader from '@/components/PageLoader';
@@ -226,6 +227,7 @@ function App() {
       <AuthProvider>
         <QueryClientProvider client={queryClientInstance}>
           <Router>
+            <AppManifest />
             <ErrorBoundary>
               <Suspense fallback={<PageLoader full />}>
               <Routes>

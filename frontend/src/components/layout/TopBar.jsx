@@ -28,6 +28,7 @@ import { getTodayBS } from '@/lib/nepaliDate';
 import { useRole } from '@/lib/useRole';
 import OpenClientDialog from '../settings/OpenClientDialog';
 import { inventoryName } from '@/lib/inventory';
+import InstallAppButton from '@/components/shared/InstallAppButton';
 
 // Mirrors Settings.jsx's ROLE_I18N_KEY — kept local since it's the only other
 // place a role label is shown in the chrome.
@@ -666,6 +667,9 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
             <Search className="w-4 h-4" />
           </Button>
         )}
+
+        {/* Install OneBook as a desktop / home-screen app (hidden once installed) */}
+        <InstallAppButton variant="topbar" />
 
         {/* Language toggle */}
         <Button
