@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import InstallAppButton from '@/components/shared/InstallAppButton';
 
 function businessTypes(t) {
   return [
@@ -562,6 +563,7 @@ export default function Login() {
                       {t('auth.signInToPortal', { defaultValue: 'Sign in to the Portal' })}
                     </Link>
                   </p>
+                  <InstallAppButton variant="login" />
                 </form>
               )}
 
