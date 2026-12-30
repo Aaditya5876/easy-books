@@ -11,7 +11,14 @@ describe('Subscription plans', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const bsYear = (require('@easy-books/shared').adToBs(new Date()) as string).slice(0, 4);
   const DAY = 24 * 60 * 60 * 1000;
-  const months = (from: Date, n: number) => { const d = new Date(from); d.setMonth(d.getMonth() + n); return d; };
+  // Same as the app: a month later on the same day, or the month's last day
+  // (31 Jan + 1 month = 28/29 Feb), never spilling into the next month.
+  const months = (from: Date, n: number) => {
+    const d = new Date(from); const day = d.getDate();
+    d.setDate(1); d.setMonth(d.getMonth() + n);
+    d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+    return d;
+  };
   const near = (a: string | Date, b: Date, ms = 60_000) => Math.abs(new Date(a).getTime() - b.getTime()) < ms;
 
   const provision = (companyName: string, businessType: string, adminEmail: string, extra: object = {}) =>
