@@ -28,6 +28,9 @@ const nepalTime = (d: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kathmandu', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
     .format(d).replace(',', '');
 const levelText = (level: string) => (level === 'FULL' ? 'view and fix' : 'view only');
+const RANK: Record<string, number> = { OFF: 0, VIEW: 1, FULL: 2 };
+// Rounding room when comparing "24 hours from now" worked out a moment apart.
+const SLACK_MS = 60e3;
 const durationText = (d: string) => (d === '7d' ? '7 days' : '24 hours');
 
 type Caller = { sub: string; role: string };
@@ -60,6 +63,14 @@ export class SupportAccessService {
     };
   }
 
+  // GeoInfosys: what the client allows right now, and the request waiting for
+  // their answer — read fresh each time "Open client" is used, so a permission
+  // given a moment ago counts.
+  async clientAccess(companyId: string) {
+    const { access, until } = await this.getAccess(companyId);
+    return { access, until, request: await this.pendingRequest(companyId) };
+  }
+
   // The client's ADMIN only — never GeoInfosys, even inside a session.
   async setAccess(companyId: string, caller: Caller, body: { access?: unknown; duration?: unknown }, opts: { tellSupport?: boolean } = {}) {
     if (caller.role === 'SUPER_ADMIN') throw new ForbiddenException('Only the client can change support access');
@@ -72,6 +83,10 @@ export class SupportAccessService {
       const ms = DURATIONS[duration];
       until = ms == null ? null : new Date(Date.now() + ms);
     }
+    return this.applyAccess(companyId, caller, access, until, opts);
+  }
+
+  private async applyAccess(companyId: string, caller: Caller, access: string, until: Date | null, opts: { tellSupport?: boolean } = {}) {
     const [user, company] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: caller.sub }, select: { name: true } }),
       this.prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }),
@@ -91,6 +106,17 @@ export class SupportAccessService {
         // Open sessions follow the new permission: its level, and never past it.
         await tx.supportSession.updateMany({ where: open, data: { level: access } });
         if (until) await tx.supportSession.updateMany({ where: { ...open, expiresAt: { gt: until } }, data: { expiresAt: until } });
+        // A waiting GeoInfosys request this access already covers is answered
+        // by it, so the client isn't asked again for what they just gave.
+        const waiting = await tx.supportAccessRequest.findMany({ where: { companyId, status: 'PENDING', expiresAt: { gt: now } } });
+        const covered = waiting.filter((r) => RANK[access] >= RANK[r.level]
+          && (until === null || until.getTime() - now.getTime() >= DURATIONS[r.duration]! - SLACK_MS));
+        if (covered.length) {
+          await tx.supportAccessRequest.updateMany({
+            where: { id: { in: covered.map((r) => r.id) }, status: 'PENDING' },
+            data: { status: 'ACCEPTED', answeredAt: now, answeredById: caller.sub, answeredByName: user?.name ?? 'Admin' },
+          });
+        }
       }
     });
     // Answering a request tells the one who asked instead (answerRequest).
@@ -239,7 +265,19 @@ export class SupportAccessService {
       data: { status: accept ? 'ACCEPTED' : 'REJECTED', answeredAt: new Date(), answeredById: caller.sub, answeredByName: user?.name ?? 'Admin' },
     });
     if (done.count === 0) throw new ConflictException('This request was already answered');
-    if (accept) await this.setAccess(companyId, caller, { access: r.level, duration: r.duration }, { tellSupport: false });
+    // Accept opens what was asked, but never lowers what the client already
+    // gave: the higher level and the later end stay.
+    let level = r.level;
+    let until: Date | null = new Date(Date.now() + DURATIONS[r.duration]!);
+    if (accept) {
+      const current = await this.prisma.company.findUnique({ where: { id: companyId }, select: { supportAccess: true, supportAccessUntil: true } });
+      if (current && accessIsOn(current)) {
+        if (RANK[current.supportAccess] > RANK[level]) level = current.supportAccess;
+        if (current.supportAccessUntil === null) until = null;
+        else if (current.supportAccessUntil > until) until = current.supportAccessUntil;
+      }
+      await this.applyAccess(companyId, caller, level, until, { tellSupport: false });
+    }
     const company = await this.prisma.company.findUnique({ where: { id: companyId }, select: { name: true } });
     if (r.requestedById) {
       await this.prisma.notification.create({
@@ -247,7 +285,7 @@ export class SupportAccessService {
           companyId, userId: r.requestedById, type: 'SUPPORT_ACCESS',
           title: accept ? 'Support request accepted' : 'Support request declined',
           message: accept
-            ? `${company?.name} accepted your request: ${levelText(r.level)} for ${durationText(r.duration)}. You can open the client now.`
+            ? `${company?.name} accepted your request. Allowed now: ${levelText(level)} ${until ? `until ${nepalTime(until)}` : 'until they turn it off'}. You can open the client now.`
             : `${company?.name} declined your request (${levelText(r.level)}). Reason you gave: ${r.reason}`,
           link: '/settings',
           referenceType: 'COMPANY',

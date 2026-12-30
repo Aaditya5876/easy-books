@@ -106,3 +106,28 @@ describe('help requests', () => {
     expect(helpReason({ problem: 'x'.repeat(600) }).length).toBeLessThanOrEqual(500);
   });
 });
+
+describe('Open client: uses what the client allows right now', () => {
+  it('waits for the live answer instead of trusting the list loaded earlier', async () => {
+    const { openClientView } = await import('./supportAccess');
+    const staleRow = { supportAccess: 'OFF', supportAccessUntil: null };
+    expect(openClientView(undefined, staleRow).checking).toBe(true);
+    const until = new Date(Date.now() + 3600e3).toISOString();
+    const live = { access: 'FULL', until, request: null };
+    expect(openClientView(live, staleRow)).toMatchObject({ checking: false, state: { on: true, level: 'FULL' }, request: null });
+  });
+  it('shows a request still waiting for the client', async () => {
+    const { openClientView } = await import('./supportAccess');
+    const request = { id: 'r1', status: 'PENDING', level: 'FULL', duration: '24h' };
+    expect(openClientView({ access: 'OFF', until: null, request }, {}).request).toBe(request);
+  });
+  it('falls back to the list if the live check fails', async () => {
+    const { openClientView } = await import('./supportAccess');
+    const row = { supportAccess: 'VIEW', supportAccessUntil: null };
+    expect(openClientView(null, row)).toMatchObject({ checking: false, state: { on: true, level: 'VIEW' } });
+  });
+  it('the event that tells screens support access changed has a fixed name', async () => {
+    const { SUPPORT_ACCESS_CHANGED_EVENT } = await import('./supportAccess');
+    expect(SUPPORT_ACCESS_CHANGED_EVENT).toBe('onebook:support-access-changed');
+  });
+});

@@ -833,6 +833,8 @@ export const supportApi = {
   // GeoInfosys asks the client for access (notification + email); opens nothing.
   request: (data: { companyId: string; reason: string; level: string; duration: string }) => apiClient.post('/api/v1/support/requests', data),
   pendingRequest: (cid: string) => apiClient.get('/api/v1/support/requests/pending', { params: { companyId: cid } }),
+  // GeoInfosys: what the client allows right now + the request waiting for them.
+  clientAccess: (cid: string) => apiClient.get('/api/v1/support/client-access', { params: { companyId: cid } }),
   // The client's admin: GeoInfosys requests, accept or reject.
   requests: () => apiClient.get('/api/v1/support/requests', { params: { companyId: companyId() } }),
   accept: (id: string) => apiClient.post(`/api/v1/support/requests/${id}/accept`, {}, { params: { companyId: companyId() } }),

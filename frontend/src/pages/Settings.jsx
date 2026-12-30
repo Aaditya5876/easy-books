@@ -21,7 +21,7 @@ import ItemFieldsCard from '../components/settings/ItemFieldsCard';
 import SupportAccessPanel from '../components/settings/SupportAccessPanel';
 import OpenClientDialog from '../components/settings/OpenClientDialog';
 import HelpInbox from '../components/settings/HelpInbox';
-import { accessState, shortTime } from '@/lib/supportAccess';
+import { accessState, shortTime, SUPPORT_ACCESS_CHANGED_EVENT } from '@/lib/supportAccess';
 import SubscriptionPanel from '../components/subscription/SubscriptionPanel';
 import ClientPlanDialog from '../components/subscription/ClientPlanDialog';
 import PriceListEditor from '../components/subscription/PriceListEditor';
@@ -822,6 +822,14 @@ export default function Settings() {
     });
     return groups;
   }
+
+  // A client allowed or changed support access: show it without a page refresh.
+  useEffect(() => {
+    if (!isSuperAdmin) return undefined;
+    const reload = () => loadAllClients();
+    window.addEventListener(SUPPORT_ACCESS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(SUPPORT_ACCESS_CHANGED_EVENT, reload);
+  }, [isSuperAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function loadAllClients() {
     if (!isSuperAdmin) return;
@@ -2766,7 +2774,7 @@ export default function Settings() {
       </Tabs>
 
       {isSuperAdmin && (
-        <OpenClientDialog company={openClient} defaultReason={openClientReason} onClose={() => setOpenClient(null)} />
+        <OpenClientDialog company={openClient} defaultReason={openClientReason} onClose={() => setOpenClient(null)} onAccessChanged={loadAllClients} />
       )}
       {isSuperAdmin && planDialogCompany && (
         <ClientPlanDialog
