@@ -18,5 +18,6 @@
     { "name": "Dashboard", "url": "/", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "Sales", "url": "/sales", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
     { "name": "Purchase", "url": "/purchase", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
-  ]
+  ],
+  "related_applications": [{ "platform": "webapp", "url": "https://onebooknp.com/manifest.webmanifest" }]
 }

@@ -1,11 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Download, Share, PlusSquare } from 'lucide-react';
+import { CheckCircle2, Download, Share, PlusSquare } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import { currentInstallMode, promptInstall, setManifestFor, subscribeInstall } from '@/lib/installApp';
+import { canPromptInstall, currentInstallMode, promptInstall, setManifestFor, subscribeInstall } from '@/lib/installApp';
 
 // Keeps the page pointed at the right app (staff or portal) as the user moves around.
 export function AppManifest() {
@@ -27,12 +27,13 @@ const STYLES = {
   icon: 'inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 hover:bg-slate-100',
 };
 
-// "Install OneBook" — shown only where the browser can install (or on an iPhone,
-// with the steps), and hidden once OneBook runs as an installed app.
+// "Install OneBook" — shown where the browser can install (or on an iPhone, with
+// the steps), hidden inside the installed app. In the browser on a device that
+// already has the app it says so instead of installing a second copy.
 export default function InstallAppButton({ variant = 'topbar', portal = false, className }) {
   const { t } = useTranslation();
   const mode = useInstallMode();
-  const [iosHelp, setIosHelp] = useState(false);
+  const [help, setHelp] = useState(null); // null · 'ios' · 'already'
   if (mode === 'installed' || mode === 'none') return null;
 
   const label = portal
@@ -40,11 +41,16 @@ export default function InstallAppButton({ variant = 'topbar', portal = false, c
     : t('install.button', { defaultValue: 'Install OneBook' });
   const short = t('install.short', { defaultValue: 'Install' });
 
-  async function onClick() {
-    if (mode === 'ios') { setIosHelp(true); return; }
+  async function install() {
+    setHelp(null);
     if (await promptInstall()) {
       toast.success(t('install.done', { defaultValue: 'Installed. Open it any time from its icon on your desktop, Start menu or home screen.' }));
     }
+  }
+
+  function onClick() {
+    if (mode === 'ios' || mode === 'already') { setHelp(mode); return; }
+    install();
   }
 
   return (
@@ -55,7 +61,30 @@ export default function InstallAppButton({ variant = 'topbar', portal = false, c
         <Download className="w-4 h-4 shrink-0" />
         {variant !== 'icon' && <span>{variant === 'topbar' ? short : label}</span>}
       </button>
-      <Dialog open={iosHelp} onOpenChange={setIosHelp}>
+      <Dialog open={help === 'already'} onOpenChange={(open) => { if (!open) setHelp(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+              {portal
+                ? t('install.alreadyTitlePortal', { defaultValue: 'The Portal app is already installed' })
+                : t('install.alreadyTitle', { defaultValue: 'OneBook is already installed' })}
+            </DialogTitle>
+            <DialogDescription>
+              {t('install.alreadyBody', { defaultValue: 'It is already on this device, so there is no need to install it again. Open it from its icon on your desktop, Start menu or home screen.' })}
+            </DialogDescription>
+          </DialogHeader>
+          {canPromptInstall() && (
+            <p className="text-xs text-muted-foreground">
+              {t('install.reinstallHint', { defaultValue: 'Removed it from this device?' })}{' '}
+              <button type="button" onClick={install} className="font-semibold text-primary underline underline-offset-2">
+                {t('install.reinstall', { defaultValue: 'Install it again' })}
+              </button>
+            </p>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={help === 'ios'} onOpenChange={(open) => { if (!open) setHelp(null); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>{label}</DialogTitle>
