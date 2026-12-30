@@ -12,6 +12,8 @@ const OnboardingTour = lazyPage(() => import('./guide/OnboardingTour'));
 import { cn } from "@/lib/utils";
 import { usePreferences } from '@/lib/PreferencesContext';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useAuth } from '@/lib/AuthContext';
+import { rememberSchoolDevice } from '@/lib/schoolDevice';
 
 export default function Layout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -23,6 +25,9 @@ export default function Layout() {
   // Phones: the sidebar slides in over the page (☰ in the top bar) instead of
   // taking 240px of a 390px screen; desktop keeps the collapsible sidebar.
   const isMobile = useIsMobile();
+  // A school user is signed in: the login page on this device shows the Portal link.
+  const { user } = useAuth();
+  useEffect(() => { rememberSchoolDevice(user); }, [user]);
   useEffect(() => { setMobileMenuOpen(false); }, [location.pathname, isMobile]);
 
   return (
