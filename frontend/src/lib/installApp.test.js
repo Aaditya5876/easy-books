@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { PNG_SIZE, installMode, isIosDevice, manifestForPath } from './installApp';
+import { PNG_SIZE, installMode, installedKey, isIosDevice, manifestForPath } from './installApp';
 
 const pub = (f) => path.resolve(__dirname, '../../public', f);
 const readJson = (f) => JSON.parse(fs.readFileSync(pub(f), 'utf8'));
@@ -34,6 +34,23 @@ describe('what the Install button does', () => {
   });
   it('is hidden where the browser cannot install', () => {
     expect(installMode({ standalone: false, hasPrompt: false, ios: false })).toBe('none');
+  });
+  it('says "already installed" in the browser once this device has the app', () => {
+    expect(installMode({ standalone: false, hasPrompt: false, ios: false, knownInstalled: true })).toBe('already');
+    // Even if the browser offers to install again, it must not make a second copy.
+    expect(installMode({ standalone: false, hasPrompt: true, ios: false, knownInstalled: true })).toBe('already');
+    expect(installMode({ standalone: false, hasPrompt: false, ios: true, knownInstalled: true })).toBe('already');
+  });
+  it('inside the app it stays hidden', () => {
+    expect(installMode({ standalone: true, hasPrompt: false, ios: false, knownInstalled: true })).toBe('installed');
+  });
+});
+
+describe('remembering the install on this device', () => {
+  it('staff and portal are remembered separately', () => {
+    expect(installedKey('/login')).toBe(installedKey('/sales'));
+    expect(installedKey('/portal/login')).toBe(installedKey('/portal'));
+    expect(installedKey('/login')).not.toBe(installedKey('/portal/login'));
   });
 });
 
