@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import InstallAppButton from '@/components/shared/InstallAppButton';
+import { isSchoolDevice } from '@/lib/schoolDevice';
 
 function businessTypes(t) {
   return [
@@ -107,6 +108,8 @@ export default function Login() {
   const { t } = useTranslation();
   const BUSINESS_TYPES = businessTypes(t);
   const [mode, setMode] = useState('login'); // 'login' | 'register' | 'otp' | 'change-password'
+  // "Sign in to the Portal" is for schools only (see lib/schoolDevice).
+  const [showPortalLink] = useState(isSchoolDevice);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -557,12 +560,15 @@ export default function Login() {
                     {loading ? t('auth.signingIn', { defaultValue: 'Signing in...' }) : t('auth.signIn', { defaultValue: 'Sign In' })}
                   </Button>
 
-                  <p className="text-center text-xs text-muted-foreground">
-                    {t('auth.parentOrStudent', { defaultValue: 'Parent or student?' })}{' '}
-                    <Link to="/portal/login" className="text-primary hover:underline font-medium">
-                      {t('auth.signInToPortal', { defaultValue: 'Sign in to the Portal' })}
-                    </Link>
-                  </p>
+                  {/* Schools only: shown once a school user has signed in on this device. */}
+                  {showPortalLink && (
+                    <p className="text-center text-xs text-muted-foreground">
+                      {t('auth.parentOrStudent', { defaultValue: 'Parent or student?' })}{' '}
+                      <Link to="/portal/login" className="text-primary hover:underline font-medium">
+                        {t('auth.signInToPortal', { defaultValue: 'Sign in to the Portal' })}
+                      </Link>
+                    </p>
+                  )}
                   <InstallAppButton variant="login" />
                 </form>
               )}
