@@ -263,6 +263,66 @@ describe('Support access: client data is private to the client', () => {
       expect((await otherAdmin.post(`/api/v1/support/requests/${req!.id}/accept`, {})).status).toBe(404);
     });
 
+    it('GeoInfosys sees what the client allows right now and the waiting request; the client cannot use this route', async () => {
+      const live = () => sa.get('/api/v1/support/client-access');
+      let res = await live();
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ access: 'OFF', until: null, request: null });
+      await ask({ level: 'FULL', duration: '7d' });
+      await setAccess('VIEW', '24h');
+      res = await live();
+      expect(res.body.access).toBe('VIEW');
+      expect(new Date(res.body.until).getTime()).toBeGreaterThan(Date.now());
+      expect(res.body.request).toMatchObject({ status: 'PENDING', level: 'FULL' });
+      expect((await admin.get('/api/v1/support/client-access')).status).toBe(403);
+      expect((await sa.get('/api/v1/support/client-access', { companyId: '00000000-0000-4000-8000-000000000000' })).status).toBe(404);
+    });
+
+    it('the client allowing access themselves answers a waiting request that access covers', async () => {
+      await ask({ level: 'VIEW', duration: '24h' });
+      const req = await pending();
+      expect((await setAccess('FULL', '24h')).status).toBe(200);
+      const after = await ctx.prisma.supportAccessRequest.findUnique({ where: { id: req!.id } });
+      expect(after!.status).toBe('ACCEPTED');
+      expect(after!.answeredAt).not.toBeNull();
+      expect(after!.answeredByName).toBeTruthy();
+      expect((await sa.get('/api/v1/support/requests/pending')).body.request).toBeNull();
+      // Access stays as the client set it.
+      expect((await admin.get('/api/v1/support/access')).body.access).toBe('FULL');
+      expect((await startSession()).status).toBe(201);
+    });
+
+    it('a request the client\'s own access does not cover keeps waiting', async () => {
+      await ask({ level: 'FULL', duration: '24h' });
+      await setAccess('VIEW', 'untilOff');
+      expect((await pending())!.status).toBe('PENDING');
+      await setAccess('OFF');
+      expect((await pending())!.status).toBe('PENDING');
+      await ctx.prisma.supportAccessRequest.deleteMany({});
+      await ask({ level: 'VIEW', duration: '7d' });
+      await setAccess('FULL', '24h'); // enough access, but not for long enough
+      expect((await pending())!.status).toBe('PENDING');
+    });
+
+    it('accept never lowers access the client already gave: the higher level and the later end stay', async () => {
+      await ask({ level: 'VIEW', duration: '7d' });
+      const req = await pending();
+      await setAccess('FULL', '24h'); // covers the level, not the time: still waiting
+      expect((await admin.post(`/api/v1/support/requests/${req!.id}/accept`, {})).status).toBe(201);
+      let access = (await admin.get('/api/v1/support/access')).body;
+      expect(access.access).toBe('FULL');
+      expect((new Date(access.until).getTime() - Date.now()) / 86400e3).toBeGreaterThan(6.9);
+
+      await ctx.prisma.supportAccessRequest.deleteMany({});
+      await setAccess('VIEW', 'untilOff');
+      await ask({ level: 'FULL', duration: '24h' });
+      const r2 = await pending();
+      expect((await admin.post(`/api/v1/support/requests/${r2!.id}/accept`, {})).status).toBe(201);
+      access = (await admin.get('/api/v1/support/access')).body;
+      expect(access.access).toBe('FULL');
+      expect(access.until).toBeNull(); // "until I turn it off" is never shortened
+    });
+
     it('requests show in the client\'s history', async () => {
       await ask();
       const h = await admin.get('/api/v1/support/history');

@@ -29,6 +29,7 @@ import { useRole } from '@/lib/useRole';
 import OpenClientDialog from '../settings/OpenClientDialog';
 import { inventoryName } from '@/lib/inventory';
 import InstallAppButton from '@/components/shared/InstallAppButton';
+import { SUPPORT_ACCESS_CHANGED_EVENT } from '@/lib/supportAccess';
 
 // Mirrors Settings.jsx's ROLE_I18N_KEY — kept local since it's the only other
 // place a role label is shown in the chrome.
@@ -243,6 +244,8 @@ export default function TopBar({ onMobileMenuToggle, onToolOpen }) {
 
   async function handleLiveNotification(notification) {
     const companyId = notification.referenceId || activeCompanyRef.current?.id;
+    // A client allowed, changed or answered support access: the Clients list reloads it.
+    if (notification.type === 'SUPPORT_ACCESS') window.dispatchEvent(new Event(SUPPORT_ACCESS_CHANGED_EVENT));
     if (companyId && notification.type === 'SUBSCRIPTION_RENEWAL_REQUESTED') {
       const company = await api.Company.get(companyId).catch(() => null);
       if (company) setActiveCompany(company);

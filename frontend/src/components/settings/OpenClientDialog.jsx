@@ -10,18 +10,20 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import {
   accessState, confirmNameMatches, reasonOk, shortTime, MIN_REASON, lastReason, rememberReason,
-  emergencyChoiceShown, askLevels, REQUEST_DURATIONS,
+  emergencyChoiceShown, askLevels, REQUEST_DURATIONS, openClientView,
 } from '@/lib/supportAccess';
 import { setActiveCompanyId } from '@/lib/companyContext';
 
 const selectCls = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm';
 
 // GeoInfosys (SUPER_ADMIN): open a client's data in support mode.
+// What the client allows is read fresh from the server when this opens (the
+// Clients list may be older), so a permission given a moment ago counts.
 // - Access allowed: write the reason and open (up to 4 hours).
 // - Not allowed (or view only and a fix is needed): ask the client — they
 //   accept or reject in Settings → Security.
 // - Emergency: reason + the company name typed, 2 hours, the client is told.
-export default function OpenClientDialog({ company, defaultReason = '', onClose }) {
+export default function OpenClientDialog({ company, defaultReason = '', onClose, onAccessChanged }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [reason, setReason] = useState('');
@@ -30,28 +32,42 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
   const [busy, setBusy] = useState(false);
   const [askLevel, setAskLevel] = useState('VIEW');
   const [askDuration, setAskDuration] = useState('24h');
+  const [showAsk, setShowAsk] = useState(false);
 
-  const state = company ? accessState(company) : { on: false, level: 'OFF' };
+  // Live: undefined while loading, null if the check failed (then the list's copy).
+  const live = useQuery({
+    queryKey: ['support-client-access', company?.id],
+    queryFn: () => supportApi.clientAccess(company.id).then((r) => r.data),
+    enabled: !!company,
+    staleTime: 0,
+    gcTime: 0,
+    retry: 1,
+  });
+  const liveData = live.isError ? null : live.data;
+  const { checking, state, request: waiting } = openClientView(company ? liveData : undefined, company || {});
   const levels = askLevels(state);
   const canAsk = levels.length > 0;
-
-  const pending = useQuery({
-    queryKey: ['support-pending', company?.id],
-    queryFn: () => supportApi.pendingRequest(company.id).then((r) => r.data?.request ?? null),
-    enabled: !!company && canAsk,
-  });
 
   useEffect(() => {
     if (!company) return;
     setReason(defaultReason || lastReason(company.id));
-    setEmergency(false); setConfirmName(''); setBusy(false);
-    setAskLevel(askLevels(accessState(company))[0] || 'VIEW');
+    setEmergency(false); setConfirmName(''); setBusy(false); setShowAsk(false);
     setAskDuration('24h');
   }, [company, defaultReason]);
 
+  // Ask for what isn't allowed yet (view only allowed → ask for view and fix).
+  useEffect(() => { setAskLevel(askLevels(state)[0] || 'VIEW'); }, [state.on, state.level]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The list was out of date: let it reload.
+  useEffect(() => {
+    if (!company || !liveData) return;
+    const listed = accessState(company);
+    if (listed.level !== state.level || String(listed.until ?? '') !== String(state.until ?? '')) onAccessChanged?.();
+  }, [liveData]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!company) return null;
   const canOpenNormally = state.on;
-  const showEmergencyChoice = !state.on || emergencyChoiceShown(state);
+  const showEmergencyChoice = !checking && (!state.on || emergencyChoiceShown(state));
   const useEmergency = emergency;
   const canOpen = reasonOk(reason) && (useEmergency ? confirmNameMatches(confirmName, company.name) : canOpenNormally);
   const levelLabel = (l) => (l === 'FULL'
@@ -60,7 +76,6 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
   const durationLabel = (d) => (d === '7d'
     ? t('support.dur7d', { defaultValue: '7 days' })
     : t('support.dur24h', { defaultValue: '24 hours' }));
-  const waiting = pending.data;
 
   async function open(e) {
     e.preventDefault();
@@ -84,7 +99,7 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
     try {
       await supportApi.request({ companyId: company.id, reason: reason.trim(), level: askLevel, duration: askDuration });
       rememberReason(company.id, reason);
-      qc.invalidateQueries({ queryKey: ['support-pending', company.id] });
+      qc.invalidateQueries({ queryKey: ['support-client-access', company.id] });
       toast.success(t('support.askSent', { defaultValue: 'Request sent. The client gets a notification and an email, and accepts or rejects it in Settings → Security.' }));
       onClose();
     } catch (err) {
@@ -105,7 +120,9 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
               : t('support.openTitle', { defaultValue: 'Open {{name}} in support mode', name: company.name })}
           </DialogTitle>
           <DialogDescription>
-            {state.on
+            {checking
+              ? t('support.checkingAccess', { defaultValue: 'Checking what the client allows right now…' })
+              : state.on
               ? t('support.clientAllowed', {
                 defaultValue: 'The client allowed {{level}} access {{until}}. Your session lasts up to 4 hours. The client is told and sees every page you open.',
                 level: levelLabel(state.level).toLowerCase(),
@@ -125,7 +142,24 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose 
             )}
           </div>
 
-          {canAsk && !useEmergency && (
+          {/* Access allowed: Open client leads; asking for more is one click away. */}
+          {canAsk && !useEmergency && !checking && state.on && !showAsk && (
+            waiting ? (
+              <p className="flex items-start gap-1.5 text-xs text-amber-800">
+                <Clock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                {t('support.askWaiting', {
+                  defaultValue: 'Request sent {{time}}: {{level}} for {{duration}}. Waiting for the client to accept or reject.',
+                  time: shortTime(waiting.createdAt), level: levelLabel(waiting.level).toLowerCase(), duration: durationLabel(waiting.duration),
+                })}
+              </p>
+            ) : (
+              <button type="button" onClick={() => setShowAsk(true)} className="text-xs font-medium text-primary underline underline-offset-2">
+                {t('support.askForFixLink', { defaultValue: 'Need to fix something? Ask for view and fix' })}
+              </button>
+            )
+          )}
+
+          {canAsk && !useEmergency && !checking && (!state.on || showAsk) && (
             <div className="rounded-lg border p-3 space-y-2" data-testid="ask-box">
               <p className="text-sm font-medium">
                 {state.on

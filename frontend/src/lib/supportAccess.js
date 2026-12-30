@@ -65,3 +65,15 @@ export const waitingRequests = (list) => (list || []).filter((r) => r.status ===
 export const activeHelp = (list) => (list || []).find((h) => h.status === 'OPEN' || h.status === 'IN_PROGRESS') || null;
 // The reason GeoInfosys gives when opening a client for a help request.
 export const helpReason = (h) => `Help request: ${String(h?.problem || '').trim()}`.slice(0, 500);
+
+// A "support access" notification arrived: screens showing a client's
+// permission (the super admin's Clients list) reload it.
+export const SUPPORT_ACCESS_CHANGED_EVENT = 'onebook:support-access-changed';
+
+// Open client: what the client allows right now. live is the fresh answer from
+// the server: undefined while it loads, null if the check failed (then the
+// list's copy is used).
+export function openClientView(live, row, now = new Date()) {
+  if (live === undefined) return { checking: true, state: { on: false, level: 'OFF', until: null }, request: null };
+  return { checking: false, state: accessState(live ?? row, now), request: live?.request ?? null };
+}

@@ -108,6 +108,14 @@ export class SupportAccessController {
     return this.service.requestAccess(req.user, body ?? {});
   }
 
+  @Get('client-access')
+  @Roles('SUPER_ADMIN')
+  @ApiOperation({ summary: 'What this client allows right now, and the request waiting for their answer ({ access, until, request })' })
+  @ApiQuery({ name: 'companyId', required: true })
+  clientAccess(@Query('companyId') companyId: string) {
+    return this.service.clientAccess(companyId);
+  }
+
   @Get('requests/pending')
   @Roles('SUPER_ADMIN')
   @ApiOperation({ summary: 'The request waiting for this client\'s answer ({ request: … | null })' })
