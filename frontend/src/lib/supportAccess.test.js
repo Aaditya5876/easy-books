@@ -131,3 +131,14 @@ describe('Open client: uses what the client allows right now', () => {
     expect(SUPPORT_ACCESS_CHANGED_EVENT).toBe('onebook:support-access-changed');
   });
 });
+
+describe('one-click reasons for opening a client', () => {
+  it('each is long enough for the server and has a translation key', async () => {
+    const { QUICK_REASONS, reasonOk } = await import('./supportAccess');
+    expect(QUICK_REASONS.length).toBeGreaterThanOrEqual(3);
+    for (const r of QUICK_REASONS) {
+      expect(reasonOk(r.text)).toBe(true);
+      expect(r.key).toMatch(/^support\.quickReason\./);
+    }
+  });
+});

@@ -77,3 +77,11 @@ export function openClientView(live, row, now = new Date()) {
   if (live === undefined) return { checking: true, state: { on: false, level: 'OFF', until: null }, request: null };
   return { checking: false, state: accessState(live ?? row, now), request: live?.request ?? null };
 }
+
+// One-click reasons for opening a client (the reason box stays editable).
+export const QUICK_REASONS = [
+  { key: 'support.quickReason.setup', text: 'Initial setup of the account' },
+  { key: 'support.quickReason.problem', text: 'Checking a problem the client reported' },
+  { key: 'support.quickReason.training', text: 'Training call with the client' },
+  { key: 'support.quickReason.data', text: 'Checking data before a report or filing' },
+];
