@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { LifeBuoy, AlertTriangle, Send, Clock } from 'lucide-react';
+import { LifeBuoy, AlertTriangle, Send, Clock, CheckCircle2, Loader2 } from 'lucide-react';
 import { supportApi } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import {
   accessState, confirmNameMatches, reasonOk, shortTime, MIN_REASON, lastReason, rememberReason,
-  emergencyChoiceShown, askLevels, REQUEST_DURATIONS, openClientView,
+  emergencyChoiceShown, askLevels, REQUEST_DURATIONS, openClientView, QUICK_REASONS,
 } from '@/lib/supportAccess';
 import { setActiveCompanyId } from '@/lib/companyContext';
 
@@ -117,23 +117,53 @@ export default function OpenClientDialog({ company, defaultReason = '', onClose,
             {useEmergency ? <AlertTriangle className="w-4 h-4 text-red-600" /> : <LifeBuoy className="w-4 h-4" />}
             {useEmergency
               ? t('support.emergencyTitle', { defaultValue: 'Emergency access: {{name}}', name: company.name })
-              : t('support.openTitle', { defaultValue: 'Open {{name}} in support mode', name: company.name })}
+              : state.on || checking
+                ? t('support.openTitleShort', { defaultValue: 'Open {{name}}', name: company.name })
+                : t('support.askTitleFor', { defaultValue: 'Ask {{name}} for access', name: company.name })}
           </DialogTitle>
-          <DialogDescription>
-            {checking
-              ? t('support.checkingAccess', { defaultValue: 'Checking what the client allows right now…' })
-              : state.on
-              ? t('support.clientAllowed', {
-                defaultValue: 'The client allowed {{level}} access {{until}}. Your session lasts up to 4 hours. The client is told and sees every page you open.',
-                level: levelLabel(state.level).toLowerCase(),
-                until: state.until ? t('support.until', { defaultValue: 'until {{time}}', time: shortTime(state.until) }) : t('support.untilOffLower', { defaultValue: 'until you turn it off' }),
-              })
-              : t('support.clientNotAllowedAsk', { defaultValue: 'This client has not allowed support access. Ask them below: they accept or reject it in their Settings → Security.' })}
-          </DialogDescription>
+          {checking ? (
+            <DialogDescription className="flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {t('support.checkingAccess', { defaultValue: 'Checking what the client allows right now…' })}
+            </DialogDescription>
+          ) : state.on ? (
+            <div className="space-y-1.5">
+              <p className="flex items-center gap-1.5 rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-sm font-medium text-emerald-800" data-testid="access-allowed">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {t('support.accessAllowedLine', {
+                  defaultValue: 'Access allowed: {{level}} {{until}}',
+                  level: levelLabel(state.level).toLowerCase(),
+                  until: state.until ? t('support.until', { defaultValue: 'until {{time}}', time: shortTime(state.until) }) : t('support.untilOffLower', { defaultValue: 'until you turn it off' }),
+                })}
+              </p>
+              <DialogDescription>
+                {t('support.openExplain', { defaultValue: 'No request needed. Say why you are opening it, then click Open client. The visit lasts up to 4 hours and the client sees the reason and every page you open.' })}
+              </DialogDescription>
+            </div>
+          ) : (
+            <DialogDescription>
+              {t('support.clientNotAllowedAsk', { defaultValue: 'This client has not allowed support access. Ask them below: they accept or reject it in their Settings → Security.' })}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <form className="space-y-3" onSubmit={open}>
           <div>
-            <Label>{t('support.reason', { defaultValue: 'Reason (the client sees this)' })} *</Label>
+            <Label>
+              {state.on
+                ? t('support.reasonWhyOpen', { defaultValue: 'Why are you opening it? (the client sees this)' })
+                : t('support.reason', { defaultValue: 'Reason (the client sees this)' })} *
+            </Label>
+            <div className="flex flex-wrap gap-1.5 my-1.5" data-testid="quick-reasons">
+              {QUICK_REASONS.map((q) => {
+                const text = t(q.key, { defaultValue: q.text });
+                return (
+                  <button key={q.key} type="button" onClick={() => setReason(text)}
+                    className={`rounded-full border px-2.5 py-0.5 text-xs ${reason === text ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-accent'}`}>
+                    {text}
+                  </button>
+                );
+              })}
+            </div>
             <textarea className="w-full min-h-[70px] rounded-md border border-input bg-transparent px-3 py-2 text-sm" maxLength={500}
               value={reason} onChange={(e) => setReason(e.target.value)} autoFocus
               placeholder={t('support.reasonPlaceholder', { defaultValue: 'e.g. Trial balance not matching, call on 20 Dec' })} />
