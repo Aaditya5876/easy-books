@@ -21,5 +21,5 @@ const SECTIONS = [
 ];
 
 export default function Privacy() {
-  return <LegalDocument title="Privacy Policy" lastUpdated={LAST_UPDATED} sections={SECTIONS} other={{ to: '/terms', label: 'Terms of Service →' }} />;
+  return <LegalDocument title="Privacy Policy" lastUpdated={LAST_UPDATED} sections={SECTIONS} other={{ to: '/terms', label: 'Terms and Conditions →' }} />;
 }
